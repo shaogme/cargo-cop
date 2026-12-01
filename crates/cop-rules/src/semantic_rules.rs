@@ -254,7 +254,11 @@ impl SemanticRuleSet {
                         );
                     }
                 }
-                TargetOrigin::Other(conditions) => {
+                TargetOrigin::ImplTypeParameter(conditions)
+                | TargetOrigin::ExternalType(conditions)
+                | TargetOrigin::PrimitiveType(conditions)
+                | TargetOrigin::Fundamental(conditions)
+                | TargetOrigin::NonNominal(conditions) => {
                     if !TypeOriginResolver::conditions_may_coexist_with_impl(
                         implementation.condition(),
                         &conditions,

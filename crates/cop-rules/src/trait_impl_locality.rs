@@ -44,7 +44,11 @@ impl UnknownType {
 #[derive(Clone, Debug)]
 pub(super) enum TargetOrigin<'a> {
     Local(LocalAnchor<'a>),
-    Other(Vec<Option<String>>),
+    ImplTypeParameter(Vec<Option<String>>),
+    ExternalType(Vec<Option<String>>),
+    PrimitiveType(Vec<Option<String>>),
+    Fundamental(Vec<Option<String>>),
+    NonNominal(Vec<Option<String>>),
     Unknown(UnknownType),
 }
 
@@ -91,9 +95,18 @@ impl<'a> TypeView<'a> {
 
 enum TypeInspection<'a> {
     Local(&'a SymbolRecord, Range<usize>),
-    Other { uncovered_parameter: bool },
-    NonNominal(Range<usize>),
+    ImplTypeParameter,
+    ExternalType,
+    PrimitiveType,
+    Fundamental(Vec<TypeInspection<'a>>),
+    NonNominal,
     Unknown(Range<usize>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OrphanParameterState {
+    None,
+    Found,
 }
 
 enum ScanStep<'a> {
@@ -141,21 +154,37 @@ impl<'a> TraitImplLocalityResolver<'a> {
             });
         };
         let view = TypeView::root(target, self.module);
-        match self.inspect(&view, false) {
+        let inspection = self.inspect(&view);
+        self.target_origin(inspection)
+    }
+
+    fn target_origin(&self, inspection: TypeInspection<'a>) -> TargetOrigin<'a> {
+        match inspection {
             TypeInspection::Local(symbol, bounds) => TargetOrigin::Local(LocalAnchor {
                 symbol,
                 bounds,
                 conditions: self.conditions.clone(),
             }),
-            TypeInspection::Other {
-                uncovered_parameter: true,
-            } => TargetOrigin::Unknown(UnknownType {
-                bounds: target.bounds(),
-            }),
-            TypeInspection::Other {
-                uncovered_parameter: false,
-            } => TargetOrigin::Other(self.conditions.clone()),
-            TypeInspection::NonNominal(bounds) => TargetOrigin::Unknown(UnknownType { bounds }),
+            TypeInspection::ImplTypeParameter => {
+                TargetOrigin::ImplTypeParameter(self.conditions.clone())
+            }
+            TypeInspection::ExternalType => TargetOrigin::ExternalType(self.conditions.clone()),
+            TypeInspection::PrimitiveType => TargetOrigin::PrimitiveType(self.conditions.clone()),
+            TypeInspection::Fundamental(exposed) => {
+                for inspection in exposed {
+                    match self.target_origin(inspection) {
+                        TargetOrigin::Local(anchor) => return TargetOrigin::Local(anchor),
+                        TargetOrigin::Unknown(unknown) => return TargetOrigin::Unknown(unknown),
+                        TargetOrigin::ImplTypeParameter(_)
+                        | TargetOrigin::ExternalType(_)
+                        | TargetOrigin::PrimitiveType(_)
+                        | TargetOrigin::Fundamental(_)
+                        | TargetOrigin::NonNominal(_) => {}
+                    }
+                }
+                TargetOrigin::Fundamental(self.conditions.clone())
+            }
+            TypeInspection::NonNominal => TargetOrigin::NonNominal(self.conditions.clone()),
             TypeInspection::Unknown(bounds) => TargetOrigin::Unknown(UnknownType { bounds }),
         }
     }
@@ -166,11 +195,8 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 bounds: self.implementation.bounds(),
             });
         };
-        let mut uncovered_parameter = false;
-        match self.scan_type(
-            &TypeView::root(target, self.module),
-            &mut uncovered_parameter,
-        ) {
+        let mut parameter_state = OrphanParameterState::None;
+        match self.scan_type(&TypeView::root(target, self.module), &mut parameter_state) {
             ScanStep::Continue => {}
             ScanStep::Found(anchor) => return OrphanAnchor::Local(anchor),
             ScanStep::Unknown(unknown) => return OrphanAnchor::Unknown(unknown),
@@ -192,7 +218,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
             };
             match self.scan_type(
                 &TypeView::root(argument_type, self.module),
-                &mut uncovered_parameter,
+                &mut parameter_state,
             ) {
                 ScanStep::Continue => {}
                 ScanStep::Found(anchor) => return OrphanAnchor::Local(anchor),
@@ -203,10 +229,23 @@ impl<'a> TraitImplLocalityResolver<'a> {
         OrphanAnchor::NoAnchor
     }
 
-    fn scan_type(&mut self, view: &TypeView<'a>, uncovered_parameter: &mut bool) -> ScanStep<'a> {
-        match self.inspect(view, false) {
+    fn scan_type(
+        &mut self,
+        view: &TypeView<'a>,
+        parameter_state: &mut OrphanParameterState,
+    ) -> ScanStep<'a> {
+        let inspection = self.inspect(view);
+        self.scan_inspection(inspection, parameter_state)
+    }
+
+    fn scan_inspection(
+        &mut self,
+        inspection: TypeInspection<'a>,
+        parameter_state: &mut OrphanParameterState,
+    ) -> ScanStep<'a> {
+        match inspection {
             TypeInspection::Local(symbol, bounds) => {
-                if *uncovered_parameter {
+                if *parameter_state == OrphanParameterState::Found {
                     ScanStep::InvalidOrphan
                 } else {
                     ScanStep::Found(LocalAnchor {
@@ -216,22 +255,32 @@ impl<'a> TraitImplLocalityResolver<'a> {
                     })
                 }
             }
-            TypeInspection::Other {
-                uncovered_parameter: found,
-            } => {
-                *uncovered_parameter |= found;
+            TypeInspection::ImplTypeParameter => {
+                *parameter_state = OrphanParameterState::Found;
                 ScanStep::Continue
             }
-            TypeInspection::NonNominal(_) => ScanStep::Continue,
+            TypeInspection::ExternalType | TypeInspection::PrimitiveType => ScanStep::Continue,
+            TypeInspection::Fundamental(exposed) => {
+                for inspection in exposed {
+                    match self.scan_inspection(inspection, parameter_state) {
+                        ScanStep::Continue => {}
+                        step => return step,
+                    }
+                }
+                ScanStep::Continue
+            }
+            TypeInspection::NonNominal => ScanStep::Continue,
             TypeInspection::Unknown(bounds) => ScanStep::Unknown(UnknownType { bounds }),
         }
     }
 
-    fn inspect(&mut self, view: &TypeView<'a>, covered: bool) -> TypeInspection<'a> {
+    fn inspect(&mut self, view: &TypeView<'a>) -> TypeInspection<'a> {
         match view.syntax.kind() {
-            TypeSyntaxKind::Path(path) => self.inspect_path(view, path, covered),
-            TypeSyntaxKind::Reference { target, .. } => self.inspect(&view.child(target), covered),
-            TypeSyntaxKind::Parenthesized(target) => self.inspect(&view.child(target), covered),
+            TypeSyntaxKind::Path(path) => self.inspect_path(view, path),
+            TypeSyntaxKind::Reference { target, .. } => {
+                TypeInspection::Fundamental(vec![self.inspect(&view.child(target))])
+            }
+            TypeSyntaxKind::Parenthesized(target) => self.inspect(&view.child(target)),
             TypeSyntaxKind::Pointer { .. }
             | TypeSyntaxKind::Tuple(_)
             | TypeSyntaxKind::Slice(_)
@@ -240,34 +289,27 @@ impl<'a> TraitImplLocalityResolver<'a> {
             | TypeSyntaxKind::ImplTrait(_)
             | TypeSyntaxKind::DynTrait(_)
             | TypeSyntaxKind::TraitBounds(_)
-            | TypeSyntaxKind::Never => TypeInspection::NonNominal(view.bounds()),
+            | TypeSyntaxKind::Never => TypeInspection::NonNominal,
             TypeSyntaxKind::Infer | TypeSyntaxKind::Macro { .. } => {
                 TypeInspection::Unknown(view.bounds())
             }
         }
     }
 
-    fn inspect_path(
-        &mut self,
-        view: &TypeView<'a>,
-        path: &'a PathSyntax,
-        covered: bool,
-    ) -> TypeInspection<'a> {
+    fn inspect_path(&mut self, view: &TypeView<'a>, path: &'a PathSyntax) -> TypeInspection<'a> {
         if path.qualified_self().is_some() {
             return TypeInspection::Unknown(view.bounds());
         }
         if let Some(name) = bare_type_parameter(path) {
             if let Some(replacement) = view.variables.get(name).cloned() {
-                return self.inspect(&replacement, covered);
+                return self.inspect(&replacement);
             }
             if self
                 .impl_type_parameters
                 .iter()
                 .any(|parameter| parameter == name)
             {
-                return TypeInspection::Other {
-                    uncovered_parameter: !covered,
-                };
+                return TypeInspection::ImplTypeParameter;
             }
         }
         let Some(reference) = self
@@ -285,17 +327,13 @@ impl<'a> TraitImplLocalityResolver<'a> {
                     return TypeInspection::Unknown(view.bounds());
                 }
                 if identity.is_some_and(|item| item.is_fundamental()) {
-                    return self.inspect_fundamental_arguments(view, path, covered);
+                    return self.inspect_fundamental_arguments(view, path);
                 }
-                TypeInspection::Other {
-                    uncovered_parameter: false,
-                }
+                TypeInspection::ExternalType
             }
             PathResolutionKind::Local => {
                 if reference.resolution().root().kind() == PathRootKind::Primitive {
-                    return TypeInspection::Other {
-                        uncovered_parameter: false,
-                    };
+                    return TypeInspection::PrimitiveType;
                 }
                 let Some(symbol) = reference.resolution().symbol() else {
                     return TypeInspection::Unknown(view.bounds());
@@ -318,28 +356,16 @@ impl<'a> TraitImplLocalityResolver<'a> {
         &mut self,
         view: &TypeView<'a>,
         path: &'a PathSyntax,
-        covered: bool,
     ) -> TypeInspection<'a> {
-        let mut uncovered_parameter = false;
+        let mut exposed = Vec::new();
         if let Some(segment) = path.segments().last() {
             for argument in segment.arguments() {
                 if let GenericArgumentSyntax::Type(ty) = argument {
-                    match self.inspect(&view.child(ty), covered) {
-                        TypeInspection::Local(symbol, bounds) => {
-                            return TypeInspection::Local(symbol, bounds)
-                        }
-                        TypeInspection::Other {
-                            uncovered_parameter: found,
-                        } => uncovered_parameter |= found,
-                        TypeInspection::NonNominal(_) => {}
-                        TypeInspection::Unknown(bounds) => return TypeInspection::Unknown(bounds),
-                    }
+                    exposed.push(self.inspect(&view.child(ty)));
                 }
             }
         }
-        TypeInspection::Other {
-            uncovered_parameter,
-        }
+        TypeInspection::Fundamental(exposed)
     }
 
     fn inspect_alias(
@@ -370,7 +396,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
             variables,
             projected_bounds: Some(view.bounds()),
         };
-        let inspected = self.inspect(&rhs, false);
+        let inspected = self.inspect(&rhs);
         self.visited_aliases.pop();
         inspected
     }

@@ -6816,6 +6816,130 @@ fn checks_trait_impl_locality_by_repository_target_ownership() {
 }
 
 #[test]
+fn resolves_blanket_impl_target_parameter_ownership() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("blanket_impl"));
+    fixture.write(
+        "src/lib.rs",
+        "pub trait Allocate {}\npub trait Zeroed: Allocate {}\nimpl<T: Allocate + ?Sized> Zeroed for T {}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    let report = from_str::<Value>(&output.stdout).expect("JSON 报告");
+    let diagnostics = report["diagnostics"].as_array().expect("诊断数组");
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        diagnostic["analysis_issue"] == "parser_coverage"
+            && diagnostic_message(diagnostic)
+                == "Could not resolve the type ownership of impl target T"
+    }));
+    assert_ne!(report["status"], "partial");
+}
+
+#[test]
+fn treats_known_generic_targets_as_nonlocal_and_keeps_unknown_types_unresolved() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("blanket_impl"));
+    let source = "pub mod definitions { pub trait Local {} }\nmod implementations {\n    use crate::definitions::Local;\n    trait Bound {}\n    struct T;\n    type Identity<T> = T;\n    impl<T> Local for T {}\n    impl<T: Bound> Local for T {}\n    impl<T: Bound + ?Sized> Local for T {}\n    impl<T> Local for Box<T> {}\n    impl<T> Local for Identity<T> {}\n}\n";
+    fixture.write("src/lib.rs", source);
+    fixture.write(
+        "cargo-cop.toml",
+        "version = 4\n\n[rules.child_module_line_count]\nenabled = false\n\n[rules.item_spacing]\nenabled = false\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    let report = from_str::<Value>(&output.stdout).expect("JSON 报告");
+    let locality = rule_diagnostics(&output, "trait_impl_locality");
+
+    assert_eq!(locality.len(), 5, "{}", output.stdout);
+    for line in 7..=11 {
+        let diagnostic = locality
+            .iter()
+            .find(|diagnostic| diagnostic["start"]["line"] == line)
+            .unwrap_or_else(|| panic!("缺少第 {line} 行的已知 target 诊断: {}", output.stdout));
+        assert!(diagnostic_message(diagnostic).contains("trait definition"));
+    }
+    assert!(!report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|diagnostic| {
+            diagnostic["analysis_issue"] == "parser_coverage"
+                && diagnostic_message(diagnostic)
+                    .contains("Could not resolve the type ownership of impl target")
+        }));
+    assert_ne!(report["status"], "partial");
+
+    let unknown_fixture = Fixture::new();
+    unknown_fixture.write("Cargo.toml", &package_manifest("unknown_impl"));
+    unknown_fixture.write(
+        "src/lib.rs",
+        "trait Local {}\ntype Unexpandable<T> = Missing<T>;\ntrait Bound { type Assoc; }\nimpl<T> Local for Missing<T> {}\nimpl<T> Local for Unexpandable<T> {}\nimpl<T> Local for <T as Bound>::Assoc {}\nimpl<T> Local for unknown_type!() {}\n",
+    );
+    let unknown_output = unknown_fixture.run(&["--format", "json"]);
+    let unknown_report = from_str::<Value>(&unknown_output.stdout).expect("JSON 报告");
+    let unresolved_lines = unknown_report["diagnostics"]
+        .as_array()
+        .expect("诊断数组")
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["analysis_issue"] == "parser_coverage"
+                && diagnostic_message(diagnostic).contains("Could not resolve the type ownership")
+        })
+        .map(|diagnostic| diagnostic["start"]["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        unresolved_lines,
+        vec![4, 5, 6, 7],
+        "{}",
+        unknown_output.stdout
+    );
+}
+
+#[test]
+fn preserves_uncovered_parameter_order_for_external_trait_impls() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"remote\"]\nresolver = \"2\"\n\n[dependencies]\nremote = { path = \"remote\" }\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "mod implementations;\npub struct Local;\npub type Identity<T> = T;\n",
+    );
+    fixture.write(
+        "src/implementations.rs",
+        "use crate::{Identity, Local};\nuse remote::Foreign;\n\nimpl<T> Foreign<Local> for T {}\nimpl<T> Foreign<T, Local> for Vec<T> {}\nimpl<T> Foreign<Identity<T>, Local> for Vec<T> {}\n",
+    );
+    fixture.write(
+        "remote/Cargo.toml",
+        "[package]\nname = \"remote\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write("remote/src/lib.rs", "pub trait Foreign<T, U> {}\n");
+    fixture.write(
+        "cargo-cop.toml",
+        "version = 4\n\n[rules.child_module_line_count]\nenabled = false\n\n[rules.item_spacing]\nenabled = false\n",
+    );
+
+    let output = fixture.run(&["--format", "json", "--package", "app"]);
+    let locality = rule_diagnostics(&output, "trait_impl_locality");
+
+    assert_eq!(locality.len(), 3, "{}", output.stdout);
+    for (line, target) in [(4, "T"), (5, "Vec<T>"), (6, "Vec<T>")] {
+        let diagnostic = locality
+            .iter()
+            .find(|diagnostic| {
+                diagnostic["path"] == "src/implementations.rs"
+                    && diagnostic["start"]["line"] == line
+            })
+            .unwrap_or_else(|| panic!("缺少第 {line} 行的 orphan 顺序诊断: {}", output.stdout));
+        assert!(diagnostic_message(diagnostic).contains(target));
+    }
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the type ownership"));
+}
+
+#[test]
 fn allows_only_private_inline_sealed_trait_scope_exceptions() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));
