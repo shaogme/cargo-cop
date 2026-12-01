@@ -13,7 +13,7 @@ use crate::{
         types::TypeParser,
     },
     recovery::Recovery,
-    MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
+    MacroSyntaxBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 use super::{
@@ -35,7 +35,7 @@ pub(super) struct EmitContext<'a> {
     pub(super) edition: Option<RustEdition>,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroProfileBinding],
+    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 

@@ -245,7 +245,7 @@ impl<'a> GraphBuilder<'a> {
                     .last()
                     .map(|segment| segment.name())
                     .unwrap_or("");
-                let issue_kind = if macro_name == "include" {
+                let issue_kind = if MacroScanner::is_standard_include(invocation) {
                     continue;
                 } else {
                     AnalysisIssueKind::MacroGeneratedModule
@@ -463,7 +463,7 @@ impl<'a> GraphBuilder<'a> {
                 .unwrap_or_default();
             let output = Arc::new(RustParser::parse(
                 source,
-                ParseOptions::new(self.target.edition()).with_macro_profiles(bindings),
+                ParseOptions::new(self.target.edition()).with_macro_syntax_bindings(bindings),
             )?);
             let configured_ast = ConfiguredAst::project(
                 &output,

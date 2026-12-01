@@ -76,7 +76,7 @@ impl MacroScanner {
     }
 
     fn collect_include(invocation: &MacroInvocation, invocations: &mut Vec<MacroInvocation>) {
-        if !Self::is_include_macro(invocation) {
+        if !Self::is_standard_include(invocation) {
             return;
         }
         let already_seen = invocations
@@ -87,11 +87,17 @@ impl MacroScanner {
         }
     }
 
-    fn is_include_macro(invocation: &MacroInvocation) -> bool {
-        invocation
+    pub(super) fn is_standard_include(invocation: &MacroInvocation) -> bool {
+        let segments = invocation
             .path()
             .segments()
-            .last()
-            .is_some_and(|segment| segment.name() == "include")
+            .iter()
+            .map(|segment| segment.name())
+            .collect::<Vec<_>>();
+        match segments.as_slice() {
+            [name] => *name == "include",
+            [root, name] => matches!(*root, "std" | "core") && *name == "include",
+            _ => false,
+        }
     }
 }

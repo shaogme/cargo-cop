@@ -11,16 +11,17 @@ pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMet
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
-    CfgCandidate, MacroInput, MacroInputStatus, MacroProfileBinding, MacroProfileKey,
+    CfgCandidate, MacroInput, MacroInputStatus, MacroSyntaxBinding, MacroSyntaxProfile,
     MacroTokenTree,
 };
 pub use syntax::{
     ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,
     ExpressionMatchArmSyntax, ExpressionSyntax, ExpressionSyntaxKind, ExpressionUnsupportedKind,
-    FunctionTraitArgumentsSyntax, GenericArgumentSyntax, GenericParameterKind,
-    GenericParameterSyntax, PathSegmentSyntax, PathSyntax, PatternFieldSyntax, PatternSyntax,
-    PatternSyntaxKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, UnaryOperator,
-    WhereClauseSyntax, WherePredicateKind, WherePredicateSyntax,
+    FieldPathSegmentKind, FieldPathSegmentSyntax, FieldPathSyntax, FunctionTraitArgumentsSyntax,
+    GenericArgumentSyntax, GenericParameterKind, GenericParameterSyntax, PathSegmentSyntax,
+    PathSyntax, PatternFieldSyntax, PatternSyntax, PatternSyntaxKind, TraitBoundKind,
+    TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, UnaryOperator, WhereClauseSyntax,
+    WherePredicateKind, WherePredicateSyntax,
 };
 
 pub(crate) use attribute::AttributeInput;
@@ -110,6 +111,7 @@ pub enum SyntaxNodeKind {
     WhereClause,
     WherePredicate,
     Type,
+    FieldPath,
     Pattern,
     Statement,
     LocalItem,
@@ -207,6 +209,7 @@ pub enum SyntaxNodeData {
     Statement(StatementSyntaxKind),
     Pattern(PatternSyntax),
     Type(TypeSyntax),
+    FieldPath(FieldPathSyntax),
     GenericParameter(GenericParameterSyntax),
     WhereClause(WhereClauseSyntax),
     WherePredicate(WherePredicateSyntax),
@@ -458,6 +461,13 @@ impl SyntaxNode {
     pub fn type_syntax(&self) -> Option<&TypeSyntax> {
         match self.data.as_ref()? {
             SyntaxNodeData::Type(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn field_path_syntax(&self) -> Option<&FieldPathSyntax> {
+        match self.data.as_ref()? {
+            SyntaxNodeData::FieldPath(value) => Some(value),
             _ => None,
         }
     }

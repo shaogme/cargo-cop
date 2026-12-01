@@ -28,9 +28,10 @@ pub(super) struct IndexedMacroUse {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct IndexedStdImport {
+pub(super) struct IndexedCrateImport {
     pub(super) node_id: AstNodeId,
     pub(super) crate_name: String,
+    pub(super) root_name: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -41,7 +42,7 @@ pub(super) struct ScopeMacroIndex {
     pub(super) glob_uses: Vec<IndexedUse>,
     pub(super) whole_uses: Vec<AstNodeId>,
     pub(super) macro_use_items: Vec<IndexedMacroUse>,
-    pub(super) std_imports: Vec<IndexedStdImport>,
+    pub(super) crate_imports: Vec<IndexedCrateImport>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -164,10 +165,15 @@ impl MacroResolverIndex {
                             .or_default()
                             .push(node.id());
                     }
-                    if let Some(crate_name) = name.as_deref().filter(|name| *name == "std") {
-                        entries.std_imports.push(IndexedStdImport {
+                    if let Some(crate_name) = name
+                        .as_deref()
+                        .filter(|name| matches!(*name, "std" | "alloc"))
+                    {
+                        let root_name = alias.as_deref().unwrap_or(crate_name);
+                        entries.crate_imports.push(IndexedCrateImport {
                             node_id: node.id(),
                             crate_name: crate_name.to_owned(),
+                            root_name: root_name.to_owned(),
                         });
                     }
                     if Self::could_have_macro_use(node) {

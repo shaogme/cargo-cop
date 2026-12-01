@@ -3,6 +3,7 @@ mod closure;
 mod control;
 mod edition;
 mod impl_header;
+mod macro_profiles;
 mod macro_support;
 mod pratt;
 mod tree;
@@ -17,7 +18,7 @@ use crate::{
         SyntaxNodeData, SyntaxNodeKind,
     },
     recovery::Recovery,
-    Delimiter, MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, MacroSyntaxBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 use super::{
@@ -42,7 +43,7 @@ pub(super) struct SyntaxRequest<'a> {
     pub(super) parent: AstNodeId,
     pub(super) expression_tree: bool,
     pub(super) edition: Option<RustEdition>,
-    pub(super) macro_profiles: &'a [MacroProfileBinding],
+    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -51,7 +52,7 @@ pub(super) struct MacroInputRequest<'a> {
     pub(super) tokens: &'a [Token],
     pub(super) parent: AstNodeId,
     pub(super) edition: RustEdition,
-    pub(super) macro_profiles: &'a [MacroProfileBinding],
+    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -61,7 +62,7 @@ pub(super) struct OpaqueMacroCallScan<'a> {
     pub(super) input: &'a Range<usize>,
     pub(super) parent: AstNodeId,
     pub(super) edition: Option<RustEdition>,
-    pub(super) macro_profiles: &'a [MacroProfileBinding],
+    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
 }
 
 pub(super) struct ImplHeaderInput<'a> {

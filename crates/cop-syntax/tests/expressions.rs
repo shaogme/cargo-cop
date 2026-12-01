@@ -1,8 +1,9 @@
 use cop_syntax::{
     CoverageStatus, ExpressionBlockKind, ExpressionSyntax, ExpressionSyntaxKind,
-    ExpressionUnsupportedKind, MacroInputStatus, MacroProfileBinding, MacroProfileKey,
-    ParseIssueCode, ParseIssueKind, ParseOptions, ParseOutput, RustParser, SourceFile,
-    StatementSyntaxKind, SyntaxNodeKind, TypeSyntaxKind, UnaryOperator,
+    ExpressionUnsupportedKind, FieldPathSegmentKind, FieldPathSegmentSyntax, MacroInputStatus,
+    MacroSyntaxBinding, MacroSyntaxProfile, ParseIssueCode, ParseIssueKind, ParseOptions,
+    ParseOutput, RustParser, SourceFile, StatementSyntaxKind, SyntaxNodeKind, TypeSyntaxKind,
+    UnaryOperator,
 };
 
 fn parse(source: SourceFile) -> ParseOutput {
@@ -295,17 +296,17 @@ fn inspect(value: Value) {
         .filter_map(|invocation| {
             let name = invocation.path().segments().last()?.name();
             let profile = match name {
-                "assert" => MacroProfileKey::Assert,
-                "assert_eq" => MacroProfileKey::AssertEq,
-                "matches" => MacroProfileKey::Matches,
-                "format" => MacroProfileKey::Format,
-                "vec" => MacroProfileKey::Vec,
-                "env" => MacroProfileKey::Env,
-                "json" => MacroProfileKey::Json,
-                "static_loader" => MacroProfileKey::StaticLoader,
+                "assert" => MacroSyntaxProfile::Assert,
+                "assert_eq" => MacroSyntaxProfile::AssertEq,
+                "matches" => MacroSyntaxProfile::Matches,
+                "format" => MacroSyntaxProfile::Format,
+                "vec" => MacroSyntaxProfile::Vec,
+                "env" => MacroSyntaxProfile::Env,
+                "json" => MacroSyntaxProfile::Json,
+                "static_loader" => MacroSyntaxProfile::StaticLoader,
                 _ => return None,
             };
-            Some(MacroProfileBinding::new(
+            Some(MacroSyntaxBinding::new(
                 invocation.start()..invocation.end(),
                 profile,
             ))
@@ -313,7 +314,7 @@ fn inspect(value: Value) {
         .collect::<Vec<_>>();
     let parsed = RustParser::parse(
         source,
-        ParseOptions::default().with_macro_profiles(bindings),
+        ParseOptions::default().with_macro_syntax_bindings(bindings),
     )
     .expect("profile parse succeeds");
     let macro_nodes = parsed
@@ -327,7 +328,7 @@ fn inspect(value: Value) {
         .filter(|invocation| {
             matches!(
                 invocation.input().status(),
-                MacroInputStatus::KnownProfile(_)
+                MacroInputStatus::ParsedWithProfile(_)
             )
         })
         .count();
@@ -428,6 +429,307 @@ fn inspect(value: Option<i32>) {
             ("vec".to_owned(), MacroInputStatus::Opaque),
         ],
         "no_std 使用 core 宏 prelude，不会默认导入 format! 或 vec!"
+    );
+}
+
+#[test]
+fn parses_pointer_and_offset_of_macro_inputs_with_explicit_syntax_bindings() {
+    let text = r#"
+fn inspect<T>(object: T, index: usize) {
+    let _ = std::ptr::addr_of!(object.field[index].nested);
+    let _ = core::ptr::addr_of_mut!((*object).field);
+    let _ = std::mem::offset_of!(Container<Left, Right>, outer.0.inner,);
+}
+"#;
+    let source = SourceFile::new("src/standard_macro_inputs.rs", text);
+    let structural = RustParser::parse_structure(source.clone(), ParseOptions::default())
+        .expect("structural parse succeeds");
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter_map(|invocation| {
+            let profile = match invocation.path().segments().last()?.name() {
+                "addr_of" | "addr_of_mut" => MacroSyntaxProfile::SingleExpression,
+                "offset_of" => MacroSyntaxProfile::OffsetOf,
+                _ => return None,
+            };
+            Some(MacroSyntaxBinding::new(
+                invocation.start()..invocation.end(),
+                profile,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let parsed = RustParser::parse(
+        source,
+        ParseOptions::default().with_macro_syntax_bindings(bindings),
+    )
+    .expect("profile parse succeeds");
+
+    assert!(parsed.issues().is_empty(), "{:?}", parsed.issues());
+    assert_eq!(parsed.coverage(), CoverageStatus::Complete);
+    let invocations = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .collect::<Vec<_>>();
+    assert_eq!(invocations.len(), 3);
+    assert!(invocations.iter().all(|invocation| matches!(
+        invocation.input().status(),
+        MacroInputStatus::ParsedWithProfile(_)
+    )));
+    let type_node = parsed
+        .syntax_nodes()
+        .iter()
+        .find(|node| {
+            node.kind() == SyntaxNodeKind::Type
+                && parsed
+                    .source()
+                    .slice(node.start(), node.end())
+                    .is_some_and(|text| text.starts_with("Container"))
+        })
+        .expect("offset_of type node");
+    assert_eq!(
+        parsed.source().slice(type_node.start(), type_node.end()),
+        Some("Container<Left, Right>")
+    );
+    let field_path = parsed
+        .syntax_nodes()
+        .iter()
+        .find(|node| node.kind() == SyntaxNodeKind::FieldPath)
+        .expect("offset_of field path node");
+    let segments = field_path
+        .field_path_syntax()
+        .expect("typed field path")
+        .segments();
+    assert!(matches!(
+        segments.first().map(FieldPathSegmentSyntax::kind),
+        Some(FieldPathSegmentKind::Named(name)) if name == "outer"
+    ));
+    assert!(matches!(
+        segments.get(1).map(FieldPathSegmentSyntax::kind),
+        Some(FieldPathSegmentKind::TupleIndex(0))
+    ));
+    assert!(matches!(
+        segments.get(2).map(FieldPathSegmentSyntax::kind),
+        Some(FieldPathSegmentKind::Named(name)) if name == "inner"
+    ));
+    assert_eq!(
+        parsed.source().slice(field_path.start(), field_path.end()),
+        Some("outer.0.inner")
+    );
+    assert!(!parsed.syntax_nodes().iter().any(|node| {
+        node.kind() == SyntaxNodeKind::Expression
+            && parsed.source().slice(node.start(), node.end()) == Some("outer.0.inner")
+    }));
+}
+
+#[test]
+fn rejects_invalid_pointer_and_offset_of_macro_profile_inputs_atomically() {
+    let text = r#"
+fn inspect() {
+    let _ = std::ptr::addr_of!(value, other);
+    let _ = std::ptr::addr_of!();
+    let _ = std::ptr::addr_of!(value +);
+    let _ = std::mem::offset_of!(Type);
+    let _ = std::mem::offset_of!(Type, field[0]);
+    let _ = std::mem::offset_of!(Type, field + other);
+    let _ = std::mem::offset_of!(Type, field extra);
+    let _ = std::format!();
+}
+"#;
+    let source = SourceFile::new("src/invalid_standard_macro_inputs.rs", text);
+    let structural = RustParser::parse_structure(source.clone(), ParseOptions::default())
+        .expect("structural parse succeeds");
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter_map(|invocation| {
+            let profile = match invocation.path().segments().last()?.name() {
+                "addr_of" => MacroSyntaxProfile::SingleExpression,
+                "offset_of" => MacroSyntaxProfile::OffsetOf,
+                "format" => MacroSyntaxProfile::Format,
+                _ => return None,
+            };
+            Some(MacroSyntaxBinding::new(
+                invocation.start()..invocation.end(),
+                profile,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let parsed = RustParser::parse(
+        source,
+        ParseOptions::default().with_macro_syntax_bindings(bindings),
+    )
+    .expect("profile parse succeeds");
+
+    assert_eq!(
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.macro_invocation())
+            .filter(|invocation| invocation.input().status() == &MacroInputStatus::Opaque)
+            .count(),
+        8
+    );
+    assert!(!parsed
+        .syntax_nodes()
+        .iter()
+        .any(|node| node.kind() == SyntaxNodeKind::FieldPath));
+}
+
+#[test]
+fn parses_empty_line_output_and_edition_specific_panic_profiles() {
+    let text = r#"
+fn inspect(payload: i32) {
+    println!();
+    eprintln!();
+    panic!();
+    panic!(payload);
+    panic!("message");
+    format!();
+    format_args!();
+}
+"#;
+    let parse_for_edition = |edition: &str| {
+        let source = SourceFile::new("src/panic_profiles.rs", text);
+        let structural = RustParser::parse_structure(source.clone(), ParseOptions::new(edition))
+            .expect("structural parse succeeds");
+        let bindings = structural
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.macro_invocation())
+            .filter_map(|invocation| {
+                let profile = match invocation.path().segments().last()?.name() {
+                    "println" | "eprintln" => MacroSyntaxProfile::FormatLine,
+                    "panic" => MacroSyntaxProfile::Panic,
+                    "format" | "format_args" => MacroSyntaxProfile::Format,
+                    _ => return None,
+                };
+                Some(MacroSyntaxBinding::new(
+                    invocation.start()..invocation.end(),
+                    profile,
+                ))
+            })
+            .collect::<Vec<_>>();
+        RustParser::parse(
+            source,
+            ParseOptions::new(edition).with_macro_syntax_bindings(bindings),
+        )
+        .expect("profile parse succeeds")
+    };
+
+    let legacy = parse_for_edition("2018");
+    let legacy_statuses = legacy
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            (
+                legacy
+                    .source()
+                    .slice(invocation.start(), invocation.end())
+                    .expect("call source range"),
+                invocation.input().status(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for (call, profile) in [
+        ("println!()", MacroSyntaxProfile::FormatLine),
+        ("eprintln!()", MacroSyntaxProfile::FormatLine),
+        ("panic!()", MacroSyntaxProfile::Panic),
+        ("panic!(payload)", MacroSyntaxProfile::Panic),
+        ("panic!(\"message\")", MacroSyntaxProfile::Panic),
+    ] {
+        assert!(legacy_statuses.iter().any(|(text, status)| {
+            text.starts_with(call) && *status == &MacroInputStatus::ParsedWithProfile(profile)
+        }));
+    }
+    assert!(legacy_statuses.iter().any(|(text, status)| {
+        text.starts_with("format!()") && *status == &MacroInputStatus::Opaque
+    }));
+    assert!(legacy_statuses.iter().any(|(text, status)| {
+        text.starts_with("format_args!()") && *status == &MacroInputStatus::Opaque
+    }));
+    assert!(legacy.syntax_nodes().iter().any(|node| {
+        node.expression_syntax().is_some_and(|expression| {
+            legacy
+                .source()
+                .slice(expression.bounds().start, expression.bounds().end)
+                == Some("payload")
+        })
+    }));
+
+    let modern = parse_for_edition("2021");
+    let modern_statuses = modern
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            (
+                modern
+                    .source()
+                    .slice(invocation.start(), invocation.end())
+                    .expect("call source range"),
+                invocation.input().status(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(modern_statuses.iter().any(|(text, status)| {
+        text.starts_with("panic!()")
+            && *status == &MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Panic)
+    }));
+    assert!(modern_statuses.iter().any(|(text, status)| {
+        text.starts_with("panic!(payload)") && *status == &MacroInputStatus::Opaque
+    }));
+}
+
+#[test]
+fn separates_profile_arguments_around_turbofish_type_commas() {
+    let text = r#"
+fn inspect(value: bool) {
+    assert!(check::<Pair<Left, Right>>(value) > 0);
+    let _ = vec![build::<Pair<Left, Right>>()];
+}
+"#;
+    let source = SourceFile::new("src/turbofish_macro_arguments.rs", text);
+    let structural = RustParser::parse_structure(source.clone(), ParseOptions::default())
+        .expect("structural parse succeeds");
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter_map(|invocation| {
+            let profile = match invocation.path().segments().last()?.name() {
+                "assert" => MacroSyntaxProfile::Assert,
+                "vec" => MacroSyntaxProfile::Vec,
+                _ => return None,
+            };
+            Some(MacroSyntaxBinding::new(
+                invocation.start()..invocation.end(),
+                profile,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let parsed = RustParser::parse(
+        source,
+        ParseOptions::default().with_macro_syntax_bindings(bindings),
+    )
+    .expect("profile parse succeeds");
+
+    assert!(parsed.issues().is_empty(), "{:?}", parsed.issues());
+    assert_eq!(
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.macro_invocation())
+            .filter(|invocation| matches!(
+                invocation.input().status(),
+                MacroInputStatus::ParsedWithProfile(_)
+            ))
+            .count(),
+        2
     );
 }
 

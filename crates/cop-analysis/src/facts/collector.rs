@@ -202,7 +202,9 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 .and_then(SyntaxNode::macro_invocation)
                 .map(|invocation| invocation.input().status());
             return match status {
-                Some(MacroInputStatus::KnownProfile(_)) => TypedSyntaxOwnership::KnownMacroFragment,
+                Some(MacroInputStatus::ParsedWithProfile(_)) => {
+                    TypedSyntaxOwnership::KnownMacroFragment
+                }
                 Some(MacroInputStatus::Opaque) => TypedSyntaxOwnership::OpaqueMacroInput,
                 Some(MacroInputStatus::CfgCandidate(_)) => TypedSyntaxOwnership::CfgCandidateInput,
                 None => TypedSyntaxOwnership::UnresolvedMacroInput,

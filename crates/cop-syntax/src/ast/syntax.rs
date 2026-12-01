@@ -17,6 +17,52 @@ use std::ops::Range;
 use crate::Delimiter;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FieldPathSegmentKind {
+    Named(String),
+    TupleIndex(u32),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FieldPathSegmentSyntax {
+    kind: FieldPathSegmentKind,
+    bounds: Range<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FieldPathSyntax {
+    segments: Vec<FieldPathSegmentSyntax>,
+    bounds: Range<usize>,
+}
+
+impl FieldPathSyntax {
+    pub(crate) fn new(segments: Vec<FieldPathSegmentSyntax>, bounds: Range<usize>) -> Self {
+        Self { segments, bounds }
+    }
+
+    pub fn segments(&self) -> &[FieldPathSegmentSyntax] {
+        &self.segments
+    }
+
+    pub fn bounds(&self) -> Range<usize> {
+        self.bounds.clone()
+    }
+}
+
+impl FieldPathSegmentSyntax {
+    pub(crate) fn new(kind: FieldPathSegmentKind, bounds: Range<usize>) -> Self {
+        Self { kind, bounds }
+    }
+
+    pub fn kind(&self) -> &FieldPathSegmentKind {
+        &self.kind
+    }
+
+    pub fn bounds(&self) -> Range<usize> {
+        self.bounds.clone()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeSyntaxKind {
     Path(PathSyntax),
     Reference {

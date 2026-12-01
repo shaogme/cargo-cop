@@ -5,7 +5,7 @@ pub(crate) use self::index::{MacroResolverCatalog, MacroResolverIndex};
 
 use std::collections::BTreeSet;
 
-use cop_syntax::{AstNodeId, MacroInvocation, MacroProfileBinding, ParseOutput};
+use cop_syntax::{AstNodeId, MacroInvocation, MacroSyntaxBinding, ParseOutput};
 
 use crate::{
     cfg_eval::CfgDecision,
@@ -29,7 +29,7 @@ impl MacroResolver {
         modules: &[ModuleNode],
         catalog: &MacroResolverCatalog,
         edition: &str,
-    ) -> Vec<MacroProfileBinding> {
+    ) -> Vec<MacroSyntaxBinding> {
         MacroProfileResolver::profile_bindings(instance_modules, modules, catalog, edition)
     }
 

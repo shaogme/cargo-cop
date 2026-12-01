@@ -15,7 +15,11 @@
 - 下方规则目录列出的源码规范。
 - 带稳定规则 ID 和源码位置的人类可读或 JSON 诊断。
 
-`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按模块实例解析一组保守支持的宏身份，只对显式绑定的宏 profile 重新解析。随后 `cop-analysis` 遍历最终 AST，收集符号与局部绑定、引用、API 声明范围、impl 所有者、覆盖状态和模块语法事实，再构建路径和 API 依赖索引并生成不可变的 `AnalysisFacts`。语义规则与结构规则查询这些事实处理路径、作用域、导入、字段和语法形状。独立使用 `cop-syntax` 时，解析器不会按宏路径末段名称推断 profile；调用方必须提供已解析身份对应的绑定。未知身份、不支持的 profile 或不符合 profile 语法的输入会保持 opaque，并可能使覆盖状态变为部分完成。分析器目前绑定受支持的标准宏身份，包括标准路径、显式导入和 crate 内重导出；尚未确认 owner 的第三方 profile 保持 opaque。工具不会展开宏，也不替代 `rustc` 或 Clippy；它不会编译被检查的项目或执行 build script。因此，`include!`、可能声明模块的 item macro、未知 `cfg` 或尚不支持的 Rust 语法可能导致扫描结果为部分完成或不完整。将扫描结果用于 CI 门禁时，请检查报告中的状态。
+`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按规范 owner 与完整路径解析受支持的宏身份，只对显式绑定的宏语法 profile 重新解析。标准宏可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别；不同模块中的同名宏不会共享 profile。`std::ptr::addr_of!`、`addr_of_mut!` 与 `std::mem::offset_of!`（以及对应的 `core` 路径）会解析其输入语法：前两者覆盖一个完整表达式，后者覆盖类型和具名/tuple 字段访问链。分析器不据此判断 place 合法性、可写性、字段可见性或内存布局。
+
+输入语法解析不等于宏展开支持。独立使用 `cop-syntax` 时，解析器不会根据宏路径自行推断 profile；调用方必须提供已解析身份对应的 `MacroSyntaxBinding`。已登记的 `option_env!`、`include_str!` 和 `include_bytes!` 仅检查单个字符串字面量参数，不读取环境变量或文件。未知或歧义身份、不支持的输入语法会保持 opaque，并可能使覆盖状态变为部分完成。工具不会展开或执行宏，也不执行 build script；`include!` 和其他可能生成 item/module 的宏仍可能让整体扫描保持 partial。工具不替代 `rustc` 或 Clippy，也不会编译被检查的项目。
+
+`cop-syntax` 的破坏性 API 调整：`MacroProfileKey`、`MacroProfileBinding`、`with_macro_profiles` 和 `MacroInputStatus::KnownProfile` 分别改为 `MacroSyntaxProfile`、`MacroSyntaxBinding`、`with_macro_syntax_bindings` 和 `MacroInputStatus::ParsedWithProfile`。下游穷举匹配 profile 的代码也需为新增 profile 更新。
 
 ## 环境要求
 
@@ -56,7 +60,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.16
+      version: 0.3.17
   - run: cargo cop --workspace
 ```
 
@@ -67,7 +71,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.16
+      version: 0.3.17
       from-source: true
   - run: cargo cop --workspace
 ```

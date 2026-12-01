@@ -21,7 +21,7 @@ use crate::{
         ParseIssueKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind, TraitItem, Visibility,
     },
     recovery::Recovery,
-    Delimiter, MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, MacroSyntaxBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 pub(super) struct ScopeItems {
@@ -35,7 +35,7 @@ pub(super) struct ParserInput<'a> {
     pub(super) cursor: usize,
     pub(super) issues: Vec<ParseIssue>,
     pub(super) ast_nodes: Vec<SyntaxNode>,
-    pub(super) macro_profiles: &'a [MacroProfileBinding],
+    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -46,7 +46,7 @@ pub(super) struct Parser<'a> {
     cursor: usize,
     issues: Vec<ParseIssue>,
     ast_nodes: Vec<SyntaxNode>,
-    macro_profiles: &'a [MacroProfileBinding],
+    macro_profiles: &'a [MacroSyntaxBinding],
     defer_opaque_macro_diagnostics: bool,
 }
 

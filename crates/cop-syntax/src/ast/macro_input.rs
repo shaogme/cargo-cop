@@ -16,7 +16,8 @@ pub struct CfgCandidate {
 /// This key describes syntax only; it does not identify a macro or prove that the
 /// invocation is valid Rust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MacroProfileKey {
+#[non_exhaustive]
+pub enum MacroSyntaxProfile {
     /// One required expression followed by optional format arguments.
     Assert,
     /// Two required expressions followed by optional format arguments.
@@ -27,6 +28,10 @@ pub enum MacroProfileKey {
     Matches,
     /// A format string followed by formatting arguments.
     Format,
+    /// A format string followed by formatting arguments, or an empty invocation.
+    FormatLine,
+    /// A panic message whose single-expression form depends on the Rust edition.
+    Panic,
     /// A formatting target, a format string, and formatting arguments.
     Write,
     /// The logging-style error format grammar.
@@ -39,13 +44,19 @@ pub enum MacroProfileKey {
     Json,
     /// The static-loader declaration grammar.
     StaticLoader,
+    /// A single required expression.
+    SingleExpression,
+    /// A type followed by a field access path.
+    OffsetOf,
+    /// One string or byte-string literal.
+    StringLiteral,
 }
 
 /// Binds a macro call's source range to an explicitly resolved grammar profile.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MacroProfileBinding {
+pub struct MacroSyntaxBinding {
     call_bounds: Range<usize>,
-    profile: MacroProfileKey,
+    profile: MacroSyntaxProfile,
 }
 
 /// Describes how a macro input is represented in the syntax tree.
@@ -54,14 +65,14 @@ pub enum MacroInputStatus {
     /// Retains a cfg predicate candidate for analysis-layer identity checks.
     CfgCandidate(CfgCandidate),
     /// A caller resolved the macro identity and selected this grammar profile.
-    KnownProfile(MacroProfileKey),
+    ParsedWithProfile(MacroSyntaxProfile),
     /// The input remains a token tree because its identity or grammar is unsupported.
     Opaque,
 }
 
-impl MacroProfileBinding {
+impl MacroSyntaxBinding {
     /// Create a binding for the full macro invocation range.
-    pub fn new(call_bounds: Range<usize>, profile: MacroProfileKey) -> Self {
+    pub fn new(call_bounds: Range<usize>, profile: MacroSyntaxProfile) -> Self {
         Self {
             call_bounds,
             profile,
@@ -74,7 +85,7 @@ impl MacroProfileBinding {
     }
 
     /// Return the syntax profile selected for this call.
-    pub fn profile(&self) -> MacroProfileKey {
+    pub fn profile(&self) -> MacroSyntaxProfile {
         self.profile
     }
 }
