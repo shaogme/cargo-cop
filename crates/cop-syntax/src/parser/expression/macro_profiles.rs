@@ -1,3 +1,5 @@
+mod assembly;
+
 use std::ops::Range;
 
 use crate::{
@@ -6,6 +8,8 @@ use crate::{
     recovery::Recovery,
     Delimiter, LiteralKind, MacroSyntaxProfile, RustEdition, SourceFile, Token, TokenKind,
 };
+
+use self::assembly::AssemblyMacroParser;
 
 #[derive(Clone, Copy)]
 pub(super) enum FragmentKind {
@@ -69,6 +73,13 @@ impl MacroSyntaxParser {
                         offset_of: Some(offset_of),
                     }
                 })
+            }
+            MacroSyntaxProfile::Assembly(kind) => {
+                let ranges = AssemblyMacroParser::parse(kind, tokens, range)?;
+                return Some(ParsedMacroProfile {
+                    fragments: ranges.into_iter().map(Self::expression_fragment).collect(),
+                    offset_of: None,
+                });
             }
         }?;
         Some(ParsedMacroProfile {

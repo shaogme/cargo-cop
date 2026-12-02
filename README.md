@@ -15,9 +15,9 @@ The project provides 23 configurable rules, human-readable and JSON reports, and
 - Source conventions represented by the rule catalog below.
 - Human-readable or JSON diagnostics, with stable rule IDs and source locations.
 
-`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves supported macro identities by canonical owner and full path and reparses only explicitly bound syntax profiles. Standard macros can resolve through explicit paths, resolved crate/module aliases, renamed macro imports, and crate-visible re-exports; same-named macros from different modules do not share a profile. `std::ptr::addr_of!`, `addr_of_mut!`, and `std::mem::offset_of!` (and corresponding `core` paths) have input grammar support: the pointer macros parse one complete expression, while `offset_of!` parses a type and named or tuple field path. This does not validate place expressions, mutability, field visibility, or memory layout.
+`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves supported macro identities by canonical owner and full path and reparses only explicitly bound syntax profiles. Standard macros can resolve through explicit paths, resolved crate/module aliases, renamed macro imports, and crate-visible re-exports; same-named macros from different modules do not share a profile.
 
-Parsing macro input syntax does not mean the macro expansion is supported. The standalone `cop-syntax` parser does not infer a profile from a macro path; callers must provide identity-resolved `MacroSyntaxBinding` values. The registered `option_env!`, `include_str!`, and `include_bytes!` profiles check only one string-literal argument; they do not read environment variables or files. Unknown or ambiguous identities and unsupported inputs remain opaque and can make coverage partial. Macros are not expanded or executed, and build scripts are not run. `include!` and other macros that may generate items or modules can still leave the overall scan partial. The tool does not replace `rustc` or Clippy and does not compile the inspected project.
+Parsing macro input syntax does not mean the macro expansion is supported. The standalone `cop-syntax` parser does not infer a profile from a macro path; callers must provide identity-resolved `MacroSyntaxBinding` values. The registered `option_env!`, `include_str!`, and `include_bytes!` profiles check only one string-literal argument; they do not read environment variables or files. Assembly support is limited to parseable Rust input fragments; malformed or unsupported operands remain opaque and can make coverage partial. The tool does not expand or execute macros, read assembly source files, or validate instructions, registers, target architectures, safety, or rustc-specific restrictions. `include!` and other macros that may generate items or modules can still leave the overall scan partial. The tool does not replace `rustc` or Clippy and does not compile the inspected project.
 
 ## Requirements
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.18
+      version: 0.3.19
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.18
+      version: 0.3.19
       from-source: true
   - run: cargo cop --workspace
 ```

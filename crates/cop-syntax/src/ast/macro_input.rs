@@ -11,6 +11,14 @@ pub struct CfgCandidate {
     error_offset: Option<usize>,
 }
 
+/// Identifies the assembly macro form selected by resolved macro identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssemblyMacroKind {
+    Inline,
+    Global,
+    Naked,
+}
+
 /// Grammar shape used to parse a macro input after its identity is resolved.
 ///
 /// This key describes syntax only; it does not identify a macro or prove that the
@@ -50,6 +58,8 @@ pub enum MacroSyntaxProfile {
     OffsetOf,
     /// One string or byte-string literal.
     StringLiteral,
+    /// Rust operands for an assembly macro, excluding template and control syntax.
+    Assembly(AssemblyMacroKind),
 }
 
 /// Binds a macro call's source range to an explicitly resolved grammar profile.

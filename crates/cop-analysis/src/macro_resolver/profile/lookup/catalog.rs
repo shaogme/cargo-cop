@@ -1,4 +1,4 @@
-use cop_syntax::MacroSyntaxProfile;
+use cop_syntax::{AssemblyMacroKind, MacroSyntaxProfile};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum MacroSyntaxSupport {
@@ -52,6 +52,7 @@ pub(super) enum MacroExpansionImpact {
     ExpressionInspection,
     LiteralExpansion,
     TokenStringification,
+    Assembly,
 }
 
 pub(super) struct StandardMacroRecord {
@@ -382,6 +383,48 @@ pub(super) const STANDARD_MACRO_RECORDS: &[StandardMacroRecord] = &[
         MacroExpansionImpact::FileRead,
     ),
     parsed(
+        "core::arch::asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Inline),
+        "1.59.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
+        "core::arch::global_asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Global),
+        "1.59.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
+        "core::arch::naked_asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Naked),
+        "1.88.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
+        "std::arch::asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Inline),
+        "1.59.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
+        "std::arch::global_asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Global),
+        "1.59.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
+        "std::arch::naked_asm",
+        MacroSyntaxProfile::Assembly(AssemblyMacroKind::Naked),
+        "1.88.0",
+        PreludeAvailability::None,
+        MacroExpansionImpact::Assembly,
+    ),
+    parsed(
         "alloc::format",
         MacroSyntaxProfile::Format,
         "1.0.0",
@@ -437,7 +480,16 @@ pub(super) const STANDARD_MACRO_RECORDS: &[StandardMacroRecord] = &[
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{MacroExpansionImpact, MacroSyntaxSupport, STANDARD_MACRO_RECORDS};
+    use super::{
+        AssemblyMacroKind, MacroExpansionImpact, MacroSyntaxProfile, MacroSyntaxSupport,
+        PreludeAvailability, STANDARD_MACRO_RECORDS,
+    };
+
+    struct ExpectedAssemblyRecord {
+        path: &'static str,
+        profile: MacroSyntaxProfile,
+        stable_since: &'static str,
+    }
 
     #[test]
     fn catalog_records_are_unique_and_have_complete_audit_metadata() {
@@ -457,6 +509,52 @@ mod tests {
                     assert!(!reason.is_empty(), "{}", record.path)
                 }
             }
+        }
+    }
+
+    #[test]
+    fn assembly_macro_records_have_expected_profiles_and_stability() {
+        let expected = [
+            ExpectedAssemblyRecord {
+                path: "core::arch::asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Inline),
+                stable_since: "1.59.0",
+            },
+            ExpectedAssemblyRecord {
+                path: "core::arch::global_asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Global),
+                stable_since: "1.59.0",
+            },
+            ExpectedAssemblyRecord {
+                path: "core::arch::naked_asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Naked),
+                stable_since: "1.88.0",
+            },
+            ExpectedAssemblyRecord {
+                path: "std::arch::asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Inline),
+                stable_since: "1.59.0",
+            },
+            ExpectedAssemblyRecord {
+                path: "std::arch::global_asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Global),
+                stable_since: "1.59.0",
+            },
+            ExpectedAssemblyRecord {
+                path: "std::arch::naked_asm",
+                profile: MacroSyntaxProfile::Assembly(AssemblyMacroKind::Naked),
+                stable_since: "1.88.0",
+            },
+        ];
+        for expected in expected {
+            let record = STANDARD_MACRO_RECORDS
+                .iter()
+                .find(|record| record.path == expected.path)
+                .expect("assembly macro catalog record");
+            assert!(record.syntax == MacroSyntaxSupport::Parsed(expected.profile));
+            assert_eq!(record.stable_since, expected.stable_since);
+            assert!(record.prelude == PreludeAvailability::None);
+            assert!(record.expansion == MacroExpansionImpact::Assembly);
         }
     }
 }

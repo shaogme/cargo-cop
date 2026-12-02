@@ -1,5 +1,5 @@
 use cop_syntax::{
-    CoverageStatus, ExpressionBlockKind, ExpressionSyntax, ExpressionSyntaxKind,
+    AssemblyMacroKind, CoverageStatus, ExpressionBlockKind, ExpressionSyntax, ExpressionSyntaxKind,
     ExpressionUnsupportedKind, FieldPathSegmentKind, FieldPathSegmentSyntax, MacroInputStatus,
     MacroSyntaxBinding, MacroSyntaxProfile, ParseIssueCode, ParseIssueKind, ParseOptions,
     ParseOutput, RustParser, SourceFile, StatementSyntaxKind, SyntaxNodeKind, TypeSyntaxKind,
@@ -30,6 +30,35 @@ fn macro_profile_statuses(parsed: &ParseOutput) -> Vec<(String, MacroInputStatus
         .filter_map(|invocation| {
             let name = invocation.path().segments().last()?.name().to_owned();
             Some((name, invocation.input().status().clone()))
+        })
+        .collect()
+}
+
+fn assembly_macro_bindings(parsed: &ParseOutput) -> Vec<MacroSyntaxBinding> {
+    parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter_map(|invocation| {
+            let segments = invocation
+                .path()
+                .segments()
+                .iter()
+                .map(|segment| segment.name())
+                .collect::<Vec<_>>();
+            if segments.len() != 3 || segments[1] != "arch" {
+                return None;
+            }
+            let kind = match segments[2] {
+                "asm" => AssemblyMacroKind::Inline,
+                "global_asm" => AssemblyMacroKind::Global,
+                "naked_asm" => AssemblyMacroKind::Naked,
+                _ => return None,
+            };
+            Some(MacroSyntaxBinding::new(
+                invocation.start()..invocation.end(),
+                MacroSyntaxProfile::Assembly(kind),
+            ))
         })
         .collect()
 }
@@ -394,6 +423,151 @@ fn inspect(value: Option<i32>) {
             ("matches".to_owned(), MacroInputStatus::Opaque),
         ],
         "同名的本地宏和非标准路径不能仅凭末段名称套用标准宏 profile"
+    );
+}
+
+#[test]
+fn assembly_profiles_parse_rust_operands_but_leave_templates_and_options_as_tokens() {
+    let text = r#"
+fn inspect(value: usize, target: &mut usize, macro_template_operand: usize) {
+    unsafe {
+        core::arch::asm!(
+            "mov {output}, {input} TEMPLATE_ONLY",
+            "second template",
+            input = in(reg) value + INPUT_CONSTANT,
+            out(reg) _,
+            output = lateout("rax") *target,
+            inout(reg) value => _,
+            inlateout(reg) value => target,
+            immediate = const INPUT_CONSTANT + 1,
+            qualified = const <Owner as Trait<Left, Right>>::VALUE,
+            callback = sym callback_path::<usize>,
+            label { let _ = callback(value); },
+            options(nostack, preserves_flags, may_unwind),
+            clobber_abi("C",),
+        );
+        std::arch::global_asm!(".globl GLOBAL_TEMPLATE_ONLY", "ret", options(att_syntax, raw),);
+        ::core::arch::naked_asm!("ret", options(noreturn));
+        core::arch::asm!(
+            concat!("mov {reg}, {value}", " TEMPLATE_MACRO_ONLY"),
+            in(reg) macro_template_operand,
+        );
+    }
+}
+"#;
+    let source = SourceFile::new("src/assembly_profiles.rs", text);
+    let structural = RustParser::parse_structure(source.clone(), ParseOptions::default())
+        .expect("structural parse succeeds");
+    let parsed = RustParser::parse(
+        source,
+        ParseOptions::default().with_macro_syntax_bindings(assembly_macro_bindings(&structural)),
+    )
+    .expect("assembly profile parse succeeds");
+    let statuses = macro_profile_statuses(&parsed);
+    assert_eq!(
+        statuses,
+        vec![
+            (
+                "asm".to_owned(),
+                MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Assembly(
+                    AssemblyMacroKind::Inline
+                )),
+            ),
+            (
+                "global_asm".to_owned(),
+                MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Assembly(
+                    AssemblyMacroKind::Global
+                )),
+            ),
+            (
+                "naked_asm".to_owned(),
+                MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Assembly(
+                    AssemblyMacroKind::Naked
+                )),
+            ),
+            (
+                "asm".to_owned(),
+                MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Assembly(
+                    AssemblyMacroKind::Inline
+                )),
+            ),
+        ]
+    );
+    assert!(parsed.issues().is_empty(), "{:?}", parsed.issues());
+    let expressions = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.expression_syntax())
+        .filter_map(|expression| {
+            let bounds = expression.bounds();
+            parsed
+                .source()
+                .slice(bounds.start, bounds.end)
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    for expected in [
+        "value + INPUT_CONSTANT",
+        "*target",
+        "value",
+        "target",
+        "INPUT_CONSTANT + 1",
+        "<Owner as Trait<Left, Right>>::VALUE",
+        "callback_path::<usize>",
+        "callback(value)",
+        "macro_template_operand",
+    ] {
+        assert!(
+            expressions.iter().any(|expression| expression == expected),
+            "{expected}: {expressions:?}"
+        );
+    }
+    for excluded in [
+        "TEMPLATE_ONLY",
+        "GLOBAL_TEMPLATE_ONLY",
+        "TEMPLATE_MACRO_ONLY",
+        "input",
+        "output",
+        "nostack",
+        "preserves_flags",
+        "may_unwind",
+        "att_syntax",
+        "raw",
+        "rax",
+    ] {
+        assert!(
+            !expressions.iter().any(|expression| expression == excluded),
+            "{excluded}: {expressions:?}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_assembly_operands_remain_opaque_and_mark_coverage_partial() {
+    let text = r#"
+fn inspect(value: usize) {
+    core::arch::asm!("", mystery(reg) value);
+    core::arch::asm!("", in(reg));
+    core::arch::asm!("", options(unknown_option));
+}
+"#;
+    let source = SourceFile::new("src/assembly_opaque.rs", text);
+    let structural = RustParser::parse_structure(source.clone(), ParseOptions::default())
+        .expect("structural parse succeeds");
+    let parsed = RustParser::parse(
+        source,
+        ParseOptions::default().with_macro_syntax_bindings(assembly_macro_bindings(&structural)),
+    )
+    .expect("opaque fallback parse succeeds");
+
+    assert_eq!(parsed.coverage(), CoverageStatus::Partial);
+    assert_eq!(
+        macro_profile_statuses(&parsed),
+        vec![
+            ("asm".to_owned(), MacroInputStatus::Opaque),
+            ("asm".to_owned(), MacroInputStatus::Opaque),
+            ("asm".to_owned(), MacroInputStatus::Opaque),
+        ]
     );
 }
 

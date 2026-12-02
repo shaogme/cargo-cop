@@ -15,9 +15,9 @@
 - 下方规则目录列出的源码规范。
 - 带稳定规则 ID 和源码位置的人类可读或 JSON 诊断。
 
-`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按规范 owner 与完整路径解析受支持的宏身份，只对显式绑定的宏语法 profile 重新解析。标准宏可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别；不同模块中的同名宏不会共享 profile。`std::ptr::addr_of!`、`addr_of_mut!` 与 `std::mem::offset_of!`（以及对应的 `core` 路径）会解析其输入语法：前两者覆盖一个完整表达式，后者覆盖类型和具名/tuple 字段访问链。分析器不据此判断 place 合法性、可写性、字段可见性或内存布局。
+`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按规范 owner 与完整路径解析受支持的宏身份，只对显式绑定的宏语法 profile 重新解析。标准宏可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别；不同模块中的同名宏不会共享 profile。
 
-输入语法解析不等于宏展开支持。独立使用 `cop-syntax` 时，解析器不会根据宏路径自行推断 profile；调用方必须提供已解析身份对应的 `MacroSyntaxBinding`。已登记的 `option_env!`、`include_str!` 和 `include_bytes!` 仅检查单个字符串字面量参数，不读取环境变量或文件。未知或歧义身份、不支持的输入语法会保持 opaque，并可能使覆盖状态变为部分完成。工具不会展开或执行宏，也不执行 build script；`include!` 和其他可能生成 item/module 的宏仍可能让整体扫描保持 partial。工具不替代 `rustc` 或 Clippy，也不会编译被检查的项目。
+输入语法解析不等于宏展开支持。独立使用 `cop-syntax` 时，解析器不会根据宏路径自行推断 profile；调用方必须提供已解析身份对应的 `MacroSyntaxBinding`。已登记的 `option_env!`、`include_str!` 和 `include_bytes!` 仅检查单个字符串字面量参数，不读取环境变量或文件。汇编宏支持也只覆盖可解析的 Rust 输入片段；损坏或不支持的操作数仍保持 opaque，并可能使覆盖状态变为部分完成。工具不展开或执行宏、不读取汇编源文件，也不验证指令、寄存器、目标架构、安全性或 rustc 专属限制；`include!` 和其他可能生成 item/module 的宏仍可能让整体扫描保持 partial。工具不替代 `rustc` 或 Clippy，也不会编译被检查的项目。
 
 ## 环境要求
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.18
+      version: 0.3.19
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.18
+      version: 0.3.19
       from-source: true
   - run: cargo cop --workspace
 ```

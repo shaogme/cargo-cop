@@ -18,7 +18,7 @@ use cop_cargo::{
 };
 use cop_config::{ConfigLoader, ConfigRequest};
 use cop_model::{AnalysisIssueKind, DiagnosticKind};
-use cop_syntax::{MacroInputStatus, MacroSyntaxProfile};
+use cop_syntax::{AssemblyMacroKind, MacroInputStatus, MacroSyntaxProfile};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -4423,6 +4423,129 @@ pub fn inspect<T>(value: T) {
         text.starts_with("std::include_bytes!")
             && status == &MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::StringLiteral)
     }));
+}
+
+#[test]
+fn resolves_assembly_macro_profiles_through_standard_paths_and_aliases() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("assembly_macro_paths"));
+    let source = r#"
+extern crate std as runtime;
+use std as standard;
+use standard::arch as architecture;
+use architecture::asm as inline_alias;
+use std::arch::global_asm as global_alias;
+use std::arch::naked_asm as naked_alias;
+
+pub mod assembly_reexports {
+    pub use core::arch::naked_asm as exported_naked;
+}
+use assembly_reexports::exported_naked as reexported_naked;
+
+pub fn inspect() {
+    unsafe {
+        core::arch::asm!(concat!("TEMPLATE_ONLY", " {template placeholder}"), in(reg) Later);
+        std::arch::global_asm!("GLOBAL_TEMPLATE_ONLY", options(att_syntax));
+        ::core::arch::naked_asm!("ret", options(noreturn));
+        ::runtime::arch::asm!("", in(reg) 1);
+        architecture::global_asm!("", sym handler);
+        inline_alias!("", in(reg) 2);
+        global_alias!("", sym handler);
+        naked_alias!("", sym handler);
+        reexported_naked!("", sym handler);
+    }
+}
+
+struct Later;
+struct TEMPLATE_ONLY;
+struct GLOBAL_TEMPLATE_ONLY;
+
+mod local_macro {
+    macro_rules! asm { ($($tokens:tt)*) => {}; }
+
+    pub fn inspect() {
+        asm!("local macro input stays opaque");
+    }
+}
+
+mod ambiguous_import {
+    use core::arch::asm as candidate;
+    use std::arch::asm as candidate;
+
+    pub fn inspect() {
+        candidate!("ambiguous input stays opaque");
+    }
+}
+
+mod shadowed_core {
+    mod core {
+        pub mod arch {}
+    }
+
+    pub fn inspect() {
+        core::arch::asm!("shadowed root stays opaque");
+    }
+}
+"#;
+    fixture.write("src/lib.rs", source);
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module");
+    let statuses = module
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            let call = module
+                .parse_output()
+                .source()
+                .slice(invocation.start(), invocation.end())
+                .expect("macro call source range");
+            (call, invocation.input().status().clone())
+        })
+        .collect::<Vec<_>>();
+    let resolved = [
+        ("core::arch::asm!", AssemblyMacroKind::Inline),
+        ("std::arch::global_asm!", AssemblyMacroKind::Global),
+        ("::core::arch::naked_asm!", AssemblyMacroKind::Naked),
+        ("::runtime::arch::asm!", AssemblyMacroKind::Inline),
+        ("architecture::global_asm!", AssemblyMacroKind::Global),
+        ("inline_alias!", AssemblyMacroKind::Inline),
+        ("global_alias!", AssemblyMacroKind::Global),
+        ("naked_alias!", AssemblyMacroKind::Naked),
+        ("reexported_naked!", AssemblyMacroKind::Naked),
+    ];
+    for (prefix, kind) in resolved {
+        assert!(
+            statuses.iter().any(|(call, status)| {
+                call.starts_with(prefix)
+                    && status
+                        == &MacroInputStatus::ParsedWithProfile(MacroSyntaxProfile::Assembly(kind))
+            }),
+            "{prefix}: {statuses:?}"
+        );
+    }
+    for marker in [
+        "local macro input",
+        "candidate!(",
+        "shadowed root stays opaque",
+    ] {
+        assert!(
+            statuses.iter().any(|(call, status)| {
+                call.contains(marker) && status == &MacroInputStatus::Opaque
+            }),
+            "{marker}: {statuses:?}"
+        );
+    }
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(diagnostic_excerpt(source, &diagnostics[0]), "Later");
 }
 
 #[test]

@@ -11,8 +11,8 @@ pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMet
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
-    CfgCandidate, MacroInput, MacroInputStatus, MacroSyntaxBinding, MacroSyntaxProfile,
-    MacroTokenTree,
+    AssemblyMacroKind, CfgCandidate, MacroInput, MacroInputStatus, MacroSyntaxBinding,
+    MacroSyntaxProfile, MacroTokenTree,
 };
 pub use syntax::{
     ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,
