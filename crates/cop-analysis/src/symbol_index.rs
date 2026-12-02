@@ -1,11 +1,18 @@
+mod definition;
 mod index;
 mod local_bindings;
+mod path_resolution;
 mod prelude;
 mod support;
 
-pub use index::{PathResolution, PathRootIdentity, PathRootKind, SymbolIndex};
+pub use definition::{
+    DefinitionRecord, LexicalDefinitionRecord, LocalBindingId, PathNamespace, ResolutionTarget,
+};
+pub use index::{ConditionedPathResolutionQuery, SymbolIndex};
+pub use path_resolution::{PathResolution, PathRootIdentity, PathRootKind};
 pub use prelude::{ExternalItemIdentity, ExternalItemKind, ExternalItemSource};
 
+pub(crate) use index::TypeDefinitionCandidate;
 pub(crate) use support::SymbolIndexSupport;
 
 use std::{
@@ -336,28 +343,35 @@ impl SymbolIndexBuilder {
     }
 
     pub(crate) fn finish(mut self, modules: &[ModuleNode]) -> SymbolIndex {
+        self.index.sort_and_assign_definition_ids();
         for pending in self.pending_associated {
             let Some(module) = modules.get(pending.module_index) else {
                 continue;
             };
-            let owner = self
-                .index
-                .resolve_path_at(
-                    module,
-                    &pending.owner_path,
-                    Some(pending.owner_bounds.clone()),
-                )
-                .symbol()
-                .filter(|symbol| {
-                    matches!(
-                        symbol.kind(),
-                        SymbolKind::Struct
-                            | SymbolKind::Enum
-                            | SymbolKind::Union
-                            | SymbolKind::Trait
-                    )
-                })
-                .map(|symbol| symbol.name().to_owned());
+            let resolution = self.index.resolve_path_at_in_namespace(
+                module,
+                &pending.owner_path,
+                Some(pending.owner_bounds.clone()),
+                PathNamespace::Type,
+            );
+            let owner = match resolution.target() {
+                ResolutionTarget::Definition(definition) => self
+                    .index
+                    .definitions()
+                    .get(definition.index())
+                    .filter(|record| {
+                        record.module_symbol().is_some()
+                            && matches!(
+                                record.kind(),
+                                SymbolKind::Struct
+                                    | SymbolKind::Enum
+                                    | SymbolKind::Union
+                                    | SymbolKind::Trait
+                            )
+                    })
+                    .map(|record| record.name().to_owned()),
+                _ => None,
+            };
             let Some(owner) = owner else {
                 continue;
             };
@@ -546,6 +560,9 @@ impl SymbolIndexBuilder {
             .or_else(|| module.cfg_condition().map(str::to_owned));
         match owner_item.kind() {
             ItemSyntaxKind::Trait(Some(owner_name)) => {
+                if owner.parent() != Some(module.scope_id()) {
+                    return;
+                }
                 let mut namespace = module.namespace().to_vec();
                 namespace.push(owner_name.to_owned());
                 self.push_node_symbol(

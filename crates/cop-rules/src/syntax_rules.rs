@@ -1,6 +1,6 @@
 use crate::support::{RuleDiagnosticAdapter, RuleReport, SyntaxSupport};
 use cop_analysis::{
-    AnalysisReference, AnalysisSnapshot, CfgCondition, ModuleNode, ReferenceKind,
+    AnalysisReference, AnalysisSnapshot, CfgCondition, ModuleNode, ReferenceKind, ResolutionTarget,
     ShapeParameterFact, SymbolKind, SyntaxShapeKind,
 };
 use cop_config::ResolvedConfig;
@@ -166,7 +166,7 @@ impl SyntaxRuleSet {
             if matches!(reference.kind(), ReferenceKind::Path | ReferenceKind::Call)
                 || (reference.kind() == ReferenceKind::Use && !reference.is_glob())
             {
-                check_ordered_path(reference, module, diagnostics, adapter)?;
+                check_ordered_path(reference, module, snapshot, diagnostics, adapter)?;
             }
         }
         Ok(())
@@ -208,6 +208,7 @@ fn closure_parameter_condition(parameters: &[ShapeParameterFact]) -> Option<Stri
 fn check_ordered_path(
     reference: &AnalysisReference,
     module: &ModuleNode,
+    snapshot: &AnalysisSnapshot,
     diagnostics: &mut Vec<Diagnostic>,
     adapter: &RuleDiagnosticAdapter<'_>,
 ) -> Result<(), RenderError> {
@@ -225,12 +226,23 @@ fn check_ordered_path(
     }
     let reference_condition = reference.condition();
     let resolution = reference.resolution();
-    let Some(symbol) = resolution.symbol().filter(|symbol| {
-        symbol.namespace() == module.namespace()
-            && symbol.file_path() == module.file_path()
-            && is_ordered_declaration(symbol.kind())
-            && SyntaxSupport::conditions_may_coexist(reference_condition, symbol.cfg_condition())
-    }) else {
+    let ResolutionTarget::Definition(definition) = resolution.target() else {
+        return Ok(());
+    };
+    let Some(symbol) = snapshot
+        .facts()
+        .definition(*definition)
+        .and_then(|definition| definition.module_symbol())
+        .filter(|symbol| {
+            symbol.namespace() == module.namespace()
+                && symbol.file_path() == module.file_path()
+                && is_ordered_declaration(symbol.kind())
+                && SyntaxSupport::conditions_may_coexist(
+                    reference_condition,
+                    symbol.cfg_condition(),
+                )
+        })
+    else {
         return Ok(());
     };
     let Some(declaration_span) = symbol.span() else {

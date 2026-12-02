@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use cop_analysis::{
-    AnalysisSnapshot, DefinitionId, ExternalItemKind, ImplOwnerRecord, ModuleNode, PathResolution,
-    PathResolutionKind, PathRootKind, SymbolKind, SymbolRecord,
+    AnalysisSnapshot, CfgCondition, ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord,
+    ExternalItemKind, ImplOwnerRecord, ModuleNode, PathNamespace, PathResolution, ResolutionTarget,
+    SymbolKind,
 };
 use cop_syntax::{
     GenericArgumentSyntax, GenericParameterKind, GenericParameterSyntax, PathSyntax, TypeSyntax,
@@ -11,14 +12,14 @@ use cop_syntax::{
 
 #[derive(Clone, Debug)]
 pub(super) struct LocalAnchor<'a> {
-    symbol: &'a SymbolRecord,
+    definition: &'a DefinitionRecord,
     bounds: Range<usize>,
     conditions: Vec<Option<String>>,
 }
 
 impl<'a> LocalAnchor<'a> {
-    pub(super) fn symbol(&self) -> &'a SymbolRecord {
-        self.symbol
+    pub(super) fn definition(&self) -> &'a DefinitionRecord {
+        self.definition
     }
 
     pub(super) fn bounds(&self) -> Range<usize> {
@@ -94,7 +95,7 @@ impl<'a> TypeView<'a> {
 }
 
 enum TypeInspection<'a> {
-    Local(&'a SymbolRecord, Range<usize>),
+    Local(&'a DefinitionRecord, Range<usize>),
     ImplTypeParameter,
     ExternalType,
     PrimitiveType,
@@ -123,6 +124,7 @@ pub(super) struct TraitImplLocalityResolver<'a> {
     impl_type_parameters: Vec<String>,
     conditions: Vec<Option<String>>,
     visited_aliases: Vec<DefinitionId>,
+    query_condition: Option<String>,
 }
 
 impl<'a> TraitImplLocalityResolver<'a> {
@@ -144,7 +146,71 @@ impl<'a> TraitImplLocalityResolver<'a> {
             impl_type_parameters,
             conditions: Vec::new(),
             visited_aliases: Vec::new(),
+            query_condition: None,
         }
+    }
+
+    pub(super) fn new_for_condition(
+        snapshot: &'a AnalysisSnapshot,
+        module: &'a ModuleNode,
+        implementation: &'a ImplOwnerRecord,
+        query_condition: Option<String>,
+    ) -> Self {
+        let mut resolver = Self::new(snapshot, module, implementation);
+        resolver.query_condition = query_condition;
+        resolver
+    }
+
+    pub(super) fn target_branch_conditions(
+        implementation: &ImplOwnerRecord,
+    ) -> Vec<Option<String>> {
+        let candidates = implementation.owner_candidates();
+        if candidates.is_empty() {
+            return vec![None];
+        }
+        let implementation_condition = match implementation.condition() {
+            Some(condition) => match CfgCondition::parse(condition) {
+                Ok(condition) => Some(condition),
+                Err(_) => return vec![None],
+            },
+            None => None,
+        };
+        let mut branches = Vec::new();
+        let mut covered = Vec::new();
+        for candidate in candidates {
+            let mut conditions = Vec::new();
+            if let Some(condition) = implementation_condition.clone() {
+                conditions.push(condition);
+            }
+            for condition in candidate.conditions().iter().flatten() {
+                let Ok(condition) = CfgCondition::parse(condition) else {
+                    return vec![None];
+                };
+                conditions.push(condition);
+            }
+            let condition = CfgCondition::all(conditions);
+            if matches!(condition, CfgCondition::Constant(false)) {
+                continue;
+            }
+            covered.push(condition.clone());
+            branches.push(condition.normalized());
+        }
+        let uncovered = CfgCondition::all([
+            implementation_condition.unwrap_or(CfgCondition::Constant(true)),
+            CfgCondition::any(covered).negate(),
+        ]);
+        if !matches!(uncovered, CfgCondition::Constant(false)) {
+            branches.push(uncovered.normalized());
+        }
+        branches.sort();
+        branches.dedup();
+        if branches.is_empty() {
+            return vec![None];
+        }
+        branches
+            .into_iter()
+            .map(|condition| (condition != "all()").then_some(condition))
+            .collect()
     }
 
     pub(super) fn resolve_target(&mut self) -> TargetOrigin<'a> {
@@ -158,10 +224,23 @@ impl<'a> TraitImplLocalityResolver<'a> {
         self.target_origin(inspection)
     }
 
+    pub(super) fn resolve_inherent_target(&mut self) -> TargetOrigin<'a> {
+        let Some(target) = self.implementation.target() else {
+            return TargetOrigin::Unknown(UnknownType {
+                bounds: self.implementation.bounds(),
+            });
+        };
+        let inspection = self.inspect(&TypeView::root(target, self.module));
+        match inspection {
+            TypeInspection::Fundamental(_) => TargetOrigin::Fundamental(self.conditions.clone()),
+            inspection => self.target_origin(inspection),
+        }
+    }
+
     fn target_origin(&self, inspection: TypeInspection<'a>) -> TargetOrigin<'a> {
         match inspection {
             TypeInspection::Local(symbol, bounds) => TargetOrigin::Local(LocalAnchor {
-                symbol,
+                definition: symbol,
                 bounds,
                 conditions: self.conditions.clone(),
             }),
@@ -249,7 +328,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
                     ScanStep::InvalidOrphan
                 } else {
                     ScanStep::Found(LocalAnchor {
-                        symbol,
+                        definition: symbol,
                         bounds,
                         conditions: self.conditions.clone(),
                     })
@@ -312,17 +391,33 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 return TypeInspection::ImplTypeParameter;
             }
         }
-        let Some(reference) = self
-            .snapshot
-            .facts()
-            .reference_at(view.module, path.bounds())
-        else {
-            return TypeInspection::Unknown(view.bounds());
+        let resolved = self.query_condition.as_deref().map(|condition| {
+            self.snapshot
+                .symbols()
+                .resolve_path_at_in_namespace_with_condition(ConditionedPathResolutionQuery {
+                    module: view.module,
+                    path: &path_segments(path),
+                    source_range: Some(path.bounds()),
+                    path_namespace: PathNamespace::Type,
+                    query_condition: condition,
+                })
+        });
+        let resolution = if let Some(resolution) = resolved.as_ref() {
+            resolution
+        } else {
+            let Some(reference) = self
+                .snapshot
+                .facts()
+                .reference_at(view.module, path.bounds())
+            else {
+                return TypeInspection::Unknown(view.bounds());
+            };
+            reference.resolution()
         };
-        push_resolution_conditions(reference.resolution(), &mut self.conditions);
-        match reference.resolution().kind() {
-            PathResolutionKind::ExternalCrate => {
-                let identity = reference.resolution().external_item_identity();
+        push_resolution_conditions(self.snapshot, resolution, &mut self.conditions);
+        match resolution.target() {
+            ResolutionTarget::External => {
+                let identity = resolution.external_item_identity();
                 if identity.is_some_and(|item| item.kind() != ExternalItemKind::Type) {
                     return TypeInspection::Unknown(view.bounds());
                 }
@@ -331,11 +426,9 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 }
                 TypeInspection::ExternalType
             }
-            PathResolutionKind::Local => {
-                if reference.resolution().root().kind() == PathRootKind::Primitive {
-                    return TypeInspection::PrimitiveType;
-                }
-                let Some(symbol) = reference.resolution().symbol() else {
+            ResolutionTarget::Primitive => TypeInspection::PrimitiveType,
+            ResolutionTarget::Definition(definition) => {
+                let Some(symbol) = self.snapshot.facts().definition(*definition) else {
                     return TypeInspection::Unknown(view.bounds());
                 };
                 match symbol.kind() {
@@ -343,12 +436,15 @@ impl<'a> TraitImplLocalityResolver<'a> {
                         TypeInspection::Local(symbol, view.bounds())
                     }
                     SymbolKind::TypeAlias => self.inspect_alias(view, path, symbol),
-                    _ => TypeInspection::Unknown(view.bounds()),
+                    _ => TypeInspection::NonNominal,
                 }
             }
-            PathResolutionKind::Unresolved
-            | PathResolutionKind::Ambiguous
-            | PathResolutionKind::AliasCycle => TypeInspection::Unknown(view.bounds()),
+            ResolutionTarget::LocalBinding(_) | ResolutionTarget::NonType => {
+                TypeInspection::NonNominal
+            }
+            ResolutionTarget::Unresolved
+            | ResolutionTarget::Ambiguous
+            | ResolutionTarget::AliasCycle => TypeInspection::Unknown(view.bounds()),
         }
     }
 
@@ -372,7 +468,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
         &mut self,
         view: &TypeView<'a>,
         path: &'a PathSyntax,
-        symbol: &'a SymbolRecord,
+        symbol: &'a DefinitionRecord,
     ) -> TypeInspection<'a> {
         let definition = symbol.definition_id();
         if self.visited_aliases.contains(&definition) {
@@ -410,6 +506,18 @@ fn bare_type_parameter(path: &PathSyntax) -> Option<&str> {
     segment.arguments().is_empty().then_some(segment.name())
 }
 
+fn path_segments(path: &PathSyntax) -> Vec<String> {
+    let mut segments = path
+        .segments()
+        .iter()
+        .map(|segment| segment.name().to_owned())
+        .collect::<Vec<_>>();
+    if path.has_leading_colon() {
+        segments.insert(0, "::".to_owned());
+    }
+    segments
+}
+
 fn bind_alias_arguments<'a>(
     parameters: &'a [GenericParameterSyntax],
     path: &'a PathSyntax,
@@ -420,19 +528,29 @@ fn bind_alias_arguments<'a>(
     let mut argument_index = 0;
     let mut variables = BTreeMap::new();
     for parameter in parameters {
-        let argument = arguments.get(argument_index).filter(|argument| {
-            matches!(
-                (parameter.kind(), argument),
-                (
-                    GenericParameterKind::Lifetime,
-                    GenericArgumentSyntax::Lifetime(_)
-                ) | (GenericParameterKind::Type, GenericArgumentSyntax::Type(_))
-                    | (GenericParameterKind::Const, GenericArgumentSyntax::Const(_))
-            )
-        });
-        let Some(argument) = argument else {
-            match parameter.kind() {
-                GenericParameterKind::Type => {
+        match parameter.kind() {
+            GenericParameterKind::Lifetime => {
+                if matches!(
+                    arguments.get(argument_index),
+                    Some(GenericArgumentSyntax::Lifetime(_))
+                ) {
+                    argument_index += 1;
+                }
+            }
+            GenericParameterKind::Type => match arguments.get(argument_index) {
+                Some(GenericArgumentSyntax::Type(ty)) => {
+                    argument_index += 1;
+                    variables.insert(
+                        parameter.name().to_owned(),
+                        TypeView {
+                            syntax: ty,
+                            module: use_site.module,
+                            variables: use_site.variables.clone(),
+                            projected_bounds: use_site.projected_bounds.clone(),
+                        },
+                    );
+                }
+                None => {
                     let default = parameter.default_type()?;
                     variables.insert(
                         parameter.name().to_owned(),
@@ -444,39 +562,33 @@ fn bind_alias_arguments<'a>(
                         },
                     );
                 }
-                GenericParameterKind::Const => {
+                _ => return None,
+            },
+            GenericParameterKind::Const => match arguments.get(argument_index) {
+                Some(GenericArgumentSyntax::Const(_)) => argument_index += 1,
+                None => {
                     parameter.default_const()?;
                 }
-                GenericParameterKind::Lifetime => return None,
-            }
-            continue;
-        };
-        argument_index += 1;
-        if let (GenericParameterKind::Type, GenericArgumentSyntax::Type(ty)) =
-            (parameter.kind(), argument)
-        {
-            variables.insert(
-                parameter.name().to_owned(),
-                TypeView {
-                    syntax: ty,
-                    module: use_site.module,
-                    variables: use_site.variables.clone(),
-                    projected_bounds: use_site.projected_bounds.clone(),
-                },
-            );
+                _ => return None,
+            },
         }
     }
     (argument_index == arguments.len()).then_some(variables)
 }
 
-fn push_resolution_conditions(resolution: &PathResolution, conditions: &mut Vec<Option<String>>) {
-    if let Some(symbol) = resolution.symbol() {
-        conditions.push(symbol.cfg_condition().map(str::to_owned));
+fn push_resolution_conditions(
+    snapshot: &AnalysisSnapshot,
+    resolution: &PathResolution,
+    conditions: &mut Vec<Option<String>>,
+) {
+    if let ResolutionTarget::Definition(definition) = resolution.target() {
+        if let Some(record) = snapshot.facts().definition(*definition) {
+            conditions.push(record.cfg_condition().map(str::to_owned));
+        }
     }
-    conditions.extend(
-        resolution
-            .alias_symbols()
-            .iter()
-            .map(|symbol| symbol.cfg_condition().map(str::to_owned)),
-    );
+    for definition in resolution.alias_definitions() {
+        if let Some(record) = snapshot.facts().definition(*definition) {
+            conditions.push(record.cfg_condition().map(str::to_owned));
+        }
+    }
 }

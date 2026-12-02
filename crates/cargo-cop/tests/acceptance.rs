@@ -10,8 +10,8 @@ use serde_json::{from_str, json, Value};
 
 use cop_analysis::{
     AnalysisRequest, AnalysisSnapshot, CfgDecision, ConfiguredAstIssueKind, ExternalItemKind,
-    ExternalItemSource, ModuleNode, PathResolutionKind, PathRootKind, ProjectAnalyzer,
-    ReferenceKind,
+    ExternalItemSource, ModuleNode, PathNamespace, PathResolutionKind, PathRootKind,
+    ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind,
 };
 use cop_cargo::{
     CargoDiscoveryRequest, CargoProjectLoader, CargoSelection, FeatureSelection, TargetSelector,
@@ -1954,9 +1954,348 @@ fn resolves_aliases_from_grouped_block_use_leaves() {
     assert_eq!(resolution.kind(), PathResolutionKind::Local);
     assert_eq!(resolution.alias_chain(), ["Stage"]);
     assert_eq!(
-        resolution.symbol().map(|symbol| symbol.name()),
+        match resolution.target() {
+            ResolutionTarget::Definition(definition) => snapshot
+                .facts()
+                .definition(*definition)
+                .map(|record| record.name()),
+            _ => None,
+        },
         Some("CodecStage")
     );
+}
+
+#[test]
+fn resolves_block_impl_targets_to_their_lexical_type_definitions() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    struct Local;\n    enum LocalEnum { Value }\n    union LocalUnion { pub field: u32 }\n    let Local = 0;\n    impl Local {}\n    impl LocalEnum {}\n    impl LocalUnion {}\n    trait LocalTrait {}\n    impl LocalTrait for Local {}\n    impl core::fmt::Debug for Local {}\n    let closure = || {\n        struct Captured;\n        impl Captured {}\n    };\n    {\n        struct Local;\n        impl Local {}\n    }\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}\n{}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}\n{}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the type ownership"));
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the trait ownership"));
+    assert!(output.stdout.contains("\"status\":\"complete\""));
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo 元数据");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, true))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("选择 package 与 target");
+    let package = project.packages().first().expect("选中的 package");
+    let snapshot =
+        ProjectAnalyzer::analyze(AnalysisRequest::new(package)).expect("catalog messages render");
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let implementations = snapshot
+        .facts()
+        .impls_for_module(module)
+        .collect::<Vec<_>>();
+
+    assert_eq!(implementations.len(), 7);
+    for implementation in implementations {
+        let owner = implementation.owner().expect("局部 impl owner");
+        let definition = snapshot.facts().definition(owner).expect("词法定义");
+        assert!(definition.lexical_record().is_some());
+        assert!(snapshot
+            .facts()
+            .has_impl_for(owner, implementation.condition()));
+    }
+}
+
+#[test]
+fn block_impl_associated_items_do_not_become_module_symbols() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "struct Local;\nfn build() {\n    struct Local;\n    impl Local { fn block_only() {} }\n    trait LocalTrait { fn trait_only(); }\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    assert!(!snapshot.facts().symbols().symbols().iter().any(|symbol| {
+        symbol.kind() == SymbolKind::AssociatedItem
+            && matches!(symbol.name(), "block_only" | "trait_only")
+    }));
+}
+
+#[test]
+fn cfg_block_type_falls_back_to_the_outer_import_when_its_branch_is_inactive() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod remote;\nuse remote::Outer as T;\nfn build() {\n    #[cfg(custom_cfg)]\n    struct T;\n    impl T {}\n}\n",
+    );
+    fixture.write("src/remote.rs", "pub struct Outer;\n");
+
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    let outer = facts
+        .symbols()
+        .definitions()
+        .iter()
+        .find(|definition| definition.name() == "Outer" && definition.kind() == SymbolKind::Struct)
+        .expect("外层结构体定义");
+    let local = facts
+        .symbols()
+        .definitions()
+        .iter()
+        .find(|definition| {
+            definition.name() == "T"
+                && definition.kind() == SymbolKind::Struct
+                && definition.lexical_record().is_some()
+        })
+        .expect("cfg 局部结构体定义");
+
+    assert!(facts.has_impl_for(outer.definition_id(), None));
+    assert!(!facts.has_impl_for(outer.definition_id(), Some("custom_cfg")));
+    assert!(facts.has_impl_for(outer.definition_id(), Some("not(custom_cfg)")));
+    assert!(facts.has_impl_for(local.definition_id(), Some("custom_cfg")));
+    assert!(!facts.has_impl_for(local.definition_id(), Some("not(custom_cfg)")));
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "impl_locality");
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert!(diagnostic_message(&diagnostics[0]).contains("Outer"));
+}
+
+#[test]
+fn cfg_local_use_alias_conditions_restrict_impl_owner_associations() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "pub struct Local;\nfn build() {\n    #[cfg(custom_cfg)]\n    use crate::Local as Alias;\n    impl Alias {}\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let local = snapshot
+        .facts()
+        .symbols()
+        .definitions()
+        .iter()
+        .find(|definition| definition.name() == "Local" && definition.kind() == SymbolKind::Struct)
+        .expect("结构体定义");
+
+    assert!(snapshot.facts().has_impl_for(local.definition_id(), None));
+    assert!(snapshot
+        .facts()
+        .has_impl_for(local.definition_id(), Some("custom_cfg")));
+    assert!(!snapshot
+        .facts()
+        .has_impl_for(local.definition_id(), Some("not(custom_cfg)")));
+}
+
+#[test]
+fn indexes_nominal_owner_through_reference_type_aliases() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    struct Local { pub value: u8 }\n    type Ref<T> = &T;\n    trait LocalTrait {}\n    impl LocalTrait for Ref<Local> {}\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    let local = facts
+        .symbols()
+        .definitions()
+        .iter()
+        .find(|definition| definition.name() == "Local" && definition.kind() == SymbolKind::Struct)
+        .expect("词法结构体定义");
+    assert!(facts.has_impl_for(local.definition_id(), None));
+    assert!(facts
+        .impl_owners()
+        .iter()
+        .any(|implementation| { implementation.owner() == Some(local.definition_id()) }));
+
+    let output = fixture.run(&["--format", "json"]);
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn inherent_impls_reject_aliases_to_fundamental_wrappers() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    struct Local;\n    type Ref<T> = &T;\n    impl Ref<Local> {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    assert_eq!(
+        rule_diagnostics(&output, "impl_locality").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the type ownership"));
+}
+
+#[test]
+fn indexes_alias_owners_through_fundamental_wrappers_and_elided_lifetimes() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    struct Local { pub value: u8 }\n    type Boxed<T> = Box<T>;\n    type Borrowed<'a, T> = &'a T;\n    trait LocalTrait {}\n    impl LocalTrait for Boxed<Local> {}\n    impl LocalTrait for Borrowed<Local> {}\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    let local = facts
+        .symbols()
+        .definitions()
+        .iter()
+        .find(|definition| definition.name() == "Local" && definition.kind() == SymbolKind::Struct)
+        .expect("词法结构体定义");
+    assert!(facts.has_impl_for(local.definition_id(), None));
+
+    let output = fixture.run(&["--format", "json"]);
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the type ownership"));
+}
+
+#[test]
+fn cfg_exclusive_aliases_report_each_cross_file_impl_owner_branch() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "pub struct Local;\nmod remote;\nfn build() {\n    #[cfg(custom_cfg)]\n    type Alias = Local;\n    #[cfg(not(custom_cfg))]\n    type Alias = remote::Remote;\n    impl Alias {}\n}\n",
+    );
+    fixture.write("src/remote.rs", "pub struct Remote;\n");
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "impl_locality");
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert!(diagnostic_message(&diagnostics[0]).contains("Remote"));
+}
+
+#[test]
+fn indexes_block_impls_through_generic_type_aliases() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    struct Local { pub value: u8 }\n    type Direct<T> = T;\n    type Defaulted<T = Local> = T;\n    type Chain<T = Local> = Direct<T>;\n    trait LocalTrait {}\n    impl Direct<Local> {}\n    impl Defaulted {}\n    impl Chain {}\n    impl LocalTrait for Chain {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the type ownership"));
+    assert!(!output
+        .stdout
+        .contains("Could not resolve the trait ownership"));
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo 元数据");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, true))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("选择 package 与 target");
+    let package = project.packages().first().expect("选中的 package");
+    let snapshot =
+        ProjectAnalyzer::analyze(AnalysisRequest::new(package)).expect("catalog messages render");
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let implementations = snapshot
+        .facts()
+        .impls_for_module(module)
+        .collect::<Vec<_>>();
+    assert_eq!(implementations.len(), 4);
+    let owners = implementations
+        .iter()
+        .map(|implementation| implementation.owner().expect("名义类型 owner"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(owners.len(), 1);
+    let owner = *owners.first().expect("局部名义类型");
+    assert_eq!(
+        snapshot
+            .facts()
+            .definition(owner)
+            .map(|record| record.name()),
+        Some("Local")
+    );
+    assert!(snapshot.facts().has_impl_for(owner, None));
+    assert!(implementations.iter().all(|implementation| {
+        implementation
+            .direct_target()
+            .is_some_and(|target| target != owner && snapshot.facts().type_alias(target).is_some())
+    }));
 }
 
 #[test]
@@ -8611,6 +8950,504 @@ fn skips_pub_crate_candidates_when_macro_expansion_is_unavailable() {
         "{}",
         output.stdout
     );
+}
+
+#[test]
+fn local_value_binding_does_not_hide_an_imported_type_from_impl_targets() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod types { pub struct Target; }\nuse types::Target;\nfn build() {\n    let Target = 0;\n    impl Target {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn expression_paths_resolve_to_value_bindings_when_a_type_has_the_same_name() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "struct Target;\nfn read() {\n    let Target = 0;\n    let _ = Target;\n}\n";
+    fixture.write("src/lib.rs", source);
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let start = source.find("let _ = Target").expect("表达式") + "let _ = ".len();
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| reference.bounds() == (start..start + "Target".len()))
+        .expect("表达式路径事实");
+
+    assert_eq!(reference.namespace(), PathNamespace::Value);
+    assert!(matches!(
+        reference.resolution().target(),
+        ResolutionTarget::LocalBinding(_)
+    ));
+}
+
+#[test]
+fn block_import_aliases_can_be_used_by_later_block_imports() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod types { pub struct Imported; }\nfn build() {\n    use crate::types as t;\n    use t::Imported;\n    impl Imported {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn block_tuple_struct_constructor_paths_resolve_to_the_local_definition() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source =
+        "fn build() {\n    struct Local(u8);\n    let _ = Local(1);\n    impl Local {}\n}\n";
+    fixture.write("src/lib.rs", source);
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let start = source.find("Local(1)").expect("构造器调用");
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| reference.bounds() == (start..start + "Local".len()))
+        .expect("构造器路径事实");
+    let ResolutionTarget::Definition(definition) = reference.resolution().target() else {
+        panic!("局部 tuple struct 应解析到定义");
+    };
+
+    assert!(snapshot
+        .facts()
+        .definition(*definition)
+        .is_some_and(|record| {
+            record
+                .lexical_record()
+                .is_some_and(|local| local.name() == "Local")
+        }));
+    assert!(snapshot.facts().has_impl_for(*definition, None));
+}
+
+#[test]
+fn cfg_exclusive_block_types_each_receive_the_shared_impl_owner() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "fn build() {\n    #[cfg(custom_cfg)]\n    struct Local { pub enabled: u8 }\n    #[cfg(not(custom_cfg))]\n    struct Local { pub disabled: u8 }\n    impl Local {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        2,
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn block_value_use_alias_does_not_hide_a_module_type_from_impl_targets() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod values { pub const Target: u8 = 0; }\nmod types { pub struct Target; }\nuse types::Target;\nfn build() {\n    use values::Target as Target;\n    impl Target {}\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let implementation = snapshot
+        .facts()
+        .impls_for_module(module)
+        .next()
+        .expect("局部 impl");
+    let owner = implementation.owner().expect("模块级类型 owner");
+    assert!(snapshot
+        .facts()
+        .definition(owner)
+        .is_some_and(|definition| {
+            definition.kind() == SymbolKind::Struct
+                && definition
+                    .module_symbol()
+                    .is_some_and(|symbol| symbol.namespace() == ["types"])
+        }));
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn trait_locality_checks_cfg_fallback_type_owners() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod remote { pub struct Target; }\nuse crate::remote::Target as Target;\nfn build() {\n    #[cfg(custom_cfg)]\n    struct Target;\n    impl core::fmt::Debug for Target {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert_eq!(
+        rule_diagnostics(&output, "trait_impl_locality").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn trait_locality_checks_cfg_fallback_external_type_owners() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "use std::string::String as Target;\nfn build() {\n    #[cfg(custom_cfg)]\n    struct Target;\n    impl core::fmt::Debug for Target {}\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert_eq!(
+        rule_diagnostics(&output, "trait_impl_locality").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn cfg_exclusive_module_types_each_receive_the_shared_impl_owner() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "#[cfg(custom_cfg)]\nstruct Foo { pub enabled: u8 }\n#[cfg(not(custom_cfg))]\nstruct Foo { pub disabled: u8 }\nimpl Foo {}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    let definitions = facts
+        .symbols()
+        .definitions()
+        .iter()
+        .filter(|definition| definition.name() == "Foo" && definition.kind() == SymbolKind::Struct)
+        .collect::<Vec<_>>();
+    assert_eq!(definitions.len(), 2);
+    assert!(definitions
+        .iter()
+        .all(|definition| facts.has_impl_for(definition.definition_id(), None)));
+    assert!(facts
+        .impls_for_module(
+            snapshot
+                .modules()
+                .iter()
+                .find(|module| module.is_crate_root())
+                .expect("crate 根模块"),
+        )
+        .all(|implementation| implementation.owner().is_none()));
+
+    let output = fixture.run(&["--format", "json"]);
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        2,
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn local_enum_qualifiers_resolve_in_the_value_namespace() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "fn build() {\n    enum Local { Variant }\n    let _ = Local::Variant;\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let start = source.find("Local::Variant").expect("局部 enum 值路径");
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| reference.bounds().start == start)
+        .expect("局部 enum 值路径事实");
+
+    assert_eq!(reference.namespace(), PathNamespace::Value);
+    let ResolutionTarget::Definition(definition) = reference.resolution().target() else {
+        panic!("局部 enum 限定路径应解析到 enum 定义");
+    };
+    assert!(snapshot
+        .facts()
+        .definition(*definition)
+        .is_some_and(|record| record.kind() == SymbolKind::Enum && record.name() == "Local"));
+}
+
+#[test]
+fn local_non_type_impl_targets_resolve_as_not_applicable() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "fn build() {\n    fn Local() {}\n    impl Local {}\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let start = source.rfind("Local").expect("impl 目标");
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| {
+            reference.namespace() == PathNamespace::Type && reference.bounds().start == start
+        })
+        .expect("impl 目标路径事实");
+
+    assert!(matches!(
+        reference.resolution().target(),
+        ResolutionTarget::NonType
+    ));
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn cfg_exclusive_block_aliases_each_register_their_expanded_impl_owner() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "pub struct First { pub first: u8 }\npub struct Second { pub second: u8 }\nfn build() {\n    #[cfg(custom_cfg)]\n    type Alias = First;\n    #[cfg(not(custom_cfg))]\n    type Alias = Second;\n    impl Alias {}\n}\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    for (name, incompatible_condition) in [("First", "not(custom_cfg)"), ("Second", "custom_cfg")] {
+        let definition = facts
+            .symbols()
+            .definitions()
+            .iter()
+            .find(|definition| definition.name() == name && definition.kind() == SymbolKind::Struct)
+            .expect("模块级结构体定义");
+        assert!(
+            facts.has_impl_for(definition.definition_id(), None),
+            "{name}"
+        );
+        assert!(!facts.has_impl_for(definition.definition_id(), Some(incompatible_condition)));
+    }
+
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    let diagnostics = rule_diagnostics(&output, "private_fields_for_behavior_types");
+    assert_eq!(diagnostics.len(), 2, "{}", output.stdout);
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["start"]["line"] == 1));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["start"]["line"] == 2));
+}
+
+#[test]
+fn qualified_local_type_paths_do_not_resolve_to_the_first_segment() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "fn build() {\n    struct Local;\n    impl Local::Item {}\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate 根模块");
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| {
+            reference.namespace() == PathNamespace::Type
+                && reference
+                    .segments()
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["Local", "Item"])
+        })
+        .expect("限定类型路径事实");
+
+    assert_eq!(
+        reference.resolution().kind(),
+        PathResolutionKind::Unresolved
+    );
+    assert!(matches!(
+        reference.resolution().target(),
+        ResolutionTarget::Unresolved
+    ));
+    let implementation = snapshot
+        .facts()
+        .impls_for_module(module)
+        .next()
+        .expect("局部 impl 事实");
+    assert!(implementation.direct_target().is_none());
+    assert!(implementation.owner().is_none());
+
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        has_diagnostic_message_fragment(
+            &output,
+            "Could not resolve the type ownership of impl target Local::Item",
+        ),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn block_macro_import_aliases_resolve_in_the_macro_namespace() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"macro_dep\"]\nresolver = \"2\"\n\n[dependencies]\nmacro_dep = { path = \"macro_dep\" }\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "fn invoke() {\n    use macro_dep::exported as alias;\n    alias!();\n}\n",
+    );
+    fixture.write(
+        "macro_dep/Cargo.toml",
+        "[package]\nname = \"macro_dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "macro_dep/src/lib.rs",
+        "#[macro_export]\nmacro_rules! exported { () => {} }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select package and target");
+    let package = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "sample")
+        .expect("sample package");
+    let snapshot = ProjectAnalyzer::analyze(AnalysisRequest::new(package)).expect("analyze sample");
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| {
+            module.is_crate_root() && module.file_path() == fixture.root.join("src/lib.rs")
+        })
+        .expect("crate 根模块");
+    let source = "fn invoke() {\n    use macro_dep::exported as alias;\n    alias!();\n}\n";
+    let start = source.find("alias!()").expect("宏调用");
+    let reference = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| {
+            reference.kind() == ReferenceKind::Macro
+                && reference.bounds().start == start
+                && reference
+                    .segments()
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["alias"])
+        })
+        .unwrap_or_else(|| {
+            let references = snapshot
+                .facts()
+                .references_for_module(module)
+                .map(|reference| {
+                    format!(
+                        "{:?} {:?} {:?} {:?}",
+                        reference.kind(),
+                        reference.namespace(),
+                        reference.segments(),
+                        reference.bounds()
+                    )
+                })
+                .collect::<Vec<_>>();
+            panic!("宏路径事实: {references:?}")
+        });
+
+    assert_eq!(reference.namespace(), PathNamespace::Macro);
+    assert!(matches!(
+        reference.resolution().target(),
+        ResolutionTarget::External
+    ));
+    assert_eq!(reference.resolution().external_crate(), Some("macro_dep"));
+    assert_eq!(reference.resolution().root().kind(), PathRootKind::UseAlias);
 }
 
 #[test]

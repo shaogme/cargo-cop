@@ -5,8 +5,9 @@ use std::{
 };
 
 use cop_analysis::{
-    AnalysisReference, AnalysisSnapshot, DefinitionId, ModuleNode, PathResolution,
-    PathResolutionKind, ReferenceId, ReferenceKind, SymbolKind, SymbolRecord, SymbolVisibility,
+    AnalysisReference, AnalysisSnapshot, DefinitionId, DefinitionRecord, ModuleNode,
+    PathResolution, ReferenceId, ReferenceKind, ResolutionTarget, SymbolKind, SymbolRecord,
+    SymbolVisibility,
 };
 use cop_model::{Diagnostic, RuleId};
 
@@ -179,7 +180,7 @@ impl CandidateAnalysis {
                     if Self::is_unresolved(resolution) {
                         self.mark_context_uncertain(module, reference.condition());
                     }
-                    self.record_glob_targets(resolution, module, reference.condition());
+                    self.record_glob_targets(snapshot, resolution, module, reference.condition());
                 }
             }
         }
@@ -243,13 +244,13 @@ impl CandidateAnalysis {
         force_required: bool,
     ) {
         let mut candidate_indices = BTreeSet::new();
-        if let Some(symbol) = resolution.symbol() {
-            if let Some(index) = self.candidate_by_definition.get(&symbol.definition_id()) {
+        if let ResolutionTarget::Definition(definition) = resolution.target() {
+            if let Some(index) = self.candidate_by_definition.get(definition) {
                 candidate_indices.insert(*index);
             }
         }
-        for symbol in resolution.alias_symbols() {
-            if let Some(index) = self.candidate_by_definition.get(&symbol.definition_id()) {
+        for definition in resolution.alias_definitions() {
+            if let Some(index) = self.candidate_by_definition.get(definition) {
                 candidate_indices.insert(*index);
             }
         }
@@ -269,11 +270,19 @@ impl CandidateAnalysis {
 
     fn record_glob_targets(
         &mut self,
+        snapshot: &AnalysisSnapshot,
         resolution: &PathResolution,
         module: &ModuleNode,
         condition: Option<&str>,
     ) {
-        let Some(target_namespace) = resolution.symbol().and_then(SymbolRecord::target_namespace)
+        let ResolutionTarget::Definition(definition) = resolution.target() else {
+            return;
+        };
+        let Some(target_namespace) = snapshot
+            .facts()
+            .definition(*definition)
+            .and_then(DefinitionRecord::module_symbol)
+            .and_then(SymbolRecord::target_namespace)
         else {
             return;
         };
@@ -315,10 +324,10 @@ impl CandidateAnalysis {
 
     fn is_unresolved(resolution: &PathResolution) -> bool {
         matches!(
-            resolution.kind(),
-            PathResolutionKind::Unresolved
-                | PathResolutionKind::Ambiguous
-                | PathResolutionKind::AliasCycle
+            resolution.target(),
+            ResolutionTarget::Unresolved
+                | ResolutionTarget::Ambiguous
+                | ResolutionTarget::AliasCycle
         )
     }
 

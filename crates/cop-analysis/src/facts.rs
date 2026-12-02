@@ -1,28 +1,38 @@
+mod alias_owner;
+mod api_dependencies;
 mod api_surface;
 mod collector;
 mod records;
 
 pub use collector::ReferenceKind;
 pub use records::{
-    CfgMacroFact, CoverageRegion, CoverageRegionKind, ImplOwnerRecord, TypeAliasFact,
+    AnalysisReference, ApiDependency, CfgMacroFact, CoverageRegion, CoverageRegionKind,
+    DeclarationFact, ImplOwnerCandidate, ImplOwnerRecord, TypeAliasFact,
 };
 
-use std::{collections::BTreeMap, mem, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    ops::Range,
+    path::PathBuf,
+};
 
 use cop_cargo::SelectedPackage;
 use cop_syntax::{
     AstNodeId, CoverageStatus, ItemSyntaxKind, SyntaxNode, SyntaxNodeKind, TypeSyntaxKind,
 };
 
-use api_surface::{ApiSurfaceCollector, ApiSurfaceRange, PendingDeclaration};
-use collector::SyntaxFactCollector;
-use records::ImplOwnerRecordData;
-
+use self::{
+    alias_owner::{AliasOwnerInput, AliasOwnerResolver},
+    api_dependencies::{ApiDependencyCollector, ApiDependencyInput, DeclarationCollectionInput},
+    api_surface::{ApiSurfaceCollector, ApiSurfaceRange, PendingDeclaration},
+    collector::SyntaxFactCollector,
+};
 use crate::{
     module_graph::ModuleNode,
     symbol_index::{
-        DefinitionId, PathResolution, SymbolIndex, SymbolIndexBuilder, SymbolIndexSupport,
-        SymbolKind, SymbolRecord, SymbolVisibility,
+        DefinitionId, DefinitionRecord, PathNamespace, ResolutionTarget, SymbolIndex,
+        SymbolIndexBuilder, SymbolIndexSupport, SymbolKind, SymbolRecord, TypeDefinitionCandidate,
     },
     syntax_facts::{ModuleSyntaxFacts, SyntaxFactsCollector},
 };
@@ -45,38 +55,6 @@ impl ReferenceId {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AnalysisReference {
-    id: ReferenceId,
-    module_id: ModuleId,
-    kind: ReferenceKind,
-    segments: Vec<String>,
-    bounds: Range<usize>,
-    condition: Option<String>,
-    supported: bool,
-    alias: Option<String>,
-    glob: bool,
-    resolution: PathResolution,
-    prefix_resolutions: Vec<PathResolution>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ApiDependency {
-    source: DefinitionId,
-    target: DefinitionId,
-    reference: ReferenceId,
-    visible_scope: Vec<String>,
-    condition: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DeclarationFact {
-    module_id: ModuleId,
-    node_id: AstNodeId,
-    visibility_bounds: Range<usize>,
-    visibility: SymbolVisibility,
-}
-
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ModuleKey {
     context_index: usize,
@@ -92,6 +70,43 @@ struct DefinitionLocation {
     end: usize,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DefinitionOwnerAssociation {
+    definition: DefinitionId,
+    conditions: Vec<String>,
+    inherent_nominal: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ImplDefinitionAssociation {
+    implementation_index: usize,
+    conditions: Vec<String>,
+}
+
+fn append_definition_condition(conditions: Vec<String>, next: Option<&str>) -> Option<Vec<String>> {
+    append_definition_conditions(conditions, next.into_iter().map(str::to_owned))
+}
+
+fn append_definition_conditions(
+    mut conditions: Vec<String>,
+    next_conditions: impl IntoIterator<Item = String>,
+) -> Option<Vec<String>> {
+    for next in next_conditions {
+        if !SymbolIndexSupport::conditions_may_coexist_all(
+            conditions
+                .iter()
+                .map(|condition| Some(condition.as_str()))
+                .chain([Some(next.as_str())]),
+        ) {
+            return None;
+        }
+        if !conditions.contains(&next) {
+            conditions.push(next);
+        }
+    }
+    Some(conditions)
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AnalysisFacts {
     symbols: SymbolIndex,
@@ -101,7 +116,7 @@ pub struct AnalysisFacts {
     module_ids: BTreeMap<ModuleKey, ModuleId>,
     coverage_regions: Vec<CoverageRegion>,
     impl_owners: Vec<ImplOwnerRecord>,
-    impls_by_definition: BTreeMap<DefinitionId, Vec<usize>>,
+    impls_by_definition: BTreeMap<DefinitionId, Vec<ImplDefinitionAssociation>>,
     api_dependencies: BTreeMap<DefinitionId, Vec<ApiDependency>>,
     type_aliases: BTreeMap<DefinitionId, TypeAliasFact>,
     syntax_by_module: Vec<ModuleSyntaxFacts>,
@@ -110,92 +125,6 @@ pub struct AnalysisFacts {
     pending_declarations: Vec<PendingDeclaration>,
     api_ranges_by_declaration: BTreeMap<(usize, AstNodeId), Vec<ApiSurfaceRange>>,
     cfg_macros: Vec<CfgMacroFact>,
-}
-
-impl AnalysisReference {
-    pub fn id(&self) -> ReferenceId {
-        self.id
-    }
-
-    pub fn module_id(&self) -> ModuleId {
-        self.module_id
-    }
-
-    pub fn kind(&self) -> ReferenceKind {
-        self.kind
-    }
-
-    pub fn segments(&self) -> &[String] {
-        &self.segments
-    }
-
-    pub fn bounds(&self) -> Range<usize> {
-        self.bounds.clone()
-    }
-
-    pub fn condition(&self) -> Option<&str> {
-        self.condition.as_deref()
-    }
-
-    pub fn is_supported(&self) -> bool {
-        self.supported
-    }
-
-    pub fn alias(&self) -> Option<&str> {
-        self.alias.as_deref()
-    }
-
-    pub fn is_glob(&self) -> bool {
-        self.glob
-    }
-
-    pub fn resolution(&self) -> &PathResolution {
-        &self.resolution
-    }
-
-    pub fn prefix_resolutions(&self) -> &[PathResolution] {
-        &self.prefix_resolutions
-    }
-}
-
-impl ApiDependency {
-    pub fn source(&self) -> DefinitionId {
-        self.source
-    }
-
-    pub fn target(&self) -> DefinitionId {
-        self.target
-    }
-
-    pub fn reference(&self) -> ReferenceId {
-        self.reference
-    }
-
-    pub fn visible_scope(&self) -> &[String] {
-        &self.visible_scope
-    }
-
-    pub fn condition(&self) -> Option<&str> {
-        self.condition.as_deref()
-    }
-}
-
-impl DeclarationFact {
-    pub fn module_id(&self) -> ModuleId {
-        self.module_id
-    }
-
-    pub fn node_id(&self) -> AstNodeId {
-        self.node_id
-    }
-
-    pub fn visibility_bounds(&self) -> Range<usize> {
-        self.visibility_bounds.clone()
-    }
-
-    pub fn visibility(&self) -> &SymbolVisibility {
-        &self.visibility
-    }
 }
 
 impl AnalysisFacts {
@@ -249,28 +178,32 @@ impl AnalysisFacts {
         for (index, module) in modules.iter().enumerate() {
             let module_id = ModuleId(index);
             for raw in mem::take(&mut raw_references_by_module[index]) {
-                let resolution =
-                    facts
-                        .symbols
-                        .resolve_path_at(module, &raw.segments, Some(raw.bounds.clone()));
+                let resolution = facts.symbols.resolve_path_at_in_namespace(
+                    module,
+                    &raw.segments,
+                    Some(raw.bounds.clone()),
+                    raw.namespace,
+                );
                 let mut prefix_resolutions = Vec::with_capacity(raw.segments.len());
                 for prefix_length in 1..=raw.segments.len() {
                     let prefix = if prefix_length == raw.segments.len() {
                         resolution.clone()
                     } else {
-                        facts.symbols.resolve_path_at(
+                        facts.symbols.resolve_path_at_in_namespace(
                             module,
                             &raw.segments[..prefix_length],
                             Some(raw.bounds.clone()),
+                            raw.namespace,
                         )
                     };
                     prefix_resolutions.push(prefix);
                 }
                 let id = ReferenceId(facts.references.len());
-                let reference = AnalysisReference {
+                let reference = AnalysisReference::new(records::AnalysisReferenceData {
                     id,
                     module_id,
                     kind: raw.kind,
+                    namespace: raw.namespace,
                     segments: raw.segments,
                     bounds: raw.bounds,
                     condition: raw.condition,
@@ -279,22 +212,40 @@ impl AnalysisFacts {
                     glob: raw.glob,
                     resolution,
                     prefix_resolutions,
-                };
+                });
                 facts.record_reference_relations(&reference);
                 facts.references_by_module[index].push(id);
                 facts.references.push(reference);
             }
-            facts.resolve_impl_owners(module, module_id);
         }
         facts.collect_type_alias_facts(modules);
-        for symbol in facts.symbols.symbols() {
-            let Some(module) = declaration_module_for(modules, symbol) else {
+        for (index, module) in modules.iter().enumerate() {
+            facts.resolve_impl_owners(module, ModuleId(index), modules);
+        }
+        for definition in facts.symbols.definitions() {
+            let (module, bounds) = if let Some(symbol) = definition.module_symbol() {
+                let Some(module) = ApiDependencyCollector::declaration_module_for(modules, symbol)
+                else {
+                    continue;
+                };
+                let Some(bounds) = symbol.span().map(|span| span.byte_range()) else {
+                    continue;
+                };
+                (module, bounds)
+            } else if let Some(lexical) = definition.lexical_record() {
+                let Some(module) = modules.iter().find(|module| {
+                    module.context_index() == lexical.context_index()
+                        && module.target_name() == lexical.target_name()
+                        && module.namespace() == lexical.module_namespace()
+                        && module.file_path() == lexical.file_path()
+                }) else {
+                    continue;
+                };
+                (module, lexical.declaration())
+            } else {
                 continue;
             };
             let Some(module_id) = facts.module_id(module) else {
-                continue;
-            };
-            let Some(bounds) = symbol.span().map(|span| span.byte_range()) else {
                 continue;
             };
             facts.definitions_by_location.insert(
@@ -303,11 +254,20 @@ impl AnalysisFacts {
                     start: bounds.start,
                     end: bounds.end,
                 },
-                symbol.definition_id(),
+                definition.definition_id(),
             );
         }
-        facts.finish_declarations(modules);
-        facts.collect_api_dependencies(modules);
+        facts.declarations_by_definition =
+            ApiDependencyCollector::finish_declarations(DeclarationCollectionInput {
+                facts: &facts,
+                modules,
+                pending: &facts.pending_declarations,
+            });
+        facts.api_dependencies = ApiDependencyCollector::collect_dependencies(ApiDependencyInput {
+            facts: &facts,
+            modules,
+            ranges_by_declaration: &facts.api_ranges_by_declaration,
+        });
         facts.cfg_macros.sort_by(|left, right| {
             left.module_id()
                 .cmp(&right.module_id())
@@ -349,8 +309,9 @@ impl AnalysisFacts {
         module: &ModuleNode,
         bounds: Range<usize>,
     ) -> Option<&AnalysisReference> {
-        self.references_for_module(module)
-            .find(|reference| reference.bounds == bounds && reference.kind != ReferenceKind::Use)
+        self.references_for_module(module).find(|reference| {
+            reference.bounds() == bounds && reference.kind() != ReferenceKind::Use
+        })
     }
 
     pub fn use_references_for_module(
@@ -358,7 +319,7 @@ impl AnalysisFacts {
         module: &ModuleNode,
     ) -> impl Iterator<Item = &AnalysisReference> {
         self.references_for_module(module)
-            .filter(|reference| reference.kind == ReferenceKind::Use)
+            .filter(|reference| reference.kind() == ReferenceKind::Use)
     }
 
     pub fn references_to(&self, definition: DefinitionId) -> &[ReferenceId] {
@@ -389,11 +350,17 @@ impl AnalysisFacts {
         &self,
         definition: DefinitionId,
     ) -> impl Iterator<Item = &ImplOwnerRecord> {
+        let mut seen_implementations = BTreeSet::new();
         self.impls_by_definition
             .get(&definition)
             .into_iter()
             .flatten()
-            .filter_map(|index| self.impl_owners.get(*index))
+            .filter_map(move |association| {
+                if !seen_implementations.insert(association.implementation_index) {
+                    return None;
+                }
+                self.impl_owners.get(association.implementation_index)
+            })
     }
 
     pub fn impls_for_module(&self, module: &ModuleNode) -> impl Iterator<Item = &ImplOwnerRecord> {
@@ -413,15 +380,15 @@ impl AnalysisFacts {
             .and_then(|module_id| self.syntax_by_module.get(module_id.0))
     }
 
-    pub fn definition(&self, id: DefinitionId) -> Option<&SymbolRecord> {
-        self.symbols.symbols().get(id.index())
+    pub fn definition(&self, id: DefinitionId) -> Option<&DefinitionRecord> {
+        self.symbols.definitions().get(id.index())
     }
 
     pub fn definition_at(
         &self,
         module: &ModuleNode,
         bounds: Range<usize>,
-    ) -> Option<&SymbolRecord> {
+    ) -> Option<&DefinitionRecord> {
         let module_id = self.module_id(module)?;
         let definition_id = self.definitions_by_location.get(&DefinitionLocation {
             module_id,
@@ -440,26 +407,45 @@ impl AnalysisFacts {
     }
 
     pub fn has_impl_for(&self, definition: DefinitionId, condition: Option<&str>) -> bool {
-        self.impls_for_definition(definition).any(|implementation| {
-            SymbolIndexSupport::conditions_may_coexist(implementation.condition(), condition)
-        })
+        self.impls_by_definition
+            .get(&definition)
+            .into_iter()
+            .flatten()
+            .any(|association| {
+                self.impl_owners
+                    .get(association.implementation_index)
+                    .is_some_and(|implementation| {
+                        SymbolIndexSupport::conditions_may_coexist(
+                            implementation.condition(),
+                            condition,
+                        ) && association.conditions.iter().all(|association_condition| {
+                            SymbolIndexSupport::conditions_may_coexist(
+                                Some(association_condition),
+                                implementation.condition(),
+                            ) && SymbolIndexSupport::conditions_may_coexist(
+                                Some(association_condition),
+                                condition,
+                            )
+                        })
+                    })
+            })
     }
 
     fn record_reference_relations(&mut self, reference: &AnalysisReference) {
         let mut definitions = BTreeMap::new();
-        for resolution in &reference.prefix_resolutions {
-            if let Some(symbol) = resolution.symbol() {
-                definitions.insert(symbol.definition_id(), ());
+        for resolution in reference.prefix_resolutions() {
+            if let ResolutionTarget::Definition(definition) = resolution.target() {
+                definitions.insert(*definition, ());
             }
-            for symbol in resolution.alias_symbols() {
-                definitions.insert(symbol.definition_id(), ());
+            for definition in resolution.alias_definitions() {
+                definitions.insert(*definition, ());
             }
         }
         for definition in definitions.keys() {
             self.references_by_definition
                 .entry(*definition)
                 .or_default()
-                .push(reference.id);
+                .push(reference.id());
         }
     }
 
@@ -537,14 +523,16 @@ impl AnalysisFacts {
             .cloned()
             .collect();
         self.impl_owners
-            .push(ImplOwnerRecord::new(ImplOwnerRecordData {
+            .push(ImplOwnerRecord::new(records::ImplOwnerRecordData {
                 module_id,
                 bounds: item.start()..item.end(),
                 condition: module
                     .configured_ast()
                     .condition_for_span(item.start(), item.end())
                     .map(str::to_owned),
+                direct_target: None,
                 owner: None,
+                owner_candidates: Vec::new(),
                 target: target.cloned(),
                 trait_syntax: trait_path.cloned(),
                 generic_parameters,
@@ -588,33 +576,59 @@ impl AnalysisFacts {
     fn collect_type_alias_facts(&mut self, modules: &[ModuleNode]) {
         let aliases = self
             .symbols
-            .symbols()
+            .definitions()
             .iter()
-            .filter(|symbol| symbol.kind() == SymbolKind::TypeAlias)
+            .filter(|definition| definition.kind() == SymbolKind::TypeAlias)
             .cloned()
             .collect::<Vec<_>>();
         for alias in aliases {
-            let Some(bounds) = alias.span().map(|span| span.byte_range()) else {
-                continue;
+            let lexical = alias.lexical_record();
+            let module = if let Some(lexical) = lexical {
+                modules.iter().find(|module| {
+                    module.context_index() == lexical.context_index()
+                        && module.target_name() == lexical.target_name()
+                        && module.namespace() == lexical.module_namespace()
+                        && module.file_path() == lexical.file_path()
+                })
+            } else {
+                alias.module_symbol().and_then(|symbol| {
+                    ApiDependencyCollector::declaration_module_for(modules, symbol)
+                })
             };
-            let Some(module) = declaration_module_for(modules, &alias) else {
+            let Some(module) = module else {
                 continue;
             };
             let Some(module_id) = self.module_id(module) else {
                 continue;
             };
-            let Some(alias_node) = module
-                .parse_output()
-                .syntax_nodes()
-                .iter()
-                .filter(|node| {
-                    node.start() <= bounds.start
-                        && bounds.end <= node.end()
-                        && node.item_syntax().is_some_and(|item| {
-                            matches!(item.kind(), ItemSyntaxKind::TypeAlias(Some(name)) if name == alias.name())
+            let bounds = lexical.map_or_else(
+                || {
+                    alias
+                        .module_symbol()
+                        .and_then(SymbolRecord::span)
+                        .map(|span| span.byte_range())
+                },
+                |definition| Some(definition.declaration()),
+            );
+            let Some(bounds) = bounds else {
+                continue;
+            };
+            let Some(alias_node) = lexical
+                .and_then(|definition| module.parse_output().node(definition.node_id()))
+                .or_else(|| {
+                    module
+                        .parse_output()
+                        .syntax_nodes()
+                        .iter()
+                        .filter(|node| {
+                            node.start() <= bounds.start
+                                && bounds.end <= node.end()
+                                && node.item_syntax().is_some_and(|item| {
+                                    matches!(item.kind(), ItemSyntaxKind::TypeAlias(Some(name)) if name == alias.name())
+                                })
                         })
+                        .min_by_key(|node| node.end() - node.start())
                 })
-                .min_by_key(|node| node.end() - node.start())
             else {
                 continue;
             };
@@ -648,7 +662,12 @@ impl AnalysisFacts {
         }
     }
 
-    fn resolve_impl_owners(&mut self, module: &ModuleNode, module_id: ModuleId) {
+    fn resolve_impl_owners(
+        &mut self,
+        module: &ModuleNode,
+        module_id: ModuleId,
+        modules: &[ModuleNode],
+    ) {
         for record_index in 0..self.impl_owners.len() {
             let Some(implementation) = self.impl_owners.get(record_index) else {
                 continue;
@@ -664,166 +683,145 @@ impl AnalysisFacts {
             let Some(target_path) = SymbolIndexSupport::type_path(target) else {
                 continue;
             };
-            let owner = self
+            let target_reference = self
                 .references_for_module(module)
                 .filter(|reference| {
-                    reference.kind != ReferenceKind::Use
-                        && reference.segments == target_path
-                        && target_bounds.start <= reference.bounds.start
-                        && reference.bounds.end <= target_bounds.end
+                    reference.namespace() == PathNamespace::Type
+                        && reference.segments() == target_path
+                        && target_bounds.start <= reference.bounds().start
+                        && reference.bounds().end <= target_bounds.end
                 })
-                .min_by_key(|reference| reference.bounds.end - reference.bounds.start)
-                .and_then(|reference| reference.resolution.symbol())
-                .map(SymbolRecord::definition_id);
-            if let Some(implementation) = self.impl_owners.get_mut(record_index) {
-                implementation.set_owner(owner);
+                .min_by_key(|reference| reference.bounds().end - reference.bounds().start);
+            let direct_target =
+                target_reference.and_then(|reference| match reference.resolution().target() {
+                    ResolutionTarget::Definition(definition) => Some(*definition),
+                    _ => None,
+                });
+            let direct_alias_conditions = target_reference
+                .into_iter()
+                .flat_map(|reference| reference.resolution().alias_definitions())
+                .filter_map(|definition| self.definition(*definition)?.cfg_condition())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let mut target_candidates = Vec::<TypeDefinitionCandidate>::new();
+            if target_path.len() == 1 && target_path[0] != "::" {
+                target_candidates.extend(
+                    self.symbols
+                        .type_definition_candidates_at(
+                            module,
+                            target_bounds.start,
+                            &target_path[0],
+                            implementation.condition(),
+                        )
+                        .unwrap_or_default(),
+                );
             }
-            if let Some(owner) = owner {
-                self.impls_by_definition
-                    .entry(owner)
-                    .or_default()
-                    .push(record_index);
+            if let Some(definition) = direct_target.filter(|definition| {
+                !target_candidates
+                    .iter()
+                    .any(|candidate| candidate.definition == *definition)
+            }) {
+                target_candidates.push(TypeDefinitionCandidate {
+                    definition,
+                    conditions: direct_alias_conditions,
+                });
             }
-        }
-    }
-
-    fn finish_declarations(&mut self, modules: &[ModuleNode]) {
-        let candidates = self.symbols.symbols().iter().filter(|symbol| {
-            matches!(
-                symbol.visibility(),
-                SymbolVisibility::Restricted(scope) if scope == "(crate)"
-            )
-        });
-        for symbol in candidates {
-            let Some(module) = declaration_module_for(modules, symbol) else {
-                continue;
-            };
-            let Some(module_id) = self.module_id(module) else {
-                continue;
-            };
-            let Some(symbol_bounds) = symbol.span().map(|span| span.byte_range()) else {
-                continue;
-            };
-            let Some(declaration) = self
-                .pending_declarations
+            let direct_associations = target_candidates
                 .iter()
-                .filter(|declaration| {
-                    declaration.module_index == module_id.index()
-                        && declaration.bounds.start <= symbol_bounds.start
-                        && symbol_bounds.end <= declaration.bounds.end
-                })
-                .min_by_key(|declaration| {
-                    declaration
-                        .bounds
-                        .end
-                        .saturating_sub(declaration.bounds.start)
-                })
-            else {
-                continue;
-            };
-            self.declarations_by_definition.insert(
-                symbol.definition_id(),
-                DeclarationFact {
-                    module_id,
-                    node_id: declaration.node_id,
-                    visibility_bounds: declaration.visibility_bounds.clone(),
-                    visibility: declaration.visibility.clone(),
-                },
-            );
-        }
-    }
-
-    fn collect_api_dependencies(&mut self, modules: &[ModuleNode]) {
-        let candidates = self
-            .symbols
-            .symbols()
-            .iter()
-            .filter(|symbol| {
-                matches!(
-                    symbol.visibility(),
-                    SymbolVisibility::Restricted(scope) if scope == "(crate)"
-                )
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for candidate in candidates {
-            let Some(declaration) = self
-                .declarations_by_definition
-                .get(&candidate.definition_id())
-            else {
-                continue;
-            };
-            let Some(module) = modules.get(declaration.module_id.index()) else {
-                continue;
-            };
-            let Some(symbol_bounds) = candidate.span().map(|span| span.byte_range()) else {
-                continue;
-            };
-            let references = if candidate.kind() == SymbolKind::UseAlias {
-                let visible_scope = candidate
-                    .visibility()
-                    .visible_scope(candidate.namespace())
-                    .unwrap_or_default();
-                self.use_references_for_module(module)
-                    .filter(|reference| reference.bounds == symbol_bounds)
-                    .map(|reference| (reference, visible_scope.clone()))
-                    .collect::<Vec<_>>()
-            } else {
-                let Some(ranges) = self
-                    .api_ranges_by_declaration
-                    .get(&(declaration.module_id.index(), declaration.node_id))
-                else {
-                    continue;
-                };
-                self.references_for_module(module)
-                    .filter(|reference| reference.kind != ReferenceKind::Use)
-                    .flat_map(|reference| {
-                        ranges
-                            .iter()
-                            .filter(|range| {
-                                range.bounds.start <= reference.bounds.start
-                                    && reference.bounds.end <= range.bounds.end
-                            })
-                            .map(move |range| (reference, range.visible_scope.clone()))
+                .filter_map(|candidate| {
+                    let record = self.definition(candidate.definition)?;
+                    let conditions = append_definition_condition(
+                        candidate.conditions.clone(),
+                        record.cfg_condition(),
+                    )?;
+                    Some(DefinitionOwnerAssociation {
+                        definition: candidate.definition,
+                        conditions,
+                        inherent_nominal: matches!(
+                            record.kind(),
+                            SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union
+                        ),
                     })
-                    .collect::<Vec<_>>()
-            };
-            let mut dependency_facts = Vec::new();
-            for (reference, visible_scope) in references {
-                for resolution in &reference.prefix_resolutions {
-                    if let Some(symbol) = resolution.symbol() {
-                        dependency_facts.push(ApiDependency {
-                            source: candidate.definition_id(),
-                            target: symbol.definition_id(),
-                            reference: reference.id,
-                            visible_scope: visible_scope.clone(),
-                            condition: reference.condition.clone(),
-                        });
-                    }
-                    for alias in resolution.alias_symbols() {
-                        dependency_facts.push(ApiDependency {
-                            source: candidate.definition_id(),
-                            target: alias.definition_id(),
-                            reference: reference.id,
-                            visible_scope: visible_scope.clone(),
-                            condition: reference.condition.clone(),
-                        });
-                    }
+                })
+                .collect::<Vec<_>>();
+            let owners = target_candidates
+                .iter()
+                .filter_map(
+                    |candidate| match self.definition(candidate.definition)?.kind() {
+                        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union => {
+                            let record = self.definition(candidate.definition)?;
+                            let conditions = append_definition_condition(
+                                candidate.conditions.clone(),
+                                record.cfg_condition(),
+                            )?;
+                            Some(DefinitionOwnerAssociation {
+                                definition: candidate.definition,
+                                conditions,
+                                inherent_nominal: true,
+                            })
+                        }
+                        SymbolKind::TypeAlias => {
+                            let owner = AliasOwnerResolver::nominal_type_owner_for_alias(
+                                AliasOwnerInput {
+                                    facts: self,
+                                    definition: candidate.definition,
+                                    syntax: target,
+                                    module,
+                                    modules,
+                                    implementation_condition: implementation.condition(),
+                                },
+                            )?;
+                            let record = self.definition(owner.definition)?;
+                            let conditions = append_definition_conditions(
+                                owner.conditions,
+                                candidate.conditions.clone(),
+                            )?;
+                            let conditions =
+                                append_definition_condition(conditions, record.cfg_condition())?;
+                            Some(DefinitionOwnerAssociation {
+                                definition: owner.definition,
+                                conditions,
+                                inherent_nominal: owner.inherent_nominal,
+                            })
+                        }
+                        _ => None,
+                    },
+                )
+                .collect::<Vec<_>>();
+            let owner = owners.first().and_then(|first| {
+                owners
+                    .iter()
+                    .all(|association| association.definition == first.definition)
+                    .then_some(first.definition)
+            });
+            let owner_candidates = owners
+                .iter()
+                .map(|association| {
+                    ImplOwnerCandidate::new(
+                        association.definition,
+                        association.conditions.iter().cloned().map(Some).collect(),
+                        association.inherent_nominal,
+                    )
+                })
+                .collect();
+            if let Some(implementation) = self.impl_owners.get_mut(record_index) {
+                implementation.set_direct_target(direct_target);
+                implementation.set_owner(owner);
+                implementation.set_owner_candidates(owner_candidates);
+            }
+            for association in direct_associations.into_iter().chain(owners) {
+                let implementations = self
+                    .impls_by_definition
+                    .entry(association.definition)
+                    .or_default();
+                let link = ImplDefinitionAssociation {
+                    implementation_index: record_index,
+                    conditions: association.conditions,
+                };
+                if !implementations.contains(&link) {
+                    implementations.push(link);
                 }
             }
-            let dependencies = self
-                .api_dependencies
-                .entry(candidate.definition_id())
-                .or_default();
-            dependencies.extend(dependency_facts);
-            dependencies.sort_by(|left, right| {
-                left.target
-                    .cmp(&right.target)
-                    .then_with(|| left.reference.cmp(&right.reference))
-                    .then_with(|| left.visible_scope.cmp(&right.visible_scope))
-                    .then_with(|| left.condition.cmp(&right.condition))
-            });
-            dependencies.dedup();
         }
     }
 }
@@ -835,21 +833,4 @@ fn module_key(module: &ModuleNode) -> ModuleKey {
         namespace: module.namespace().to_vec(),
         file_path: module.file_path().to_path_buf(),
     }
-}
-
-fn declaration_module_for<'a>(
-    modules: &'a [ModuleNode],
-    symbol: &SymbolRecord,
-) -> Option<&'a ModuleNode> {
-    let namespace = if symbol.kind() == SymbolKind::AssociatedItem {
-        &symbol.namespace()[..symbol.namespace().len().checked_sub(1)?]
-    } else {
-        symbol.namespace()
-    };
-    modules.iter().find(|module| {
-        module.context_index() == symbol.context_index()
-            && module.target_name() == symbol.target_name()
-            && module.file_path() == symbol.file_path()
-            && module.namespace() == namespace
-    })
 }

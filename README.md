@@ -19,8 +19,6 @@ The project provides 23 configurable rules, human-readable and JSON reports, and
 
 Parsing macro input syntax does not mean the macro expansion is supported. The standalone `cop-syntax` parser does not infer a profile from a macro path; callers must provide identity-resolved `MacroSyntaxBinding` values. The registered `option_env!`, `include_str!`, and `include_bytes!` profiles check only one string-literal argument; they do not read environment variables or files. Unknown or ambiguous identities and unsupported inputs remain opaque and can make coverage partial. Macros are not expanded or executed, and build scripts are not run. `include!` and other macros that may generate items or modules can still leave the overall scan partial. The tool does not replace `rustc` or Clippy and does not compile the inspected project.
 
-Breaking `cop-syntax` API changes: `MacroProfileKey`, `MacroProfileBinding`, `with_macro_profiles`, and `MacroInputStatus::KnownProfile` are now `MacroSyntaxProfile`, `MacroSyntaxBinding`, `with_macro_syntax_bindings`, and `MacroInputStatus::ParsedWithProfile`. Downstream exhaustive matches over profiles must also account for newly added variants.
-
 ## Requirements
 
 - Rust and Cargo 1.85 or later (the workspace MSRV is Rust 1.85).
@@ -60,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.17
+      version: 0.3.18
   - run: cargo cop --workspace
 ```
 
@@ -71,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.17
+      version: 0.3.18
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -166,9 +164,9 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `no_parent_path_attribute` | An external module's `#[path]` attribute must not contain a `..` path component, including paths nested in `cfg_attr`. |
 | `no_parent_private_dependency` | A child module must not import `super::*` or resolve a `super::`/`crate::` path to a private ancestor item. |
 | `child_module_line_count` | Each out-of-line child-module file may contain at most 800 effective code lines. Files without direct out-of-line child modules must also contain at least 70. Blank lines, comments, and `#[cfg(test)]` code are excluded. |
-| `impl_locality` | An inherent impl may target only a repository type defined in the same source file. Targets defined in another file, external types, and primitive types are reported. |
-| `trait_impl_locality` | A trait impl must share the analysis context and module namespace of its repository-defined ownership type. For external traits, the first local nominal type in `Self` and then the trait's type arguments is the ownership anchor when it satisfies orphan-rule ordering; aliases are expanded with their generic arguments. Fundamental wrappers such as references, `Box`, and resolved `Pin` expose their type arguments, while ordinary external wrappers such as `Vec` do not. A local trait still falls back to its own definition module when `Self` is external or primitive, except that a `pub trait Sealed` in a direct private inline child module of the current impl module does not trigger a trait definition scope diagnostic for an external target. This exception does not apply to modules with other visibilities, out-of-line child modules, or deeper nested modules. The ownership check for repository-defined targets still applies. Structural `Self` targets are skipped. Known standard library traits are resolved using the target edition, std/core prelude, and module-scoped `no_implicit_prelude`; known standard library non-traits in the impl trait position produce an analysis warning. Uncatalogued external paths remain opaque. Unresolved type or alias information that affects the anchor produces an analysis warning. |
-| `private_fields_for_behavior_types` | Fields of a struct, enum, or union with an impl block must be private. |
+| `impl_locality` | An inherent impl may target only a repository type defined in the same source file. This includes local structs, enums, and unions declared inside functions, closures, or nested blocks, plus aliases that resolve to those types. Targets defined in another file, external types, and primitive types are reported. |
+| `trait_impl_locality` | A trait impl must share the analysis context and module namespace of its repository-defined ownership type. Local block items can provide the ownership anchor. For external traits, the first local nominal type in `Self` and then the trait's type arguments is the ownership anchor when it satisfies orphan-rule ordering; aliases are expanded with generic arguments and defaults. Fundamental wrappers such as references, `Box`, and resolved `Pin` expose their type arguments, while ordinary external wrappers such as `Vec` do not. A local trait still falls back to its own definition module when `Self` is external or primitive, except that a `pub trait Sealed` in a direct private inline child module of the current impl module does not trigger a trait definition scope diagnostic for an external target. This exception does not apply to modules with other visibilities, out-of-line child modules, or deeper nested modules. The ownership check for repository-defined targets still applies. Structural `Self` targets are skipped. Known standard library traits are resolved using the target edition, std/core prelude, and module-scoped `no_implicit_prelude`; known standard library non-traits in the impl trait position produce an analysis warning. Uncatalogued external paths remain opaque. Unresolved type or alias information that affects the anchor produces an analysis warning. |
+| `private_fields_for_behavior_types` | Fields of a module-level or block-level struct, enum, or union with an impl block must be private. Alias-targeted impls count for their nominal type. |
 | `unnecessary_pub_crate` | A `pub(crate)` item or associated item is retained when an outside reference or a retained crate-visible API's visible type interface requires it. Dependencies propagate through signatures, constraints, aliases, visible fields, enum payloads, and supported foreign items; function bodies and private fields do not count. Unresolved syntax and macro invocations are handled conservatively. |
 | `child_public_free_functions` | Free functions in child modules must be private. |
 | `declaration_before_use` | A named declaration must precede references to it within the applicable source scope. |

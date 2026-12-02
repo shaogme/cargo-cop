@@ -1,25 +1,26 @@
 mod declaration_scope;
 mod target_origin;
+mod trait_target;
 mod unnecessary_pub_crate;
 
 use std::{borrow::Cow, ops::Range};
 
 use cop_analysis::{
     AnalysisReference, AnalysisSnapshot, ExternalItemKind, ImplOwnerRecord, ItemKindFact,
-    ModuleNode, PathResolutionKind, SymbolKind, SymbolVisibility,
+    ModuleNode, ResolutionTarget, SymbolKind, SymbolVisibility,
 };
 use cop_config::ResolvedConfig;
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, RuleId, Severity};
-use cop_syntax::{PathSyntax, TypeSyntax, TypeSyntaxKind};
+use cop_syntax::{ItemSyntaxKind, SyntaxNodeKind, VisibilityKind};
 
 use self::{
-    declaration_scope::DeclarationScope,
-    target_origin::{TypeOrigin, TypeOriginResolver},
+    declaration_scope::DeclarationScope, target_origin::TypeOriginResolver,
+    trait_target::TraitImplTargetContext,
 };
 use crate::{
     support::{RuleDiagnosticAdapter, RuleReport, SyntaxSupport},
-    trait_impl_locality::{OrphanAnchor, TargetOrigin, TraitImplLocalityResolver, UnknownType},
+    trait_impl_locality::{TargetOrigin, TraitImplLocalityResolver, UnknownType},
 };
 
 pub(super) struct SemanticRuleSet;
@@ -73,7 +74,7 @@ impl SemanticRuleSet {
                 );
                 continue;
             }
-            check_parent_path(reference, module, diagnostics, adapter)?;
+            check_parent_path(reference, module, snapshot, diagnostics, adapter)?;
         }
         Ok(())
     }
@@ -128,7 +129,9 @@ impl SemanticRuleSet {
         adapter: &RuleDiagnosticAdapter<'_>,
         implementation: &ImplOwnerRecord,
     ) -> Result<(), RenderError> {
-        let trait_path = implementation.trait_syntax().map(path_segments);
+        let trait_path = implementation
+            .trait_syntax()
+            .map(TypeOriginResolver::path_segments);
         let trait_path = trait_path.as_deref();
         let trait_bounds = implementation
             .trait_bounds()
@@ -167,7 +170,7 @@ impl SemanticRuleSet {
             return Ok(());
         };
         let trait_resolution = trait_reference.resolution();
-        let local_trait = if trait_resolution.kind() == PathResolutionKind::ExternalCrate {
+        let local_trait = if matches!(trait_resolution.target(), ResolutionTarget::External) {
             if trait_resolution
                 .external_item_identity()
                 .is_some_and(|item| item.kind() != ExternalItemKind::Trait)
@@ -184,9 +187,10 @@ impl SemanticRuleSet {
             }
             None
         } else {
-            let Some(trait_symbol) = trait_resolution
-                .symbol()
-                .filter(|symbol| symbol.kind() == SymbolKind::Trait)
+            let Some(trait_definition) =
+                TypeOriginResolver::definition_for_target(snapshot, trait_resolution).filter(
+                    |definition| TypeOriginResolver::is_repository_trait(definition.kind()),
+                )
             else {
                 if DeclarationScope::cfg_exclusive_declaration_exists(
                     snapshot,
@@ -208,14 +212,18 @@ impl SemanticRuleSet {
                 return Ok(());
             };
             let mut trait_conditions = Vec::new();
-            TypeOriginResolver::resolution_conditions(trait_resolution, &mut trait_conditions);
+            TypeOriginResolver::resolution_conditions(
+                snapshot,
+                trait_resolution,
+                &mut trait_conditions,
+            );
             if !TypeOriginResolver::conditions_may_coexist_with_impl(
                 implementation.condition(),
                 &trait_conditions,
             ) {
                 return Ok(());
             }
-            Some(trait_symbol)
+            Some(trait_definition)
         };
         if !implementation.is_target_enabled() {
             return Ok(());
@@ -230,131 +238,15 @@ impl SemanticRuleSet {
         if implementation.is_target_structural() {
             return Ok(());
         }
-        let mut resolver = TraitImplLocalityResolver::new(snapshot, module, implementation);
-        if let Some(trait_symbol) = local_trait {
-            match resolver.resolve_target() {
-                TargetOrigin::Local(anchor) => {
-                    if !TypeOriginResolver::conditions_may_coexist_with_impl(
-                        implementation.condition(),
-                        anchor.conditions(),
-                    ) {
-                        return Ok(());
-                    }
-                    if !DeclarationScope::symbol_is_in_module(anchor.symbol(), module) {
-                        adapter.push(
-                            module,
-                            diagnostics,
-                            RuleReport::new(
-                                RuleId::TraitImplLocality,
-                                t!("rule.impl_target_outside_scope", {
-                                    target: anchor.symbol().name()
-                                })?,
-                                Some(anchor.bounds()),
-                            ),
-                        );
-                    }
-                }
-                TargetOrigin::ImplTypeParameter(conditions)
-                | TargetOrigin::ExternalType(conditions)
-                | TargetOrigin::PrimitiveType(conditions)
-                | TargetOrigin::Fundamental(conditions)
-                | TargetOrigin::NonNominal(conditions) => {
-                    if !TypeOriginResolver::conditions_may_coexist_with_impl(
-                        implementation.condition(),
-                        &conditions,
-                    ) {
-                        return Ok(());
-                    }
-                    if !DeclarationScope::symbol_is_in_module(trait_symbol, module)
-                        && !DeclarationScope::sealed_trait_exception(
-                            snapshot,
-                            module,
-                            implementation,
-                            trait_symbol,
-                        )
-                    {
-                        let target =
-                            implementation_target_name(module, implementation, &target_bounds);
-                        adapter.push(
-                            module,
-                            diagnostics,
-                            RuleReport::new(
-                                RuleId::TraitImplLocality,
-                                t!("rule.impl_trait_definition_outside_scope", {
-                                    trait_name: trait_symbol.name(),
-                                    target: target.as_str()
-                                })?,
-                                Some(trait_bounds.clone()),
-                            ),
-                        );
-                    }
-                }
-                TargetOrigin::Unknown(unknown) => {
-                    if DeclarationScope::cfg_exclusive_declaration_exists(
-                        snapshot,
-                        module,
-                        implementation
-                            .target()
-                            .and_then(type_path_segments)
-                            .as_deref(),
-                        implementation.condition(),
-                        false,
-                    ) {
-                        return Ok(());
-                    }
-                    push_unknown_type_issue(module, diagnostics, implementation, unknown)?;
-                }
-            }
-        } else {
-            match resolver.resolve_orphan_anchor() {
-                OrphanAnchor::Local(anchor) => {
-                    if !TypeOriginResolver::conditions_may_coexist_with_impl(
-                        implementation.condition(),
-                        anchor.conditions(),
-                    ) {
-                        return Ok(());
-                    }
-                    if !DeclarationScope::symbol_is_in_module(anchor.symbol(), module) {
-                        adapter.push(
-                            module,
-                            diagnostics,
-                            RuleReport::new(
-                                RuleId::TraitImplLocality,
-                                t!("rule.impl_target_outside_scope", {
-                                    target: anchor.symbol().name()
-                                })?,
-                                Some(anchor.bounds()),
-                            ),
-                        );
-                    }
-                }
-                OrphanAnchor::NoAnchor => {
-                    report_external_target_outside_scope(
-                        module,
-                        implementation,
-                        target_bounds,
-                        diagnostics,
-                        adapter,
-                    )?;
-                }
-                OrphanAnchor::Unknown(unknown) => {
-                    if DeclarationScope::cfg_exclusive_declaration_exists(
-                        snapshot,
-                        module,
-                        implementation
-                            .target()
-                            .and_then(type_path_segments)
-                            .as_deref(),
-                        implementation.condition(),
-                        false,
-                    ) {
-                        return Ok(());
-                    }
-                    push_unknown_type_issue(module, diagnostics, implementation, unknown)?;
-                }
-            }
+        if implementation
+            .target_bounds()
+            .and_then(|bounds| snapshot.facts().reference_at(module, bounds))
+            .is_some_and(|reference| TypeOriginResolver::is_non_type_target(reference.resolution()))
+        {
+            return Ok(());
         }
-        Ok(())
+        TraitImplTargetContext::new(module, snapshot, implementation, local_trait, trait_bounds)
+            .run(diagnostics, adapter, target_bounds)
     }
 
     fn check_inherent_impl_locality(
@@ -383,13 +275,27 @@ impl SemanticRuleSet {
             );
             return Ok(());
         }
+        if let Some(definition) =
+            TypeOriginResolver::cross_file_inherent_owner(snapshot, module, implementation)
+        {
+            adapter.push(
+                module,
+                diagnostics,
+                RuleReport::new(
+                    RuleId::ImplLocality,
+                    t!("rule.impl_cross_file", { target: definition.name() })?,
+                    Some(bounds),
+                ),
+            );
+            return Ok(());
+        }
         let Some(reference) = snapshot.facts().reference_at(module, bounds.clone()) else {
             if DeclarationScope::cfg_exclusive_declaration_exists(
                 snapshot,
                 module,
                 implementation
                     .target()
-                    .and_then(type_path_segments)
+                    .and_then(TypeOriginResolver::type_path_segments)
                     .as_deref(),
                 implementation.condition(),
                 false,
@@ -399,36 +305,55 @@ impl SemanticRuleSet {
             push_unresolved_target_issue(module, diagnostics, implementation, bounds)?;
             return Ok(());
         };
-        let resolution = reference.resolution();
-        let mut conditions = Vec::new();
-        let mut visited_aliases = Vec::new();
-        let target_origin = TypeOriginResolver::resolve(
-            snapshot,
-            resolution,
-            &mut visited_aliases,
-            &mut conditions,
-        );
-        if !TypeOriginResolver::conditions_may_coexist_with_impl(
-            implementation.condition(),
-            &conditions,
-        ) {
+        if TypeOriginResolver::is_non_type_target(reference.resolution()) {
             return Ok(());
         }
-        match target_origin {
-            Some(TypeOrigin::Local(symbol)) => {
-                if symbol.file_path() != module.file_path() {
+        if TypeOriginResolver::is_unresolved_target(reference.resolution()) {
+            if !DeclarationScope::cfg_exclusive_declaration_exists(
+                snapshot,
+                module,
+                implementation
+                    .target()
+                    .and_then(TypeOriginResolver::type_path_segments)
+                    .as_deref(),
+                implementation.condition(),
+                false,
+            ) {
+                push_unresolved_target_issue(module, diagnostics, implementation, bounds)?;
+            }
+            return Ok(());
+        }
+        let mut resolver = TraitImplLocalityResolver::new(snapshot, module, implementation);
+        match resolver.resolve_inherent_target() {
+            TargetOrigin::Local(anchor) => {
+                if !TypeOriginResolver::conditions_may_coexist_with_impl(
+                    implementation.condition(),
+                    anchor.conditions(),
+                ) {
+                    return Ok(());
+                }
+                if anchor.definition().file_path() != module.file_path() {
                     adapter.push(
                         module,
                         diagnostics,
                         RuleReport::new(
                             RuleId::ImplLocality,
-                            t!("rule.impl_cross_file", { target: symbol.name() })?,
+                            t!("rule.impl_cross_file", { target: anchor.definition().name() })?,
                             Some(bounds),
                         ),
                     );
                 }
             }
-            Some(TypeOrigin::External) | Some(TypeOrigin::Primitive) => {
+            TargetOrigin::ExternalType(conditions)
+            | TargetOrigin::PrimitiveType(conditions)
+            | TargetOrigin::Fundamental(conditions)
+            | TargetOrigin::NonNominal(conditions) => {
+                if !TypeOriginResolver::conditions_may_coexist_with_impl(
+                    implementation.condition(),
+                    &conditions,
+                ) {
+                    return Ok(());
+                }
                 adapter.push(
                     module,
                     diagnostics,
@@ -439,18 +364,27 @@ impl SemanticRuleSet {
                     ),
                 );
             }
-            None => {
+            TargetOrigin::ImplTypeParameter(conditions) => {
+                if !TypeOriginResolver::conditions_may_coexist_with_impl(
+                    implementation.condition(),
+                    &conditions,
+                ) {
+                    return Ok(());
+                }
+                push_unresolved_target_issue(module, diagnostics, implementation, bounds)?;
+            }
+            TargetOrigin::Unknown(unknown) => {
                 if !DeclarationScope::cfg_exclusive_declaration_exists(
                     snapshot,
                     module,
                     implementation
                         .target()
-                        .and_then(type_path_segments)
+                        .and_then(TypeOriginResolver::type_path_segments)
                         .as_deref(),
                     implementation.condition(),
                     false,
                 ) {
-                    push_unresolved_target_issue(module, diagnostics, implementation, bounds)?;
+                    push_unknown_type_issue(module, diagnostics, implementation, unknown)?;
                 }
             }
         }
@@ -483,9 +417,10 @@ impl SemanticRuleSet {
             let type_condition = item.condition();
             let definition = snapshot.facts().definition_at(module, item.bounds());
             let has_impl = definition.is_some_and(|definition| {
-                snapshot
-                    .facts()
-                    .has_impl_for(definition.definition_id(), type_condition)
+                TypeOriginResolver::is_nominal_type(definition.kind())
+                    && snapshot
+                        .facts()
+                        .has_impl_for(definition.definition_id(), type_condition)
             });
             if !has_impl {
                 continue;
@@ -503,6 +438,63 @@ impl SemanticRuleSet {
                         RuleId::PrivateFieldsForBehaviorTypes,
                         t!("rule.private_fields_for_behavior_type", { name: name })?,
                         Some(field.bounds()),
+                    ),
+                );
+            }
+        }
+        for node in module
+            .parse_output()
+            .syntax_nodes()
+            .iter()
+            .filter(|node| node.kind() == SyntaxNodeKind::LocalItem)
+        {
+            let Some(item) = node.item_syntax() else {
+                continue;
+            };
+            let (name, kind) = match item.kind() {
+                ItemSyntaxKind::Struct(Some(name)) => (name, SymbolKind::Struct),
+                ItemSyntaxKind::Enum(Some(name)) => (name, SymbolKind::Enum),
+                ItemSyntaxKind::Union(Some(name)) => (name, SymbolKind::Union),
+                _ => continue,
+            };
+            let condition = module
+                .configured_ast()
+                .condition_for_span(node.start(), node.end());
+            let definition = snapshot
+                .facts()
+                .definition_at(module, node.start()..node.end());
+            if !definition.is_some_and(|definition| {
+                definition.kind() == kind
+                    && snapshot
+                        .facts()
+                        .has_impl_for(definition.definition_id(), condition)
+            }) {
+                continue;
+            }
+            for field in TypeOriginResolver::local_item_fields(module, node) {
+                let Some(visibility) = field.field_visibility() else {
+                    continue;
+                };
+                if matches!(visibility.kind(), VisibilityKind::Private)
+                    || !module
+                        .configured_ast()
+                        .is_enabled_range(field.start(), field.end())
+                    || !SyntaxSupport::conditions_may_coexist(
+                        condition,
+                        module
+                            .configured_ast()
+                            .condition_for_span(field.start(), field.end()),
+                    )
+                {
+                    continue;
+                }
+                adapter.push(
+                    module,
+                    diagnostics,
+                    RuleReport::new(
+                        RuleId::PrivateFieldsForBehaviorTypes,
+                        t!("rule.private_fields_for_behavior_type", { name })?,
+                        Some(field.start()..field.end()),
                     ),
                 );
             }
@@ -548,6 +540,7 @@ impl SemanticRuleSet {
 fn check_parent_path(
     reference: &AnalysisReference,
     module: &ModuleNode,
+    snapshot: &AnalysisSnapshot,
     diagnostics: &mut Vec<Diagnostic>,
     adapter: &RuleDiagnosticAdapter<'_>,
 ) -> Result<(), RenderError> {
@@ -570,7 +563,14 @@ fn check_parent_path(
         return Ok(());
     }
     let resolution = reference.resolution();
-    let Some(symbol) = resolution.symbol() else {
+    let ResolutionTarget::Definition(definition) = resolution.target() else {
+        return Ok(());
+    };
+    let Some(symbol) = snapshot
+        .facts()
+        .definition(*definition)
+        .and_then(|definition| definition.module_symbol())
+    else {
         return Ok(());
     };
     if !SyntaxSupport::conditions_may_coexist(reference.condition(), symbol.cfg_condition()) {
@@ -595,47 +595,6 @@ fn check_parent_path(
     Ok(())
 }
 
-fn implementation_target_name(
-    module: &ModuleNode,
-    implementation: &ImplOwnerRecord,
-    bounds: &Range<usize>,
-) -> String {
-    module
-        .parse_output()
-        .source()
-        .slice(bounds.start, bounds.end)
-        .map(str::trim)
-        .filter(|target| !target.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            implementation
-                .target()
-                .and_then(type_path_segments)
-                .map(|path| path.join("::"))
-        })
-        .unwrap_or_else(|| "<unknown>".to_owned())
-}
-
-fn report_external_target_outside_scope(
-    module: &ModuleNode,
-    implementation: &ImplOwnerRecord,
-    bounds: Range<usize>,
-    diagnostics: &mut Vec<Diagnostic>,
-    adapter: &RuleDiagnosticAdapter<'_>,
-) -> Result<(), RenderError> {
-    let target = implementation_target_name(module, implementation, &bounds);
-    adapter.push(
-        module,
-        diagnostics,
-        RuleReport::new(
-            RuleId::TraitImplLocality,
-            t!("rule.impl_target_outside_scope", { target: target.as_str() })?,
-            Some(bounds),
-        ),
-    );
-    Ok(())
-}
-
 fn push_unknown_type_issue(
     module: &ModuleNode,
     diagnostics: &mut Vec<Diagnostic>,
@@ -650,36 +609,12 @@ fn push_unknown_type_issue(
         .map(str::trim)
         .filter(|target| !target.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| implementation_target_name(module, implementation, &bounds));
+        .unwrap_or_else(|| {
+            TypeOriginResolver::implementation_target_name(module, implementation, &bounds)
+        });
     let message = t!("rule.impl_target_unresolved", { target: target.as_str() })?;
     push_impl_analysis_issue(module, diagnostics, bounds, message);
     Ok(())
-}
-
-fn path_segments(path: &PathSyntax) -> Vec<String> {
-    let mut segments = path
-        .segments()
-        .iter()
-        .map(|segment| segment.name().to_owned())
-        .collect::<Vec<_>>();
-    if path.has_leading_colon() {
-        segments.insert(0, "::".to_owned());
-    }
-    segments
-}
-
-fn type_path_segments(ty: &TypeSyntax) -> Option<Vec<String>> {
-    path_in_type(ty).map(path_segments)
-}
-
-fn path_in_type(ty: &TypeSyntax) -> Option<&PathSyntax> {
-    match ty.kind() {
-        TypeSyntaxKind::Path(path) if path.qualified_self().is_none() => Some(path),
-        TypeSyntaxKind::Reference { target, .. }
-        | TypeSyntaxKind::Pointer { target, .. }
-        | TypeSyntaxKind::Parenthesized(target) => path_in_type(target),
-        _ => None,
-    }
 }
 
 fn push_unresolved_target_issue(
@@ -690,7 +625,7 @@ fn push_unresolved_target_issue(
 ) -> Result<(), RenderError> {
     let target = implementation
         .target()
-        .and_then(type_path_segments)
+        .and_then(TypeOriginResolver::type_path_segments)
         .map(|path| path.join("::"))
         .unwrap_or_else(|| "<unknown>".to_owned());
     let message = t!("rule.impl_target_unresolved", { target: target.as_str() })?;

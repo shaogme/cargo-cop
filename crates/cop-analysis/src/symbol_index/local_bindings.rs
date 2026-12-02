@@ -6,10 +6,13 @@ use cop_syntax::{
     StatementSyntaxKind, SyntaxNode, SyntaxNodeKind,
 };
 
-use crate::{CfgDecision, ModuleNode};
+use crate::{CfgDecision, LexicalDefinitionRecord, LocalBindingId, ModuleNode, SymbolKind};
+
+use super::definition::LexicalDefinitionData;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LocalBinding {
+    id: LocalBindingId,
     context_index: usize,
     namespace: Vec<String>,
     name: String,
@@ -28,6 +31,21 @@ struct LocalBindingInput<'a> {
     visible_from: usize,
 }
 
+struct LocalDefinitionQuery<'a> {
+    module: &'a ModuleNode,
+    offset: usize,
+    name: &'a str,
+    query_condition: Option<&'a str>,
+}
+
+struct LocalDefinitionInput {
+    name: String,
+    kind: SymbolKind,
+    scope: Range<usize>,
+    visible_from: usize,
+    target_path: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PatternBindingSeed {
     node_id: AstNodeId,
@@ -42,14 +60,15 @@ struct PatternScopeRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct LocalBindingMatch {
+    id: LocalBindingId,
     name: String,
     target_path: Option<Vec<String>>,
-    scope_start: usize,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LocalBindings {
     bindings: Vec<LocalBinding>,
+    definitions: Vec<LexicalDefinitionRecord>,
     use_prefixes: BTreeMap<AstNodeId, Vec<String>>,
     special_pattern_scopes: BTreeMap<(usize, usize), PatternScopeRequest>,
     pattern_seeds: Vec<PatternBindingSeed>,
@@ -62,16 +81,16 @@ struct PatternBindingRequest {
 }
 
 impl LocalBindingMatch {
+    pub(super) fn id(&self) -> LocalBindingId {
+        self.id
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.name
     }
 
     pub(super) fn target_path(&self) -> Option<&[String]> {
         self.target_path.as_deref()
-    }
-
-    pub(super) fn scope_start(&self) -> usize {
-        self.scope_start
     }
 }
 
@@ -98,8 +117,20 @@ impl LocalBindings {
             }
         }
         if node.kind() == SyntaxNodeKind::LocalItem {
-            if let Some((name, target_path)) = local_item_binding(node) {
-                if let Some(scope) = nearest_lexical_scope(module, node) {
+            if let Some(scope) = nearest_lexical_scope(module, node) {
+                if let Some((name, kind)) = local_type_definition(node) {
+                    self.push_definition(
+                        module,
+                        node,
+                        LocalDefinitionInput {
+                            name,
+                            kind,
+                            scope: scope.clone(),
+                            visible_from: scope.start,
+                            target_path: None,
+                        },
+                    );
+                } else if let Some((name, target_path)) = local_item_binding(node) {
                     self.push_binding(LocalBindingInput {
                         module,
                         node,
@@ -133,11 +164,22 @@ impl LocalBindings {
                                 self.push_binding(LocalBindingInput {
                                     module,
                                     node,
-                                    name,
-                                    target_path: Some(path),
+                                    name: name.clone(),
+                                    target_path: Some(path.clone()),
                                     scope: &scope,
-                                    visible_from: scope.start,
+                                    visible_from: statement.end(),
                                 });
+                                self.push_definition(
+                                    module,
+                                    node,
+                                    LocalDefinitionInput {
+                                        name,
+                                        kind: SymbolKind::UseAlias,
+                                        scope,
+                                        visible_from: statement.end(),
+                                        target_path: Some(path),
+                                    },
+                                );
                             }
                         }
                     }
@@ -191,9 +233,9 @@ impl LocalBindings {
                 )
             })
             .map(|binding| LocalBindingMatch {
+                id: binding.id,
                 name: binding.name.clone(),
                 target_path: binding.target_path.clone(),
-                scope_start: binding.scope.start,
             })
     }
 
@@ -213,6 +255,7 @@ impl LocalBindings {
             return;
         }
         self.bindings.push(LocalBinding {
+            id: LocalBindingId::new(self.bindings.len()),
             context_index: module.context_index(),
             namespace: module.namespace().to_vec(),
             name,
@@ -221,6 +264,137 @@ impl LocalBindings {
             visible_from,
             condition: configured.availability_condition().map(str::to_owned),
         });
+    }
+
+    pub(crate) fn definitions_mut(&mut self) -> &mut [LexicalDefinitionRecord] {
+        &mut self.definitions
+    }
+
+    pub(super) fn find_type_definition(
+        &self,
+        module: &ModuleNode,
+        offset: usize,
+        name: &str,
+        query_condition: Option<&str>,
+    ) -> Result<Option<&LexicalDefinitionRecord>, ()> {
+        let definitions = self.find_type_definitions(module, offset, name, query_condition)?;
+        let Some(first) = definitions.first() else {
+            return Ok(None);
+        };
+        Ok(Some(*first))
+    }
+
+    pub(super) fn find_type_definitions(
+        &self,
+        module: &ModuleNode,
+        offset: usize,
+        name: &str,
+        query_condition: Option<&str>,
+    ) -> Result<Vec<&LexicalDefinitionRecord>, ()> {
+        self.find_definitions(
+            LocalDefinitionQuery {
+                module,
+                offset,
+                name,
+                query_condition,
+            },
+            is_type_namespace_kind,
+        )
+    }
+
+    pub(super) fn find_macro_alias_definition(
+        &self,
+        module: &ModuleNode,
+        offset: usize,
+        name: &str,
+        query_condition: Option<&str>,
+    ) -> Result<Option<&LexicalDefinitionRecord>, ()> {
+        Ok(self
+            .find_definitions(
+                LocalDefinitionQuery {
+                    module,
+                    offset,
+                    name,
+                    query_condition,
+                },
+                |kind| kind == SymbolKind::UseAlias,
+            )?
+            .into_iter()
+            .next())
+    }
+
+    fn find_definitions(
+        &self,
+        query: LocalDefinitionQuery<'_>,
+        kind_matches: impl Fn(SymbolKind) -> bool,
+    ) -> Result<Vec<&LexicalDefinitionRecord>, ()> {
+        let mut candidates = self
+            .definitions
+            .iter()
+            .filter(|definition| {
+                definition.context_index() == query.module.context_index()
+                    && definition.module_namespace() == query.module.namespace()
+                    && kind_matches(definition.kind())
+                    && identifier_name(definition.name()) == identifier_name(query.name)
+                    && definition.scope().contains(&query.offset)
+                    && definition.visible_from() <= query.offset
+                    && conditions_may_coexist(definition.cfg_condition(), query.query_condition)
+            })
+            .collect::<Vec<_>>();
+        let Some(minimum_scope) = candidates
+            .iter()
+            .map(|definition| definition.scope().end - definition.scope().start)
+            .min()
+        else {
+            return Ok(Vec::new());
+        };
+        candidates.retain(|definition| {
+            definition.scope().end - definition.scope().start == minimum_scope
+        });
+        if candidates.iter().enumerate().any(|(index, candidate)| {
+            candidates.iter().skip(index + 1).any(|other| {
+                conditions_may_coexist(candidate.cfg_condition(), other.cfg_condition())
+            })
+        }) {
+            return Err(());
+        }
+        Ok(candidates)
+    }
+
+    fn push_definition(
+        &mut self,
+        module: &ModuleNode,
+        node: &SyntaxNode,
+        input: LocalDefinitionInput,
+    ) {
+        let LocalDefinitionInput {
+            name,
+            kind,
+            scope,
+            visible_from,
+            target_path,
+        } = input;
+        let Some(configured) = module.configured_ast().node(node.id()) else {
+            return;
+        };
+        if configured.availability_decision() == CfgDecision::False {
+            return;
+        }
+        self.definitions
+            .push(LexicalDefinitionRecord::new(LexicalDefinitionData {
+                context_index: module.context_index(),
+                module_namespace: module.namespace().to_vec(),
+                target_name: module.target_name().to_owned(),
+                file_path: module.file_path().to_path_buf(),
+                node_id: node.id(),
+                name,
+                kind,
+                declaration: node.start()..node.end(),
+                scope,
+                visible_from,
+                cfg_condition: configured.availability_condition().map(str::to_owned),
+                target_path,
+            }));
     }
 }
 
@@ -483,6 +657,32 @@ fn local_item_binding(item: &SyntaxNode) -> Option<(String, Option<Vec<String>>)
         _ => None,
     }?;
     Some((name.to_owned(), None))
+}
+
+fn local_type_definition(item: &SyntaxNode) -> Option<(String, SymbolKind)> {
+    let item_data = item.item_syntax()?;
+    let definition = match item_data.kind() {
+        ItemSyntaxKind::Struct(Some(name)) => (name, SymbolKind::Struct),
+        ItemSyntaxKind::Enum(Some(name)) => (name, SymbolKind::Enum),
+        ItemSyntaxKind::Union(Some(name)) => (name, SymbolKind::Union),
+        ItemSyntaxKind::TypeAlias(Some(name)) => (name, SymbolKind::TypeAlias),
+        ItemSyntaxKind::Trait(Some(name)) => (name, SymbolKind::Trait),
+        _ => return None,
+    };
+    Some((definition.0.clone(), definition.1))
+}
+
+fn is_type_namespace_kind(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Module
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Union
+            | SymbolKind::TypeAlias
+            | SymbolKind::Trait
+            | SymbolKind::UseAlias
+    )
 }
 
 fn identifier_name(name: &str) -> &str {

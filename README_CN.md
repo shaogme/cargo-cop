@@ -19,8 +19,6 @@
 
 输入语法解析不等于宏展开支持。独立使用 `cop-syntax` 时，解析器不会根据宏路径自行推断 profile；调用方必须提供已解析身份对应的 `MacroSyntaxBinding`。已登记的 `option_env!`、`include_str!` 和 `include_bytes!` 仅检查单个字符串字面量参数，不读取环境变量或文件。未知或歧义身份、不支持的输入语法会保持 opaque，并可能使覆盖状态变为部分完成。工具不会展开或执行宏，也不执行 build script；`include!` 和其他可能生成 item/module 的宏仍可能让整体扫描保持 partial。工具不替代 `rustc` 或 Clippy，也不会编译被检查的项目。
 
-`cop-syntax` 的破坏性 API 调整：`MacroProfileKey`、`MacroProfileBinding`、`with_macro_profiles` 和 `MacroInputStatus::KnownProfile` 分别改为 `MacroSyntaxProfile`、`MacroSyntaxBinding`、`with_macro_syntax_bindings` 和 `MacroInputStatus::ParsedWithProfile`。下游穷举匹配 profile 的代码也需为新增 profile 更新。
-
 ## 环境要求
 
 - Rust 和 Cargo 1.85 或更高版本（workspace 的最低支持版本为 Rust 1.85）。
@@ -60,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.17
+      version: 0.3.18
   - run: cargo cop --workspace
 ```
 
@@ -71,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.17
+      version: 0.3.18
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -166,9 +164,9 @@ Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 defau
 | `no_parent_path_attribute` | 外部模块的 `#[path]` 属性不能包含 `..` 路径分量，包括嵌套在 `cfg_attr` 中的路径属性。 |
 | `no_parent_private_dependency` | 子模块不能使用 `super::*`，也不能通过 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |
 | `child_module_line_count` | 每个外部子模块文件最多 800 行有效代码；没有直接外部子模块的文件还须至少有 70 行。空行、注释和 `#[cfg(test)]` 代码不计入。 |
-| `impl_locality` | 固有 impl 只能面向同一源文件中定义的仓库类型；其他文件中的类型、外部类型和基本类型都会报告诊断。 |
-| `trait_impl_locality` | trait impl 必须与其仓库内归属类型位于同一 analysis context 和 module namespace。对外部 trait，按 orphan rule 顺序检查 `Self` 和 trait 类型参数；首个符合顺序约束的本地名义类型作为归属锚点，类型别名会按泛型实参展开。引用、`Box` 和解析身份明确的 `Pin` 等 fundamental wrapper 可暴露其类型参数；`Vec` 等普通外部 wrapper 不会。对本地 trait，若 `Self` 为外部或基本类型，仍以 trait 定义模块为锚点；但 impl 当前模块的直接 private inline 子模块内若声明 `pub trait Sealed`，外部 target 不会触发 trait 定义作用域诊断。该例外不适用于其他模块可见性、外部子模块或更深层子模块，本地 target 的归属检查仍然生效。结构化 `Self` 目标跳过此规则。已知标准库 trait 按 target edition、std/core prelude 和模块级 `no_implicit_prelude` 解析；已知标准库非 trait 被写入 impl trait 位置时会报告分析 warning。未收录的外部路径保持 opaque；影响锚点判断的未知类型或别名会报告分析 warning。 |
-| `private_fields_for_behavior_types` | 有 impl 块的 struct、enum 或 union，其字段必须保持私有。 |
+| `impl_locality` | 固有 impl 只能面向同一源文件中定义的仓库类型。这包括函数、闭包或嵌套 block 内声明的局部 struct、enum、union，以及最终指向这些类型的别名；其他文件中的类型、外部类型和基本类型都会报告诊断。 |
+| `trait_impl_locality` | trait impl 必须与其仓库内归属类型位于同一 analysis context 和 module namespace；局部 block item 也可作为归属锚点。对外部 trait，按 orphan rule 顺序检查 `Self` 和 trait 类型参数；首个符合顺序约束的本地名义类型作为归属锚点，类型别名会展开泛型实参和默认类型。引用、`Box` 和解析身份明确的 `Pin` 等 fundamental wrapper 可暴露其类型参数；`Vec` 等普通外部 wrapper 不会。对本地 trait，若 `Self` 为外部或基本类型，仍以 trait 定义模块为锚点；但 impl 当前模块的直接 private inline 子模块内若声明 `pub trait Sealed`，外部 target 不会触发 trait 定义作用域诊断。该例外不适用于其他模块可见性、外部子模块或更深层子模块，本地 target 的归属检查仍然生效。结构化 `Self` 目标跳过此规则。已知标准库 trait 按 target edition、std/core prelude 和模块级 `no_implicit_prelude` 解析；已知标准库非 trait 被写入 impl trait 位置时会报告分析 warning。未收录的外部路径保持 opaque；影响锚点判断的未知类型或别名会报告分析 warning。 |
+| `private_fields_for_behavior_types` | 有 impl 块的模块级或 block 级 struct、enum 或 union，其字段必须保持私有；通过别名指向该类型的 impl 也计入。 |
 | `unnecessary_pub_crate` | 只有当私有模块范围之外的引用或仍保留的 crate 可见 API 的可见类型接口需要时，item 或关联 item 才保留 `pub(crate)`。依赖会沿函数签名、约束、别名、可见字段、枚举 payload 和受支持的 foreign item 传递；函数体和私有字段不计入。遇到无法解析的语法或宏调用时会保守处理。 |
 | `child_public_free_functions` | 子模块中的独立函数必须保持私有。 |
 | `declaration_before_use` | 在适用的源码作用域中，具名声明必须先于对它的引用。 |

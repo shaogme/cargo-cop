@@ -18,14 +18,15 @@ pub use configured_ast::{
 pub use cop_cfg::CfgCondition;
 pub use facts::{
     AnalysisFacts, AnalysisReference, ApiDependency, CfgMacroFact, CoverageRegion,
-    CoverageRegionKind, DeclarationFact, ImplOwnerRecord, ModuleId, ReferenceId, ReferenceKind,
-    TypeAliasFact,
+    CoverageRegionKind, DeclarationFact, ImplOwnerCandidate, ImplOwnerRecord, ModuleId,
+    ReferenceId, ReferenceKind, TypeAliasFact,
 };
 pub use module_graph::{ConfiguredAttribute, ModuleNode};
 pub use symbol_index::{
-    DefinitionId, ExternalItemIdentity, ExternalItemKind, ExternalItemSource, PathResolution,
-    PathResolutionKind, PathRootIdentity, PathRootKind, SymbolIndex, SymbolKind, SymbolRecord,
-    SymbolVisibility, VisibilityResult,
+    ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExternalItemIdentity,
+    ExternalItemKind, ExternalItemSource, LexicalDefinitionRecord, LocalBindingId, PathNamespace,
+    PathResolution, PathResolutionKind, PathRootIdentity, PathRootKind, ResolutionTarget,
+    SymbolIndex, SymbolKind, SymbolRecord, SymbolVisibility, VisibilityResult,
 };
 pub use syntax_facts::{
     BlockItemFact, BlockScopeFact, FieldFact, ItemFact, ItemKindFact, ItemScopeFact,

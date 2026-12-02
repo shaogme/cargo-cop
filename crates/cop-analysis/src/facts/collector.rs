@@ -6,7 +6,7 @@ use cop_syntax::{
     TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
 
-use crate::{CfgDecision, ModuleNode};
+use crate::{CfgDecision, ModuleNode, PathNamespace};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferenceKind {
@@ -20,6 +20,7 @@ pub enum ReferenceKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RawReference {
     pub(super) kind: ReferenceKind,
+    pub(super) namespace: PathNamespace,
     pub(super) segments: Vec<String>,
     pub(super) bounds: Range<usize>,
     pub(super) condition: Option<String>,
@@ -68,7 +69,15 @@ impl SyntaxFactCollector {
             }
             if let Some(syntax) = node.impl_syntax() {
                 if let Some(path) = syntax.trait_path() {
-                    collect_path_paths(path, &mut self.references);
+                    collect_path_paths_in_namespace(
+                        path,
+                        ReferenceKind::Path,
+                        PathNamespace::Type,
+                        &mut self.references,
+                    );
+                }
+                if let Some(target) = syntax.self_type() {
+                    collect_type_paths(target, &mut self.references);
                 }
             }
             if let Some(syntax) = node.type_syntax() {
@@ -106,6 +115,7 @@ impl SyntaxFactCollector {
             let path = invocation.path();
             self.references.push(RawReference {
                 kind: ReferenceKind::Macro,
+                namespace: PathNamespace::Macro,
                 segments: path_segments(path),
                 condition: None,
                 supported: true,
@@ -142,6 +152,7 @@ impl SyntaxFactCollector {
             {
                 self.references.push(RawReference {
                     kind: ReferenceKind::Use,
+                    namespace: PathNamespace::Import,
                     segments: path,
                     bounds: node.start()..node.end(),
                     condition: configured.availability_condition().map(str::to_owned),
@@ -180,6 +191,7 @@ impl SyntaxFactCollector {
             left.bounds == right.bounds
                 && left.segments == right.segments
                 && left.kind == right.kind
+                && left.namespace == right.namespace
                 && left.alias == right.alias
                 && left.glob == right.glob
         });
@@ -296,7 +308,12 @@ fn collect_expression_paths(expression: &ExpressionSyntax, references: &mut Vec<
             collect_expression_paths(count, references);
         }
         ExpressionSyntaxKind::Struct { path, fields } => {
-            collect_path_paths(path, references);
+            collect_path_paths_in_namespace(
+                path,
+                ReferenceKind::Path,
+                PathNamespace::Type,
+                references,
+            );
             for field in fields {
                 if let Some(value) = field.value() {
                     collect_expression_paths(value, references);
@@ -331,6 +348,7 @@ fn collect_expression_paths(expression: &ExpressionSyntax, references: &mut Vec<
         } => {
             references.push(RawReference {
                 kind: ReferenceKind::MethodCall,
+                namespace: PathNamespace::Value,
                 segments: vec![method.clone()],
                 bounds: expression.bounds(),
                 condition: None,
@@ -448,7 +466,12 @@ fn collect_pattern_paths(pattern: &PatternSyntax, references: &mut Vec<RawRefere
             }
         }
         PatternSyntaxKind::Struct { path, fields, .. } => {
-            collect_path_paths(path, references);
+            collect_path_paths_in_namespace(
+                path,
+                ReferenceKind::Path,
+                PathNamespace::Type,
+                references,
+            );
             for field in fields {
                 if let Some(pattern) = field.pattern() {
                     collect_pattern_paths(pattern, references);
@@ -468,7 +491,12 @@ fn collect_pattern_paths(pattern: &PatternSyntax, references: &mut Vec<RawRefere
 
 fn collect_type_paths(ty: &TypeSyntax, references: &mut Vec<RawReference>) {
     match ty.kind() {
-        TypeSyntaxKind::Path(path) => collect_path_paths(path, references),
+        TypeSyntaxKind::Path(path) => collect_path_paths_in_namespace(
+            path,
+            ReferenceKind::Path,
+            PathNamespace::Type,
+            references,
+        ),
         TypeSyntaxKind::Reference { target, .. }
         | TypeSyntaxKind::Pointer { target, .. }
         | TypeSyntaxKind::Parenthesized(target)
@@ -505,7 +533,7 @@ fn collect_type_paths(ty: &TypeSyntax, references: &mut Vec<RawReference>) {
 
 fn collect_trait_bound_paths(bound: &TraitBoundSyntax, references: &mut Vec<RawReference>) {
     if let TraitBoundKind::Trait(path) = bound.kind() {
-        collect_path_paths(path, references);
+        collect_path_paths_in_namespace(path, ReferenceKind::Path, PathNamespace::Type, references);
     }
     if let Some(arguments) = bound.function_arguments() {
         for parameter in arguments.parameters() {
@@ -536,7 +564,7 @@ fn collect_generic_argument_paths(
 }
 
 fn collect_path_paths(path: &PathSyntax, references: &mut Vec<RawReference>) {
-    collect_path_paths_with_kind(path, ReferenceKind::Path, references);
+    collect_path_paths_in_namespace(path, ReferenceKind::Path, PathNamespace::Value, references);
 }
 
 fn collect_path_paths_with_kind(
@@ -544,15 +572,36 @@ fn collect_path_paths_with_kind(
     kind: ReferenceKind,
     references: &mut Vec<RawReference>,
 ) {
+    let namespace = match kind {
+        ReferenceKind::Call | ReferenceKind::MethodCall => PathNamespace::Value,
+        ReferenceKind::Macro => PathNamespace::Macro,
+        ReferenceKind::Use => PathNamespace::Import,
+        ReferenceKind::Path => PathNamespace::Value,
+    };
+    collect_path_paths_in_namespace(path, kind, namespace, references);
+}
+
+fn collect_path_paths_in_namespace(
+    path: &PathSyntax,
+    kind: ReferenceKind,
+    namespace: PathNamespace,
+    references: &mut Vec<RawReference>,
+) {
     if let Some(self_type) = path.qualified_self() {
         collect_type_paths(self_type, references);
     }
     if let Some(trait_path) = path.qualified_trait() {
-        collect_path_paths(trait_path, references);
+        collect_path_paths_in_namespace(
+            trait_path,
+            ReferenceKind::Path,
+            PathNamespace::Type,
+            references,
+        );
     }
     let bounds = path.bounds();
     references.push(RawReference {
         kind,
+        namespace,
         segments: path_segments(path),
         condition: None,
         supported: true,
@@ -572,11 +621,17 @@ fn collect_macro_path_paths(path: &PathSyntax, references: &mut Vec<RawReference
         collect_type_paths(self_type, references);
     }
     if let Some(trait_path) = path.qualified_trait() {
-        collect_path_paths(trait_path, references);
+        collect_path_paths_in_namespace(
+            trait_path,
+            ReferenceKind::Path,
+            PathNamespace::Type,
+            references,
+        );
     }
     let bounds = path.bounds();
     references.push(RawReference {
         kind: ReferenceKind::Macro,
+        namespace: PathNamespace::Macro,
         segments: path_segments(path),
         condition: None,
         supported: true,

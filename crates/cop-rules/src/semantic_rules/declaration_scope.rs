@@ -1,5 +1,5 @@
 use cop_analysis::{
-    AnalysisSnapshot, ImplOwnerRecord, ModuleNode, SymbolKind, SymbolRecord, SymbolVisibility,
+    AnalysisSnapshot, DefinitionRecord, ImplOwnerRecord, ModuleNode, SymbolKind, SymbolVisibility,
 };
 use cop_syntax::ItemSyntaxKind;
 
@@ -8,16 +8,26 @@ use crate::{semantic_rules::target_origin::TypeOriginResolver, support::SyntaxSu
 pub(super) struct DeclarationScope;
 
 impl DeclarationScope {
-    pub(super) fn symbol_is_in_module(symbol: &SymbolRecord, module: &ModuleNode) -> bool {
-        symbol.context_index() == module.context_index() && symbol.namespace() == module.namespace()
+    pub(super) fn symbol_is_in_module(symbol: &DefinitionRecord, module: &ModuleNode) -> bool {
+        if let Some(symbol) = symbol.module_symbol() {
+            return symbol.context_index() == module.context_index()
+                && symbol.namespace() == module.namespace();
+        }
+        symbol.lexical_record().is_some_and(|definition| {
+            definition.context_index() == module.context_index()
+                && definition.module_namespace() == module.namespace()
+        })
     }
 
     pub(super) fn sealed_trait_exception(
         snapshot: &AnalysisSnapshot,
         module: &ModuleNode,
         implementation: &ImplOwnerRecord,
-        trait_symbol: &SymbolRecord,
+        trait_definition: &DefinitionRecord,
     ) -> bool {
+        let Some(trait_symbol) = trait_definition.module_symbol() else {
+            return false;
+        };
         if trait_symbol.name() != "Sealed"
             || !matches!(trait_symbol.visibility(), SymbolVisibility::Public)
         {
