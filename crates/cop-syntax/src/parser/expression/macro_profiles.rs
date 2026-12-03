@@ -6,15 +6,17 @@ use crate::{
     ast::{FieldPathSegmentKind, FieldPathSegmentSyntax, FieldPathSyntax, PathSyntax, TypeSyntax},
     parser::{token_cursor::TokenCursor, types::TypeParser},
     recovery::Recovery,
-    Delimiter, LiteralKind, MacroSyntaxProfile, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, LiteralKind, MacroGrammar, RustEdition, SourceFile, Token, TokenKind,
 };
 
 use self::assembly::AssemblyMacroParser;
+use super::pratt::PrattParser;
 
 #[derive(Clone, Copy)]
 pub(super) enum FragmentKind {
     Expression,
     Pattern,
+    Literal,
 }
 
 pub(super) struct MacroFragment {
@@ -41,7 +43,7 @@ pub(super) struct MacroSyntaxParser;
 
 impl MacroSyntaxParser {
     pub(super) fn parse(
-        key: Option<MacroSyntaxProfile>,
+        key: Option<MacroGrammar>,
         path: &PathSyntax,
         input: &Range<usize>,
         tokens: &[Token],
@@ -50,23 +52,52 @@ impl MacroSyntaxParser {
         let _ = path.segments().last()?;
         let range = Self::input_token_range(tokens, input)?;
         let fragments = match key? {
-            MacroSyntaxProfile::Assert => Self::assert_profile(tokens, range, 1),
-            MacroSyntaxProfile::AssertEq | MacroSyntaxProfile::AssertNe => {
-                Self::assert_profile(tokens, range, 2)
+            MacroGrammar::Assert => Self::assert_profile(context, tokens, range, 1),
+            MacroGrammar::AssertEq | MacroGrammar::AssertNe => {
+                Self::assert_profile(context, tokens, range, 2)
             }
-            MacroSyntaxProfile::Matches => Self::matches_profile(tokens, range),
-            MacroSyntaxProfile::Format => Self::format_profile(tokens, range, false),
-            MacroSyntaxProfile::FormatLine => Self::format_line_profile(tokens, range),
-            MacroSyntaxProfile::Panic => Self::panic_profile(tokens, range, context.edition),
-            MacroSyntaxProfile::Write => Self::format_profile(tokens, range, true),
-            MacroSyntaxProfile::Error => Self::error_profile(tokens, range),
-            MacroSyntaxProfile::Vec => Self::vec_profile(tokens, range),
-            MacroSyntaxProfile::Env => Self::env_profile(tokens, range),
-            MacroSyntaxProfile::Json => Self::json_profile(tokens, range),
-            MacroSyntaxProfile::StaticLoader => Self::static_loader_profile(tokens, range),
-            MacroSyntaxProfile::SingleExpression => Self::single_expression_profile(tokens, range),
-            MacroSyntaxProfile::StringLiteral => Self::string_literal_profile(tokens, range),
-            MacroSyntaxProfile::OffsetOf => {
+            MacroGrammar::Matches => Self::matches_profile(context.source, tokens, range, false),
+            MacroGrammar::AssertMatches => {
+                Self::matches_profile(context.source, tokens, range, true)
+            }
+            MacroGrammar::Format => Self::format_profile(context.source, tokens, range, false),
+            MacroGrammar::FormatLine => Self::format_line_profile(context.source, tokens, range),
+            MacroGrammar::Panic => Self::panic_profile(context, tokens, range),
+            MacroGrammar::Cfg | MacroGrammar::CfgSelect | MacroGrammar::ThreadLocal => None,
+            MacroGrammar::Tokens => Some(Vec::new()),
+            MacroGrammar::Empty => range.is_empty().then(Vec::new),
+            MacroGrammar::Expressions => Some(
+                Self::expressions(context.source, tokens, range)?
+                    .into_iter()
+                    .map(Self::expression_fragment)
+                    .collect(),
+            ),
+            MacroGrammar::Literals => Self::literal_list(tokens, range),
+            MacroGrammar::Include | MacroGrammar::SingleTrailing => {
+                let arguments = Self::expressions(context.source, tokens, range)?;
+                (arguments.len() == 1)
+                    .then(|| vec![Self::expression_fragment(arguments[0].clone())])
+            }
+            MacroGrammar::Unreachable => Self::panic_profile(context, tokens, range),
+            MacroGrammar::WriteLine => {
+                let arguments = Self::expressions(context.source, tokens, range.clone())?;
+                if arguments.len() == 1 {
+                    Some(vec![Self::expression_fragment(arguments[0].clone())])
+                } else {
+                    Self::format_profile(context.source, tokens, range, true)
+                }
+            }
+            MacroGrammar::Write => Self::format_profile(context.source, tokens, range, true),
+            MacroGrammar::Error => Self::error_profile(context.source, tokens, range),
+            MacroGrammar::Vec => Self::vec_profile(context.source, tokens, range),
+            MacroGrammar::Env => Self::env_profile(tokens, range),
+            MacroGrammar::Json => Self::json_profile(tokens, range),
+            MacroGrammar::StaticLoader => Self::static_loader_profile(tokens, range),
+            MacroGrammar::SingleExpression => {
+                (!range.is_empty()).then(|| vec![Self::expression_fragment(range)])
+            }
+            MacroGrammar::StringLiteral => Self::string_literal_profile(tokens, range),
+            MacroGrammar::OffsetOf => {
                 return Self::offset_of_profile(tokens, range, context.source).map(|offset_of| {
                     ParsedMacroProfile {
                         fragments: Vec::new(),
@@ -74,7 +105,7 @@ impl MacroSyntaxParser {
                     }
                 })
             }
-            MacroSyntaxProfile::Assembly(kind) => {
+            MacroGrammar::Assembly(kind) => {
                 let ranges = AssemblyMacroParser::parse(kind, tokens, range)?;
                 return Some(ParsedMacroProfile {
                     fragments: ranges.into_iter().map(Self::expression_fragment).collect(),
@@ -88,14 +119,22 @@ impl MacroSyntaxParser {
         })
     }
 
-    fn single_expression_profile(
+    fn expressions(
+        source: &SourceFile,
         tokens: &[Token],
         range: Range<usize>,
-    ) -> Option<Vec<MacroFragment>> {
-        if range.is_empty() || Self::top_level_punctuation(tokens, range.clone(), ",").is_some() {
-            return None;
+    ) -> Option<Vec<Range<usize>>> {
+        let mut cursor = TokenCursor::from_token_range(tokens, range)?;
+        let mut arguments = Vec::new();
+        while !cursor.is_empty() {
+            let start = cursor.index();
+            PrattParser::parse_prefix(source, &mut cursor).ok()?;
+            arguments.push(start..cursor.index());
+            if !cursor.is_empty() && !cursor.consume_punctuation(",") {
+                return None;
+            }
         }
-        Some(vec![Self::expression_fragment(range)])
+        Some(arguments)
     }
 
     fn string_literal_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
@@ -104,8 +143,10 @@ impl MacroSyntaxParser {
             return None;
         }
         match range.len() {
-            1 => Some(Vec::new()),
-            2 if Recovery::is_punctuation(tokens.get(range.start + 1)?, ",") => Some(Vec::new()),
+            1 => Some(vec![Self::literal_fragment(range)]),
+            2 if Recovery::is_punctuation(tokens.get(range.start + 1)?, ",") => {
+                Some(vec![Self::literal_fragment(range.start..range.start + 1)])
+            }
             _ => None,
         }
     }
@@ -165,7 +206,10 @@ impl MacroSyntaxParser {
         Some(FieldPathSegmentSyntax::new(kind, bounds))
     }
 
-    fn input_token_range(tokens: &[Token], input: &Range<usize>) -> Option<Range<usize>> {
+    pub(super) fn input_token_range(
+        tokens: &[Token],
+        input: &Range<usize>,
+    ) -> Option<Range<usize>> {
         let start = tokens
             .iter()
             .position(|token| token.start() == input.start)?;
@@ -178,7 +222,7 @@ impl MacroSyntaxParser {
         (start + 1 < end).then_some(start + 1..end - 1)
     }
 
-    fn split_top_level(
+    pub(super) fn split_top_level(
         tokens: &[Token],
         range: Range<usize>,
         punctuation: &str,
@@ -222,7 +266,7 @@ impl MacroSyntaxParser {
         segments
     }
 
-    fn top_level_punctuation(
+    pub(super) fn top_level_punctuation(
         tokens: &[Token],
         range: Range<usize>,
         punctuation: &str,
@@ -293,7 +337,7 @@ impl MacroSyntaxParser {
                     continue;
                 }
             }
-            if matches!(tokens[index].kind(), TokenKind::Identifier(value) if value == identifier) {
+            if tokens[index].kind().word() == Some(identifier) {
                 return Some(index);
             }
             index += 1;
@@ -352,11 +396,12 @@ impl MacroSyntaxParser {
     }
 
     fn assert_profile(
+        context: MacroSyntaxParseContext<'_>,
         tokens: &[Token],
         range: Range<usize>,
         required: usize,
     ) -> Option<Vec<MacroFragment>> {
-        let arguments = Self::split_top_level(tokens, range, ",");
+        let arguments = Self::expressions(context.source, tokens, range)?;
         if arguments.len() < required {
             return None;
         }
@@ -366,43 +411,102 @@ impl MacroSyntaxParser {
             .map(|argument| Self::expression_fragment(argument.clone()))
             .collect::<Vec<_>>();
         if arguments.len() > required {
-            fragments.extend(Self::format_tail(tokens, &arguments[required..])?);
+            let tail = &arguments[required..];
+            if tail.len() == 1
+                && !matches!(
+                    context.edition,
+                    Some(RustEdition::E2021 | RustEdition::E2024)
+                )
+            {
+                fragments.push(Self::expression_fragment(tail[0].clone()));
+            } else {
+                fragments.extend(Self::format_tail(tokens, tail)?);
+            }
         }
         Some(fragments)
     }
 
-    fn matches_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
-        let arguments = Self::split_top_level(tokens, range, ",");
-        if arguments.len() != 2 {
+    fn matches_profile(
+        source: &SourceFile,
+        tokens: &[Token],
+        range: Range<usize>,
+        message: bool,
+    ) -> Option<Vec<MacroFragment>> {
+        let mut cursor = TokenCursor::from_token_range(tokens, range.clone())?;
+        PrattParser::parse_prefix(source, &mut cursor).ok()?;
+        let expression = range.start..cursor.index();
+        if !cursor.consume_punctuation(",") {
             return None;
         }
-        let guard = Self::top_level_identifier(tokens, arguments[1].clone(), "if");
-        let pattern_end = guard.unwrap_or(arguments[1].end);
-        if arguments[1].start == pattern_end {
+        let start = cursor.index();
+        let separator =
+            Self::top_level_punctuation(tokens, start..range.end, ",").unwrap_or(range.end);
+        let guard = Self::top_level_identifier(tokens, start..separator, "if");
+        let pattern_end = guard.unwrap_or(separator);
+        if start == pattern_end {
             return None;
         }
         let mut fragments = vec![
-            Self::expression_fragment(arguments[0].clone()),
+            Self::expression_fragment(expression),
             MacroFragment {
                 kind: FragmentKind::Pattern,
-                token_range: arguments[1].start..pattern_end,
+                token_range: start..pattern_end,
             },
         ];
-        if let Some(guard_index) = guard {
-            if guard_index + 1 >= arguments[1].end {
+        let mut tail_start = separator;
+        if let Some(guard) = guard {
+            let mut cursor = TokenCursor::from_token_range(tokens, guard + 1..range.end)?;
+            PrattParser::parse_prefix(source, &mut cursor).ok()?;
+            tail_start = cursor.index();
+            fragments.push(Self::expression_fragment(guard + 1..tail_start));
+        }
+        if tail_start < range.end {
+            if !Recovery::is_punctuation(&tokens[tail_start], ",") {
                 return None;
             }
-            fragments.push(Self::expression_fragment(guard_index + 1..arguments[1].end));
+            let tail = Self::expressions(source, tokens, tail_start + 1..range.end)?;
+            if !tail.is_empty() {
+                if !message {
+                    return None;
+                }
+                fragments.extend(Self::format_tail(tokens, &tail)?);
+            }
         }
         Some(fragments)
     }
 
+    fn literal_list(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
+        Self::split_top_level(tokens, range, ",")
+            .into_iter()
+            .map(|part| {
+                let is_literal = match &tokens[part.clone()] {
+                    [literal] => {
+                        matches!(
+                            literal.kind(),
+                            TokenKind::Literal(
+                                LiteralKind::Number | LiteralKind::String | LiteralKind::Character
+                            )
+                        ) || Self::is_identifier(literal, "true")
+                            || Self::is_identifier(literal, "false")
+                    }
+                    [minus, number] => {
+                        Recovery::is_punctuation(minus, "-")
+                            && matches!(number.kind(), TokenKind::Literal(LiteralKind::Number))
+                    }
+                    _ => false,
+                };
+                is_literal.then(|| Self::literal_fragment(part))
+            })
+            .collect()
+    }
+
     fn format_profile(
+        source: &SourceFile,
         tokens: &[Token],
         range: Range<usize>,
         has_target: bool,
     ) -> Option<Vec<MacroFragment>> {
-        let mut arguments = Self::split_top_level(tokens, range.clone(), ",");
+        let mut arguments = Self::expressions(source, tokens, range)?;
         if has_target {
             if arguments.len() < 2 {
                 return None;
@@ -418,30 +522,42 @@ impl MacroSyntaxParser {
         Some(fragments)
     }
 
-    fn format_line_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
-        if range.is_empty() {
-            return Some(Vec::new());
-        }
-        Self::format_profile(tokens, range, false)
-    }
-
-    fn panic_profile(
+    fn format_line_profile(
+        source: &SourceFile,
         tokens: &[Token],
         range: Range<usize>,
-        edition: Option<RustEdition>,
     ) -> Option<Vec<MacroFragment>> {
         if range.is_empty() {
             return Some(Vec::new());
         }
-        let arguments = Self::split_top_level(tokens, range.clone(), ",");
-        if arguments.len() == 1 && !matches!(edition, Some(RustEdition::E2021 | RustEdition::E2024))
+        Self::format_profile(source, tokens, range, false)
+    }
+
+    fn panic_profile(
+        context: MacroSyntaxParseContext<'_>,
+        tokens: &[Token],
+        range: Range<usize>,
+    ) -> Option<Vec<MacroFragment>> {
+        if range.is_empty() {
+            return Some(Vec::new());
+        }
+        let arguments = Self::expressions(context.source, tokens, range)?;
+        if arguments.len() == 1
+            && !matches!(
+                context.edition,
+                Some(RustEdition::E2021 | RustEdition::E2024)
+            )
         {
             return Some(vec![Self::expression_fragment(arguments[0].clone())]);
         }
-        Self::format_profile(tokens, range, false)
+        Self::format_tail(tokens, &arguments)
     }
 
-    fn error_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
+    fn error_profile(
+        source: &SourceFile,
+        tokens: &[Token],
+        range: Range<usize>,
+    ) -> Option<Vec<MacroFragment>> {
         let mut arguments = Self::split_top_level(tokens, range.clone(), ",");
         if arguments.first().is_some_and(|argument| {
             Self::top_level_punctuation(tokens, argument.clone(), ":").is_some()
@@ -460,28 +576,22 @@ impl MacroSyntaxParser {
             fragments.extend(Self::format_tail(tokens, &arguments)?);
             return Some(fragments);
         }
-        Self::format_profile(tokens, range, false)
+        Self::format_profile(source, tokens, range, false)
     }
 
-    fn vec_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
-        let arguments = Self::split_top_level(tokens, range.clone(), ",");
-        if arguments.len() == 1 {
-            if let Some(separator) = Self::top_level_punctuation(tokens, arguments[0].clone(), ";")
-            {
-                if separator == arguments[0].start || separator + 1 >= arguments[0].end {
-                    return None;
-                }
-                return Some(vec![
-                    Self::expression_fragment(arguments[0].start..separator),
-                    Self::expression_fragment(separator + 1..arguments[0].end),
-                ]);
-            }
-        }
-        if arguments.is_empty() {
-            return Some(Vec::new());
+    fn vec_profile(
+        source: &SourceFile,
+        tokens: &[Token],
+        range: Range<usize>,
+    ) -> Option<Vec<MacroFragment>> {
+        if let Some(separator) = Self::top_level_punctuation(tokens, range.clone(), ";") {
+            return Some(vec![
+                Self::expression_fragment(range.start..separator),
+                Self::expression_fragment(separator + 1..range.end),
+            ]);
         }
         Some(
-            arguments
+            Self::expressions(source, tokens, range)?
                 .into_iter()
                 .map(Self::expression_fragment)
                 .collect(),
@@ -501,7 +611,7 @@ impl MacroSyntaxParser {
         {
             return None;
         }
-        Some(Vec::new())
+        Some(arguments.into_iter().map(Self::literal_fragment).collect())
     }
 
     fn json_profile(tokens: &[Token], range: Range<usize>) -> Option<Vec<MacroFragment>> {
@@ -574,21 +684,30 @@ impl MacroSyntaxParser {
         {
             return None;
         }
-        arguments
-            .iter()
-            .skip(1)
-            .map(|argument| Self::named_argument(tokens, argument.clone()))
-            .collect()
+        let mut fragments = vec![Self::literal_fragment(format.clone())];
+        for argument in &arguments[1..] {
+            fragments.push(Self::named_argument(tokens, argument.clone())?);
+        }
+        Some(fragments)
     }
 
     fn named_argument(tokens: &[Token], range: Range<usize>) -> Option<MacroFragment> {
         if let Some(equal) = Self::top_level_punctuation(tokens, range.clone(), "=") {
-            if equal == range.start || equal + 1 >= range.end {
-                return None;
+            if equal == range.start + 1
+                && equal + 1 < range.end
+                && matches!(tokens[range.start].kind(), TokenKind::Identifier(_))
+            {
+                return Some(Self::expression_fragment(equal + 1..range.end));
             }
-            return Some(Self::expression_fragment(equal + 1..range.end));
         }
         Some(Self::expression_fragment(range))
+    }
+
+    fn literal_fragment(token_range: Range<usize>) -> MacroFragment {
+        MacroFragment {
+            kind: FragmentKind::Literal,
+            token_range,
+        }
     }
 
     fn expression_fragment(token_range: Range<usize>) -> MacroFragment {

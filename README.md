@@ -15,9 +15,9 @@ The project provides 23 configurable rules, human-readable and JSON reports, and
 - Source conventions represented by the rule catalog below.
 - Human-readable or JSON diagnostics, with stable rule IDs and source locations.
 
-`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves supported macro identities by canonical owner and full path and reparses only explicitly bound syntax profiles. Standard macros can resolve through explicit paths, resolved crate/module aliases, renamed macro imports, and crate-visible re-exports; same-named macros from different modules do not share a profile.
+`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves supported macro identities by canonical identity and full path before reparsing input with an explicit grammar binding. The standard-library catalog gates paths by the active `rustc` release and target architecture, and keeps known but unavailable paths distinct from unknown macros. Macros can resolve through explicit paths, crate or module aliases, renamed macro imports, and crate-visible re-exports. Standalone `cop-syntax` callers provide identity-resolved `MacroInputBinding` values; `MacroInputStatus` distinguishes parsed input, unbound input, invalid grammar, and known limitations.
 
-Parsing macro input syntax does not mean the macro expansion is supported. The standalone `cop-syntax` parser does not infer a profile from a macro path; callers must provide identity-resolved `MacroSyntaxBinding` values. The registered `option_env!`, `include_str!`, and `include_bytes!` profiles check only one string-literal argument; they do not read environment variables or files. Assembly support is limited to parseable Rust input fragments; malformed or unsupported operands remain opaque and can make coverage partial. The tool does not expand or execute macros, read assembly source files, or validate instructions, registers, target architectures, safety, or rustc-specific restrictions. `include!` and other macros that may generate items or modules can still leave the overall scan partial. The tool does not replace `rustc` or Clippy and does not compile the inspected project.
+Parsing macro input grammar does not mean macro expansion, compilation, or type checking succeeds. `env!` and `option_env!` validate string-literal inputs without reading environment variables. `include_str!` and `include_bytes!` parse their documented path expressions without reading files. `include!` reports its source-expansion limitation. `thread_local!` analyzes the written declarations without synthesizing generated wrappers or methods. `cfg!` records a bare predicate result without removing code; `cfg_select!` analyzes reachable expression or item payloads in target-specific branch order after removing an outer payload brace group as rustc does. Assembly parsing covers supported Rust input fragments but does not validate instructions, registers, target architectures, safety, or rustc-specific restrictions. The tool does not expand or execute macros and does not replace `rustc` or Clippy.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ Parsing macro input syntax does not mean the macro expansion is supported. The s
 
 At runtime the tool queries Cargo metadata and Rust target `cfg` information. It does not build the inspected package or its dependencies.
 
-`#[cfg(...)]` controls source availability. `cfg!(...)` is a boolean expression: its value is recorded without removing code, so both branches of `if cfg!(...)` remain in normal analysis. The tool evaluates only `cfg!` calls it can confirm as the built-in macro. It does not execute build scripts, so custom cfg values injected by a build script must be supplied with repeated `--cfg name` or `--cfg 'name="value"'` options, or with `[[cfg]]` entries in the config file. An unprovided custom value remains Unknown.
+`#[cfg(...)]` controls source availability. Confirmed built-in, `core::cfg!`, and `std::cfg!` calls are boolean expressions: their values are recorded without removing code, so both branches of `if cfg!(...)` remain in normal analysis. `cfg_select!` analyzes payloads in first-matching-branch order. The tool does not execute build scripts, so custom cfg values injected by a build script must be supplied with repeated `--cfg name` or `--cfg 'name="value"'` options, or with `[[cfg]]` entries in the config file. An unprovided custom value remains Unknown.
 
 ## Install
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.19
+      version: 0.3.20
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.19
+      version: 0.3.20
       from-source: true
   - run: cargo cop --workspace
 ```

@@ -15,9 +15,9 @@
 - 下方规则目录列出的源码规范。
 - 带稳定规则 ID 和源码位置的人类可读或 JSON 诊断。
 
-`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按规范 owner 与完整路径解析受支持的宏身份，只对显式绑定的宏语法 profile 重新解析。标准宏可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别；不同模块中的同名宏不会共享 profile。
+`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再按规范身份与完整路径解析受支持的宏，并用显式语法绑定重新解析输入。标准库宏目录按实际 `rustc` release 和 target 架构筛选可用路径，并将已知但当前不可用的路径与未知宏区分；宏可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别。独立使用 `cop-syntax` 时，调用方须提供身份解析后的 `MacroInputBinding`；`MacroInputStatus` 区分完整解析、未绑定、grammar 无效和已知限制。
 
-输入语法解析不等于宏展开支持。独立使用 `cop-syntax` 时，解析器不会根据宏路径自行推断 profile；调用方必须提供已解析身份对应的 `MacroSyntaxBinding`。已登记的 `option_env!`、`include_str!` 和 `include_bytes!` 仅检查单个字符串字面量参数，不读取环境变量或文件。汇编宏支持也只覆盖可解析的 Rust 输入片段；损坏或不支持的操作数仍保持 opaque，并可能使覆盖状态变为部分完成。工具不展开或执行宏、不读取汇编源文件，也不验证指令、寄存器、目标架构、安全性或 rustc 专属限制；`include!` 和其他可能生成 item/module 的宏仍可能让整体扫描保持 partial。工具不替代 `rustc` 或 Clippy，也不会编译被检查的项目。
+输入 grammar 解析不等于宏展开、编译或类型检查成功。`env!` 和 `option_env!` 只检查字符串字面量输入，不读取环境变量；`include_str!` 和 `include_bytes!` 按公开 matcher 解析路径表达式，不读取文件。`include!` 会报告源码展开限制；`thread_local!` 只分析用户写下的声明，不合成宏生成的 wrapper 或方法。`cfg!` 只接受裸 predicate 并记录布尔结果，不裁剪代码；`cfg_select!` 按 target 对有序分支做可达性分析，移除整个 payload 外层花括号后分析表达式或 item。汇编宏只解析可支持的 Rust 输入片段，不验证指令、寄存器、目标架构、安全性或 rustc 专属限制。工具不展开或执行宏，也不替代 `rustc` 或 Clippy 编译被检查的项目。
 
 ## 环境要求
 
@@ -26,7 +26,7 @@
 
 运行时工具会查询 Cargo 元数据和 Rust target 的 `cfg` 信息，但不会构建被检查的 package 或其依赖。
 
-`#[cfg(...)]` 控制源码可用性；`cfg!(...)` 是布尔表达式，只记录求值结果，不会删除代码，因此 `if cfg!(...)` 的两个分支都会继续接受常规分析。工具只对可确认的内置 `cfg!` 求值。它不会执行 build script；build script 注入的自定义 cfg 值需通过重复的 `--cfg name`、`--cfg 'name="value"'` 参数或配置文件中的 `[[cfg]]` 显式提供。未提供的自定义值会报告为 Unknown。
+`#[cfg(...)]` 控制源码可用性；已确认身份的 builtin、`core::cfg!` 或 `std::cfg!` 是布尔表达式，只记录求值结果，不删除代码，因此 `if cfg!(...)` 的两个分支都会继续接受常规分析。`cfg_select!` 则按首个匹配的分支分析其 payload。工具不会执行 build script；build script 注入的自定义 cfg 值需通过重复的 `--cfg name`、`--cfg 'name="value"'` 参数或配置文件中的 `[[cfg]]` 显式提供。未提供的自定义值会报告为 Unknown。
 
 ## 构建与安装
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.19
+      version: 0.3.20
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.19
+      version: 0.3.20
       from-source: true
   - run: cargo cop --workspace
 ```

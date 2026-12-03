@@ -37,6 +37,7 @@ pub(super) struct ModuleScope {
     pub(super) macro_use_context: bool,
     pub(super) inherited_macro_definitions: BTreeSet<String>,
     pub(super) source_instance: usize,
+    pub(super) parent_source_instance: Option<usize>,
     pub(super) scope_id: AstNodeId,
     pub(super) source: Arc<ParseOutput>,
 }
@@ -79,12 +80,7 @@ impl ScopeSupport {
     }
 
     pub(super) fn scope_children(output: &ParseOutput, scope_id: AstNodeId) -> Vec<&SyntaxNode> {
-        output
-            .node(scope_id)
-            .into_iter()
-            .flat_map(SyntaxNode::children)
-            .filter_map(|id| output.node(*id))
-            .collect()
+        output.projected_scope_children(scope_id)
     }
 
     pub(super) fn issue_belongs_to_scope(scope: &ModuleScope, issue: &ConfiguredAstIssue) -> bool {

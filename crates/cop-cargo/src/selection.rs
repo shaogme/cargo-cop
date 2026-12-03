@@ -15,7 +15,7 @@ use crate::{
     CargoTarget, DependencyIndex, DependencyKind, FeatureSelection, ResolvedFeatures,
 };
 
-use target_config::TargetConfiguration;
+use target_config::{RustcInfo, TargetConfiguration};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CargoSelection {
@@ -35,6 +35,8 @@ pub struct TargetContext {
     kind: Vec<String>,
     crate_types: Vec<String>,
     edition: String,
+    rustc_version: [u32; 3],
+    rustc_channel: String,
     crate_root: PathBuf,
     library_crate_name: Option<String>,
     target_triple: String,
@@ -92,6 +94,7 @@ struct FeatureContext<'a> {
 
 struct TargetContextOptions<'a> {
     package_name: &'a str,
+    rustc: &'a RustcInfo,
     target: &'a CargoTarget,
     library_crate_name: Option<&'a str>,
     target_triple: &'a str,
@@ -200,6 +203,14 @@ impl TargetContext {
         &self.edition
     }
 
+    pub fn rustc_version(&self) -> [u32; 3] {
+        self.rustc_version
+    }
+
+    pub fn rustc_channel(&self) -> &str {
+        &self.rustc_channel
+    }
+
     pub fn crate_root(&self) -> &Path {
         &self.crate_root
     }
@@ -247,9 +258,11 @@ impl TargetSelector {
             None => env::current_dir()
                 .map_err(|_| CargoFailure::from_message(ToolErrorKind::Io, t!("cli.io_error")))?,
         };
+        let rustc = TargetConfiguration::rustc_info()?;
         let target_triples = TargetConfiguration::resolve_target_triples(
             selection.target_triples.as_deref(),
             &current_directory,
+            &rustc.host,
         )?;
         let target_cfg_error_kind = selection
             .target_triples_error_kind
@@ -269,7 +282,7 @@ impl TargetSelector {
             .iter()
             .any(|(_, target)| target_uses_host(target))
         {
-            Some(TargetConfiguration::host_triple()?)
+            Some(rustc.host.clone())
         } else {
             None
         };
@@ -384,6 +397,7 @@ impl TargetSelector {
                         if target_required_features_are_enabled(target, features) {
                             targets.push(make_target_context(TargetContextOptions {
                                 package_name: package.name(),
+                                rustc: &rustc,
                                 target,
                                 library_crate_name: package.library_crate_name(),
                                 target_triple: effective_triple,
@@ -720,6 +734,8 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
         kind: options.target.kind().to_vec(),
         crate_types: options.target.crate_types().to_vec(),
         edition: options.target.edition().to_owned(),
+        rustc_version: options.rustc.version,
+        rustc_channel: options.rustc.channel.clone(),
         crate_root: options.target.crate_root().to_path_buf(),
         library_crate_name: options.library_crate_name.map(str::to_owned),
         target_triple: options.target_triple.to_owned(),

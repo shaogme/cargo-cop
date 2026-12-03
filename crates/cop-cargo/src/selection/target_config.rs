@@ -12,6 +12,12 @@ use toml::{from_str, Value};
 
 use crate::metadata::{CargoError, CargoFailure};
 
+pub(super) struct RustcInfo {
+    pub(super) host: String,
+    pub(super) version: [u32; 3],
+    pub(super) channel: String,
+}
+
 pub(super) struct TargetConfiguration;
 
 impl TargetConfiguration {
@@ -63,6 +69,7 @@ impl TargetConfiguration {
     pub(super) fn resolve_target_triples(
         configured_targets: Option<&[String]>,
         current_directory: &Path,
+        host: &str,
     ) -> Result<Vec<String>, CargoFailure> {
         let (targets, error_kind) = if let Some(configured_targets) = configured_targets {
             if configured_targets.is_empty() {
@@ -77,7 +84,7 @@ impl TargetConfiguration {
         } else if let Some(target) = Self::cargo_config_target(current_directory)? {
             (vec![target], ToolErrorKind::Configuration)
         } else {
-            (vec![Self::host_triple()?], ToolErrorKind::CargoMetadata)
+            (vec![host.to_owned()], ToolErrorKind::CargoMetadata)
         };
 
         let mut resolved = Vec::with_capacity(targets.len());
@@ -91,7 +98,7 @@ impl TargetConfiguration {
                 ));
             }
             let target = if target == "host" {
-                Self::host_triple()?
+                host.to_owned()
             } else {
                 target.to_owned()
             };
@@ -102,7 +109,7 @@ impl TargetConfiguration {
         Ok(resolved)
     }
 
-    pub(super) fn host_triple() -> Result<String, CargoFailure> {
+    pub(super) fn rustc_info() -> Result<RustcInfo, CargoFailure> {
         let output =
             Self::rustc_command()
                 .arg("-vV")
@@ -122,16 +129,35 @@ impl TargetConfiguration {
             .with_detail(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
         let version = String::from_utf8_lossy(&output.stdout);
-        version
+        Self::parse_rustc_info(&version).ok_or_else(|| match t!("cargo.error") {
+            Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message)
+                .with_detail("rustc -vV did not return a valid host and release".to_owned()),
+            Err(error) => CargoFailure::Render(error),
+        })
+    }
+
+    pub(super) fn parse_rustc_info(output: &str) -> Option<RustcInfo> {
+        let host = output
             .lines()
-            .find_map(|line| {
-                line.strip_prefix("host: ")
-                    .map(|host_triple| host_triple.to_owned())
-            })
-            .ok_or_else(|| match t!("cargo.host_triple_missing") {
-                Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message),
-                Err(error) => CargoFailure::Render(error),
-            })
+            .find_map(|line| line.strip_prefix("host: "))?;
+        let release = output
+            .lines()
+            .find_map(|line| line.strip_prefix("release: "))?;
+        let (version, channel) = release.split_once('-').unwrap_or((release, "stable"));
+        let mut components = version.split('.');
+        let version = [
+            components.next()?.parse().ok()?,
+            components.next()?.parse().ok()?,
+            components.next()?.parse().ok()?,
+        ];
+        if components.next().is_some() || host.is_empty() || channel.is_empty() {
+            return None;
+        }
+        Some(RustcInfo {
+            host: host.to_owned(),
+            version,
+            channel: channel.to_owned(),
+        })
     }
 
     pub(super) fn query_cfg(
@@ -257,5 +283,30 @@ impl TargetConfiguration {
             Some(rustc) => Command::new(rustc),
             None => Command::new("rustc"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TargetConfiguration;
+
+    #[test]
+    fn parses_host_release_and_channel_from_one_rustc_query() {
+        let info = TargetConfiguration::parse_rustc_info(
+            "rustc 1.100.1\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\n",
+        )
+        .unwrap();
+        assert_eq!(info.host, "x86_64-unknown-linux-gnu");
+        assert_eq!(info.version, [1, 100, 1]);
+        assert_eq!(info.channel, "stable");
+        let nightly = TargetConfiguration::parse_rustc_info(
+            "host: aarch64-unknown-linux-gnu\nrelease: 1.101.0-nightly\n",
+        )
+        .unwrap();
+        assert_eq!(nightly.version, [1, 101, 0]);
+        assert_eq!(nightly.channel, "nightly");
+        assert!(
+            TargetConfiguration::parse_rustc_info("host: x86_64-unknown-linux-gnu\n").is_none()
+        );
     }
 }

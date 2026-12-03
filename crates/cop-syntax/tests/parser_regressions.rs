@@ -1203,7 +1203,7 @@ fn scans_quote_interpolations_as_opaque_tokens_and_keeps_nested_macros() {
         node.macro_invocation().is_some_and(|invocation| {
             invocation.path().segments().last().is_some_and(|segment| {
                 segment.name() == "quote"
-                    && invocation.input().status() == &MacroInputStatus::Opaque
+                    && invocation.input().status() == &MacroInputStatus::Unbound
             })
         })
     }));

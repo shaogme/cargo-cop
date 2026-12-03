@@ -59,7 +59,10 @@ pub enum ToolErrorKind {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AnalysisIssueKind {
     ParserCoverage,
+    InvalidMacroGrammar,
+    UnsupportedMacroInput,
     UnknownCfg,
+    CfgSelectNoMatch,
     MacroGeneratedModule,
     DynamicInput,
     MissingModule,
@@ -215,7 +218,10 @@ impl AnalysisIssueKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ParserCoverage => "parser_coverage",
+            Self::InvalidMacroGrammar => "invalid_macro_grammar",
+            Self::UnsupportedMacroInput => "unsupported_macro_input",
             Self::UnknownCfg => "unknown_cfg",
+            Self::CfgSelectNoMatch => "cfg_select_no_match",
             Self::MacroGeneratedModule => "macro_generated_module",
             Self::DynamicInput => "dynamic_input",
             Self::MissingModule => "missing_module",

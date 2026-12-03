@@ -1,19 +1,19 @@
 mod lookup;
 
+pub use self::lookup::ResolvedMacroInput;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use self::lookup::{ImportedProfile, MacroLookupContext, MacroPathResolver};
+use cop_cargo::TargetContext;
+use cop_syntax::{AstNodeId, MacroInvocation, SyntaxNode};
 
-use cop_syntax::{AstNodeId, MacroInvocation, MacroSyntaxBinding, MacroSyntaxProfile, SyntaxNode};
-
-use super::index::{MacroResolverCatalog, MacroResolverIndex};
-use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, ConfiguredAst};
+use self::lookup::{ImportedProfile, MacroLookupContext, MacroPathResolver, ResolvedMacroProfile};
+use super::index::MacroResolverCatalog;
+use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, ConfiguredNode};
 
 #[derive(Clone, Copy)]
 struct MacroProfileContext<'a> {
     lookup: MacroLookupContext<'a>,
-    no_std: bool,
-    edition: &'a str,
 }
 
 pub(super) struct MacroProfileResolver;
@@ -23,8 +23,8 @@ impl MacroProfileResolver {
         instance_modules: &[&ModuleNode],
         modules: &[ModuleNode],
         catalog: &MacroResolverCatalog,
-        edition: &str,
-    ) -> Vec<MacroSyntaxBinding> {
+        target: &TargetContext,
+    ) -> Vec<ResolvedMacroInput> {
         let Some(first_module) = instance_modules.first() else {
             return Vec::new();
         };
@@ -56,15 +56,15 @@ impl MacroProfileResolver {
                     module: context_module,
                     modules,
                     no_std,
+                    target,
+                    call_condition: configured_ast
+                        .node(node.id())
+                        .and_then(ConfiguredNode::availability_condition),
                 };
-                let context = MacroProfileContext {
-                    lookup,
-                    no_std,
-                    edition,
-                };
+                let context = MacroProfileContext { lookup };
                 Self::resolve_profile(context, node, invocation, &mut imported_profiles).map(
                     |profile| {
-                        MacroSyntaxBinding::new(invocation.start()..invocation.end(), profile)
+                        MacroPathResolver::bind(profile, invocation.start()..invocation.end())
                     },
                 )
             })
@@ -75,8 +75,11 @@ impl MacroProfileResolver {
         context: MacroProfileContext<'_>,
         invocation_node: &SyntaxNode,
         invocation: &MacroInvocation,
-        imported_profiles: &mut BTreeMap<(AstNodeId, String), ImportedProfile>,
-    ) -> Option<MacroSyntaxProfile> {
+        imported_profiles: &mut BTreeMap<
+            AstNodeId,
+            BTreeMap<(String, Option<String>), ImportedProfile>,
+        >,
+    ) -> Option<ResolvedMacroProfile> {
         let MacroLookupContext {
             output: _,
             configured_ast,
@@ -89,16 +92,16 @@ impl MacroProfileResolver {
         }
         if configured_ast
             .node(invocation_node.id())
-            .is_none_or(|configured| configured.availability_decision() != CfgDecision::True)
+            .is_none_or(|configured| configured.availability_decision() == CfgDecision::False)
         {
             return None;
         }
-        let name = path.segments().last()?.name();
+        let path_name = path.segments().last()?.name();
+        let name = path_name.strip_prefix("r#").unwrap_or(path_name);
         let scope_chain = context.lookup.index.scope_chain(invocation_node.id());
         let scopes = scope_chain.iter().copied().collect::<BTreeSet<_>>();
         if path.segments().len() > 1 || path.has_leading_colon() {
-            return MacroPathResolver::resolve_path_profile(context.lookup, path, &scope_chain)
-                .map(|resolved| resolved.profile());
+            return MacroPathResolver::resolve_path_profile(context.lookup, path, &scope_chain);
         }
         if context
             .lookup
@@ -108,13 +111,7 @@ impl MacroProfileResolver {
         {
             return None;
         }
-        if Self::has_visible_macro_definition(
-            context.lookup.index,
-            configured_ast,
-            &scopes,
-            name,
-            invocation.start(),
-        ) {
+        if Self::has_visible_macro_definition(context.lookup, &scopes, name, invocation.start()) {
             return None;
         }
 
@@ -123,13 +120,18 @@ impl MacroProfileResolver {
             .copied()
             .unwrap_or(context.lookup.module.scope_id());
         let imported = imported_profiles
-            .entry((import_scope, name.to_owned()))
+            .entry(import_scope)
+            .or_default()
+            .entry((
+                name.to_owned(),
+                context.lookup.call_condition.map(str::to_owned),
+            ))
             .or_insert_with(|| {
                 MacroPathResolver::imported_profile(context.lookup, &scope_chain, name)
             })
             .clone();
         match imported {
-            ImportedProfile::Resolved(profile) => return Some(profile.profile()),
+            ImportedProfile::Resolved(profile) => return Some(profile),
             ImportedProfile::Blocked => return None,
             ImportedProfile::Absent => {}
         }
@@ -150,33 +152,25 @@ impl MacroProfileResolver {
                         .has_active_attribute("no_implicit_prelude")
                 })
             });
-        MacroPathResolver::profile_for_prelude(
-            name,
-            context.edition,
-            context.no_std,
-            no_implicit_prelude,
-        )
+        MacroPathResolver::profile_for_prelude(context.lookup, name, no_implicit_prelude)
     }
 
-    pub(super) fn has_visible_macro_definition(
-        index: &MacroResolverIndex,
-        configured_ast: &ConfiguredAst,
+    fn has_visible_macro_definition(
+        context: MacroLookupContext<'_>,
         scopes: &BTreeSet<AstNodeId>,
         name: &str,
         invocation_start: usize,
     ) -> bool {
         scopes.iter().any(|scope| {
-            index
+            context
+                .index
                 .scope(*scope)
                 .and_then(|entries| entries.definitions.get(name))
                 .is_some_and(|definitions| {
                     definitions.iter().any(|(start, definition_id)| {
                         *start < invocation_start
-                            && configured_ast
-                                .node(*definition_id)
-                                .is_none_or(|configured| {
-                                    configured.availability_decision() != CfgDecision::False
-                                })
+                            && MacroPathResolver::availability(context, *definition_id)
+                                != CfgDecision::False
                     })
                 })
         })

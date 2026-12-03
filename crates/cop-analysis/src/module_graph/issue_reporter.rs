@@ -8,10 +8,10 @@ use std::{
 use cop_cargo::{SelectedPackage, TargetContext};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity, ToolErrorKind};
-use cop_syntax::{CoverageStatus, ParseIssueCode, ParseOutput, SyntaxNodeKind};
+use cop_syntax::{CoverageStatus, ItemSyntaxKind, MacroInputStatus, ParseIssueCode, ParseOutput};
 
 use super::scope::{IssueRequest, ModuleScope, ScopeSupport};
-use crate::{ConfiguredAst, ConfiguredAstIssueKind};
+use crate::{CfgDecision, ConfiguredAst, ConfiguredAstIssueKind};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ParseIssueKey {
@@ -78,6 +78,48 @@ impl<'a> GraphIssueReporter<'a> {
         );
     }
 
+    pub(super) fn report_unbound_item_macros(
+        &mut self,
+        scope: &ModuleScope,
+        configured: &ConfiguredAst,
+    ) -> Result<(), RenderError> {
+        for item in ScopeSupport::scope_children(&scope.source, scope.scope_id) {
+            let Some(ItemSyntaxKind::Macro(invocation)) =
+                item.item_syntax().map(|data| data.kind())
+            else {
+                continue;
+            };
+            if invocation.input().status() != &MacroInputStatus::Unbound
+                || configured
+                    .node(item.id())
+                    .is_none_or(|node| node.availability_decision() == CfgDecision::False)
+            {
+                continue;
+            }
+            let name = invocation
+                .path()
+                .segments()
+                .last()
+                .map_or("", |segment| segment.name());
+            self.report(IssueRequest {
+                kind: AnalysisIssueKind::MacroGeneratedModule,
+                severity: Severity::Warning,
+                message: t!("analysis.macro_generated_module", { name: name })?,
+                span: scope
+                    .source
+                    .source()
+                    .span(invocation.start(), invocation.end())
+                    .ok(),
+                namespace: Some(ScopeSupport::module_namespace(&scope.namespace)),
+                cfg_condition: configured
+                    .node(item.id())
+                    .and_then(|node| node.availability_condition())
+                    .map(str::to_owned),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn report_parse_issues(
         &mut self,
         path: &Path,
@@ -91,22 +133,6 @@ impl<'a> GraphIssueReporter<'a> {
             if !configured_ast.is_issue_enabled(issue) {
                 continue;
             }
-            if issue.code() == ParseIssueCode::OpaqueMacroInput
-                && output.syntax_nodes().iter().any(|node| {
-                    node.kind() == SyntaxNodeKind::Macro
-                        && node.start() <= issue.start()
-                        && issue.end() <= node.end()
-                        && node.macro_invocation().is_some_and(|invocation| {
-                            invocation
-                                .path()
-                                .segments()
-                                .last()
-                                .is_some_and(|segment| segment.name() == "include")
-                        })
-                })
-            {
-                continue;
-            }
             let key = ParseIssueKey {
                 path: path.to_path_buf(),
                 start: issue.start(),
@@ -116,11 +142,22 @@ impl<'a> GraphIssueReporter<'a> {
                 continue;
             }
             self.report(IssueRequest {
-                kind: AnalysisIssueKind::ParserCoverage,
-                severity: match issue.code() {
-                    ParseIssueCode::UnsupportedSyntax(_) | ParseIssueCode::OpaqueMacroInput => {
-                        Severity::Warning
+                kind: match issue.code() {
+                    ParseIssueCode::UnsupportedAssemblyOperand
+                    | ParseIssueCode::UnavailableMacroPath => {
+                        AnalysisIssueKind::UnsupportedMacroInput
                     }
+                    ParseIssueCode::DynamicMacroInput => AnalysisIssueKind::DynamicInput,
+                    ParseIssueCode::InvalidMacroGrammar => AnalysisIssueKind::InvalidMacroGrammar,
+                    _ => AnalysisIssueKind::ParserCoverage,
+                },
+                severity: match issue.code() {
+                    ParseIssueCode::UnsupportedSyntax(_)
+                    | ParseIssueCode::OpaqueMacroInput
+                    | ParseIssueCode::UnsupportedAssemblyOperand
+                    | ParseIssueCode::UnavailableMacroPath
+                    | ParseIssueCode::DynamicMacroInput
+                    | ParseIssueCode::InvalidMacroGrammar => Severity::Warning,
                     ParseIssueCode::LexicalError
                     | ParseIssueCode::UnexpectedToken
                     | ParseIssueCode::UnexpectedEof
@@ -191,6 +228,11 @@ impl<'a> GraphIssueReporter<'a> {
                         message: t!("analysis.malformed_cfg_expression")?,
                     }
                 }
+                ConfiguredAstIssueKind::CfgSelectNoMatch => ConfiguredIssueDetails {
+                    kind: AnalysisIssueKind::CfgSelectNoMatch,
+                    severity: Severity::Warning,
+                    message: t!("analysis.cfg_select_no_match")?,
+                },
                 ConfiguredAstIssueKind::OpaqueCfgMacro => {
                     if !self.reported_parse.insert(ParseIssueKey {
                         path: scope.file_path.clone(),

@@ -186,7 +186,11 @@ impl<'context, 'values> CfgEvaluator<'context, 'values> {
 
     pub fn evaluate_expression(&self, expression: &CfgExpression) -> CfgDecision {
         match expression {
-            CfgExpression::Flag { name, .. } => self.evaluate_atom(name, None),
+            CfgExpression::Flag { name, .. } => match name.as_str() {
+                "true" => CfgDecision::True,
+                "false" => CfgDecision::False,
+                _ => self.evaluate_atom(name, None),
+            },
             CfgExpression::KeyValue { name, value, .. } => self.evaluate_atom(name, Some(value)),
             CfgExpression::All { expressions, .. } => expressions
                 .iter()

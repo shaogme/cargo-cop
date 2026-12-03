@@ -16,7 +16,6 @@ use cop_syntax::{
 use super::{
     issue_reporter::GraphIssueReporter,
     lint_attributes::LintAttributeCollector,
-    macro_scan::MacroScanner,
     node::{ModuleNode, ModuleNodeData},
     scope::{
         IssueRequest, ModulePathRequest, ModuleScope, ModuleVisit, PreviousScope, ResolvedModule,
@@ -26,7 +25,7 @@ use super::{
 use crate::{
     cfg_eval::{CfgDecision, CfgEvaluator},
     macro_resolver::{MacroResolver, MacroResolverCatalog},
-    ConfiguredAst,
+    ConfiguredAst, ResolvedMacroInput,
 };
 
 pub(super) struct GraphBuilder<'a> {
@@ -39,7 +38,8 @@ pub(super) struct GraphBuilder<'a> {
     parsed: BTreeMap<PathBuf, Arc<ParseOutput>>,
     configured: BTreeMap<usize, ConfiguredAst>,
     active_files: BTreeSet<PathBuf>,
-    next_source_instance: usize,
+    visited_declarations: BTreeSet<(usize, usize)>,
+    source_instances: BTreeMap<(usize, usize), usize>,
 }
 
 fn macro_dependency_packages(
@@ -94,7 +94,8 @@ impl<'a> GraphBuilder<'a> {
             parsed: BTreeMap::new(),
             configured: BTreeMap::new(),
             active_files: BTreeSet::new(),
-            next_source_instance: 1,
+            visited_declarations: BTreeSet::new(),
+            source_instances: BTreeMap::new(),
         }
         .build()
     }
@@ -124,6 +125,7 @@ impl<'a> GraphBuilder<'a> {
             macro_use_context: false,
             inherited_macro_definitions: BTreeSet::new(),
             source_instance: 0,
+            parent_source_instance: None,
             scope_id: root_scope_id,
             source,
         };
@@ -166,10 +168,6 @@ impl<'a> GraphBuilder<'a> {
             .node(scope_node.id())
             .is_some_and(|node| node.availability_decision() != CfgDecision::False);
         scope.cfg_condition = scope_condition;
-        self.issues
-            .report_parse_issues(&scope.file_path, &source, &configured_ast)?;
-        self.issues
-            .report_configured_ast_issues(&scope, &configured_ast)?;
         for item in ScopeSupport::scope_children(&source, scope.scope_id) {
             let Some(item_data) = item.item_syntax() else {
                 continue;
@@ -215,19 +213,6 @@ impl<'a> GraphBuilder<'a> {
                 }
                 continue;
             }
-            for invocation in MacroScanner::include_invocations(item, &source, &configured_ast) {
-                self.issues.report(IssueRequest {
-                    kind: AnalysisIssueKind::DynamicInput,
-                    severity: Severity::Warning,
-                    message: t!("analysis.include_dynamic_input")?,
-                    span: source
-                        .source()
-                        .span(invocation.start(), invocation.end())
-                        .ok(),
-                    namespace: Some(ScopeSupport::module_namespace(&scope.namespace)),
-                    cfg_condition: scope.cfg_condition.clone(),
-                });
-            }
             if let ItemSyntaxKind::Module { name, inline } = item_data.kind() {
                 self.visit_module(ModuleVisit {
                     scope: &scope,
@@ -238,29 +223,6 @@ impl<'a> GraphBuilder<'a> {
                     effects,
                     effective_condition,
                 })?;
-            } else if let ItemSyntaxKind::Macro(invocation) = item_data.kind() {
-                let macro_name = invocation
-                    .path()
-                    .segments()
-                    .last()
-                    .map(|segment| segment.name())
-                    .unwrap_or("");
-                let issue_kind = if MacroScanner::is_standard_include(invocation) {
-                    continue;
-                } else {
-                    AnalysisIssueKind::MacroGeneratedModule
-                };
-                self.issues.report(IssueRequest {
-                    kind: issue_kind,
-                    severity: Severity::Warning,
-                    message: t!("analysis.macro_generated_module", { name: macro_name })?,
-                    span: source
-                        .source()
-                        .span(invocation.start(), invocation.end())
-                        .ok(),
-                    namespace: Some(ScopeSupport::module_namespace(&scope.namespace)),
-                    cfg_condition: scope.cfg_condition.clone(),
-                });
             }
         }
         let mut lint_relaxations = LintAttributeCollector::collect(&configured_ast);
@@ -289,6 +251,7 @@ impl<'a> GraphBuilder<'a> {
             macro_use_context: scope.macro_use_context,
             inherited_macro_definitions: scope.inherited_macro_definitions,
             source_instance: scope.source_instance,
+            parent_source_instance: scope.parent_source_instance,
             macro_dependency_packages: self.macro_dependency_packages.clone(),
             module_dir: scope.module_dir,
             crate_root: scope.is_root,
@@ -313,6 +276,12 @@ impl<'a> GraphBuilder<'a> {
             effects,
             effective_condition,
         } = visit;
+        if !self
+            .visited_declarations
+            .insert((scope.source_instance, item.start()))
+        {
+            return Ok(());
+        }
         let macro_use_context = scope.macro_use_context
             || MacroResolver::has_macro_use_import_for_module(
                 configured_ast.macro_resolver_index(),
@@ -366,6 +335,7 @@ impl<'a> GraphBuilder<'a> {
                 macro_use_context,
                 inherited_macro_definitions,
                 source_instance: scope.source_instance,
+                parent_source_instance: Some(scope.source_instance),
                 scope_id: inline_scope.id(),
                 source: scope.source.clone(),
             })?;
@@ -399,8 +369,11 @@ impl<'a> GraphBuilder<'a> {
             self.active_files.remove(&resolved.file_path);
             return Ok(());
         };
-        let source_instance = self.next_source_instance;
-        self.next_source_instance += 1;
+        let next_instance = self.source_instances.len() + 1;
+        let source_instance = *self
+            .source_instances
+            .entry((scope.source_instance, item.start()))
+            .or_insert(next_instance);
         let source_cfg_condition = cfg_condition.clone();
         self.walk_scope(ModuleScope {
             file_path: resolved.file_path.clone(),
@@ -417,6 +390,7 @@ impl<'a> GraphBuilder<'a> {
             macro_use_context,
             inherited_macro_definitions,
             source_instance,
+            parent_source_instance: Some(scope.source_instance),
             scope_id: source
                 .syntax_nodes()
                 .iter()
@@ -430,6 +404,155 @@ impl<'a> GraphBuilder<'a> {
     }
 
     fn finalize_macro_profiles(&mut self) -> Result<(), RenderError> {
+        let mut applied = BTreeMap::new();
+        let mut previous_bindings = Vec::new();
+        loop {
+            let bindings = self.resolve_macro_bindings();
+            if bindings == applied {
+                break;
+            }
+            if previous_bindings.contains(&bindings) {
+                self.issues.report(IssueRequest {
+                    kind: AnalysisIssueKind::ParserCoverage,
+                    severity: Severity::Warning,
+                    message: t!("analysis.macro_resolution_cycle")?,
+                    span: None,
+                    namespace: None,
+                    cfg_condition: None,
+                });
+                break;
+            }
+            self.apply_macro_bindings(&applied, &bindings)?;
+            self.prune_macro_modules();
+            self.discover_macro_modules()?;
+            previous_bindings.push(applied);
+            applied = bindings;
+        }
+        for node in &self.nodes {
+            let scope = Self::macro_scope(node);
+            let output = node.parse_output();
+            let configured_ast = node.configured_ast();
+            self.issues
+                .report_parse_issues(&scope.file_path, output, configured_ast)?;
+            self.issues
+                .report_configured_ast_issues(&scope, configured_ast)?;
+            self.issues
+                .report_unbound_item_macros(&scope, configured_ast)?;
+        }
+        Ok(())
+    }
+
+    fn prune_macro_modules(&mut self) {
+        let mut retained = vec![false; self.nodes.len()];
+        let mut indices = (0..self.nodes.len()).collect::<Vec<_>>();
+        indices.sort_by_key(|index| self.nodes[*index].namespace().len());
+        for index in indices {
+            let node = &self.nodes[index];
+            let Some(parent_instance) = node.parent_source_instance() else {
+                retained[index] = true;
+                continue;
+            };
+            let Some(span) = node.declared_at() else {
+                continue;
+            };
+            retained[index] = self.nodes.iter().enumerate().any(|(index, parent)| {
+                retained[index]
+                    && parent.source_instance() == parent_instance
+                    && parent.namespace() == node.parent_namespace()
+                    && ScopeSupport::scope_children(parent.parse_output(), parent.scope_id())
+                        .into_iter()
+                        .any(|item| {
+                            (item.start()..item.end()) == span.byte_range()
+                                && (node.is_inline()
+                                    || parent.configured_ast().node(item.id()).is_some_and(
+                                        |configured| {
+                                            configured.availability_decision() != CfgDecision::False
+                                        },
+                                    ))
+                        })
+            });
+            if !retained[index] {
+                self.visited_declarations
+                    .remove(&(parent_instance, span.start().byte_offset()));
+                if !node.is_inline() {
+                    self.configured.remove(&node.source_instance());
+                }
+            }
+        }
+        let mut retained = retained.into_iter();
+        self.nodes.retain(|_| retained.next().unwrap_or(false));
+    }
+
+    fn discover_macro_modules(&mut self) -> Result<(), RenderError> {
+        for module in self
+            .nodes
+            .clone()
+            .iter()
+            .filter(|module| !module.is_order_only())
+        {
+            let scope = Self::macro_scope(module);
+            let configured_ast = module.configured_ast();
+            for item in ScopeSupport::scope_children(&scope.source, scope.scope_id) {
+                let Some(ItemSyntaxKind::Module { name, inline }) =
+                    item.item_syntax().map(|data| data.kind())
+                else {
+                    continue;
+                };
+                if self
+                    .visited_declarations
+                    .contains(&(scope.source_instance, item.start()))
+                {
+                    continue;
+                }
+                let Some(configured) = configured_ast
+                    .node(item.id())
+                    .filter(|node| node.availability_decision() != CfgDecision::False)
+                else {
+                    continue;
+                };
+                self.active_files = self
+                    .nodes
+                    .iter()
+                    .filter(|node| scope.namespace.starts_with(node.namespace()))
+                    .map(|node| node.file_path().to_path_buf())
+                    .collect();
+                self.visit_module(ModuleVisit {
+                    scope: &scope,
+                    configured_ast,
+                    item,
+                    name,
+                    inline: *inline,
+                    effects: configured.attribute_evaluation().clone(),
+                    effective_condition: configured.availability_condition().map(str::to_owned),
+                })?;
+                self.active_files.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn macro_scope(node: &ModuleNode) -> ModuleScope {
+        ModuleScope {
+            file_path: node.file_path().to_path_buf(),
+            module_dir: node.module_dir().map(Path::to_path_buf),
+            namespace: node.namespace().to_vec(),
+            declared_at: node.declared_at().cloned(),
+            cfg_condition: node.cfg_condition().map(str::to_owned),
+            source_cfg_condition: node.source_cfg_condition().map(str::to_owned),
+            is_root: node.is_crate_root(),
+            is_inline: node.is_inline(),
+            active: !node.is_order_only(),
+            no_implicit_prelude: node.no_implicit_prelude(),
+            macro_use_context: node.macro_use_context(),
+            inherited_macro_definitions: node.inherited_macro_definitions().clone(),
+            source_instance: node.source_instance(),
+            parent_source_instance: node.parent_source_instance(),
+            scope_id: node.scope_id(),
+            source: node.parse_output_arc(),
+        }
+    }
+
+    fn resolve_macro_bindings(&self) -> BTreeMap<usize, Vec<ResolvedMacroInput>> {
         let catalog = MacroResolverCatalog::new(&self.nodes);
         let mut instances = BTreeMap::<usize, Vec<usize>>::new();
         for (index, module) in self.nodes.iter().enumerate() {
@@ -438,7 +561,7 @@ impl<'a> GraphBuilder<'a> {
                 .or_default()
                 .push(index);
         }
-        let instance_bindings = instances
+        instances
             .iter()
             .map(|(instance, indices)| {
                 let instance_modules = indices
@@ -449,35 +572,60 @@ impl<'a> GraphBuilder<'a> {
                     &instance_modules,
                     &self.nodes,
                     &catalog,
-                    self.target.edition(),
+                    self.target,
                 );
                 (*instance, bindings)
             })
-            .collect::<BTreeMap<_, _>>();
-        for indices in instances.values() {
+            .collect()
+    }
+
+    fn apply_macro_bindings(
+        &mut self,
+        applied: &BTreeMap<usize, Vec<ResolvedMacroInput>>,
+        instance_bindings: &BTreeMap<usize, Vec<ResolvedMacroInput>>,
+    ) -> Result<(), RenderError> {
+        let mut instances = BTreeMap::<usize, Vec<usize>>::new();
+        for (index, module) in self.nodes.iter().enumerate() {
+            instances
+                .entry(module.source_instance())
+                .or_default()
+                .push(index);
+        }
+        for (instance, indices) in instances {
             let first = &self.nodes[indices[0]];
-            let source = first.parse_output().source().clone();
             let bindings = instance_bindings
-                .get(&first.source_instance())
+                .get(&instance)
                 .cloned()
                 .unwrap_or_default();
+            if applied.get(&instance) == Some(&bindings)
+                && first.configured_ast().resolved_macros() == bindings
+            {
+                continue;
+            }
+            let source = first.parse_output().source().clone();
             let output = Arc::new(RustParser::parse(
                 source,
-                ParseOptions::new(self.target.edition()).with_macro_syntax_bindings(bindings),
+                ParseOptions::new(self.target.edition()).with_macro_input_bindings(
+                    bindings
+                        .iter()
+                        .map(|resolved| resolved.binding().clone())
+                        .collect(),
+                ),
             )?);
-            let configured_ast = ConfiguredAst::project(
+            let mut configured_ast = ConfiguredAst::project(
                 &output,
                 self.target,
                 first.source_cfg_condition(),
                 first.macro_use_context(),
                 first.inherited_macro_definitions().clone(),
             );
+            configured_ast.set_resolved_macros(bindings);
             self.configured
                 .insert(first.source_instance(), configured_ast.clone());
             for index in indices {
-                let previous_scope = self.nodes[*index]
+                let previous_scope = self.nodes[index]
                     .parse_output()
-                    .node(self.nodes[*index].scope_id())
+                    .node(self.nodes[index].scope_id())
                     .map(|node| PreviousScope {
                         kind: node.kind(),
                         bounds: node.start()..node.end(),
@@ -493,34 +641,8 @@ impl<'a> GraphBuilder<'a> {
                             })
                             .map(SyntaxNode::id)
                     })
-                    .unwrap_or(self.nodes[*index].scope_id());
-                let file_path = self.nodes[*index].file_path().to_path_buf();
-                let module_scope = ModuleScope {
-                    file_path: file_path.clone(),
-                    module_dir: self.nodes[*index].module_dir().map(Path::to_path_buf),
-                    namespace: self.nodes[*index].namespace().to_vec(),
-                    declared_at: self.nodes[*index].declared_at().cloned(),
-                    cfg_condition: self.nodes[*index].cfg_condition().map(str::to_owned),
-                    source_cfg_condition: self.nodes[*index]
-                        .source_cfg_condition()
-                        .map(str::to_owned),
-                    is_root: self.nodes[*index].is_crate_root(),
-                    is_inline: self.nodes[*index].is_inline(),
-                    active: !self.nodes[*index].is_order_only(),
-                    no_implicit_prelude: self.nodes[*index].no_implicit_prelude(),
-                    macro_use_context: self.nodes[*index].macro_use_context(),
-                    inherited_macro_definitions: self.nodes[*index]
-                        .inherited_macro_definitions()
-                        .clone(),
-                    source_instance: self.nodes[*index].source_instance(),
-                    scope_id,
-                    source: output.clone(),
-                };
-                self.nodes[*index].update_syntax(scope_id, output.clone(), configured_ast.clone());
-                self.issues
-                    .report_parse_issues(&file_path, &output, &configured_ast)?;
-                self.issues
-                    .report_configured_ast_issues(&module_scope, &configured_ast)?;
+                    .unwrap_or(self.nodes[index].scope_id());
+                self.nodes[index].update_syntax(scope_id, output.clone(), configured_ast.clone());
             }
         }
         Ok(())

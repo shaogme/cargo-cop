@@ -32,6 +32,7 @@ pub(super) struct ModuleNodeData {
     pub(super) macro_use_context: bool,
     pub(super) inherited_macro_definitions: BTreeSet<String>,
     pub(super) source_instance: usize,
+    pub(super) parent_source_instance: Option<usize>,
     pub(super) macro_dependency_packages: BTreeMap<String, String>,
     pub(super) module_dir: Option<PathBuf>,
     pub(super) crate_root: bool,
@@ -74,6 +75,14 @@ impl ModuleNode {
         self.data.scope_id = scope_id;
         self.data.source = source;
         self.data.configured_ast = configured_ast;
+    }
+
+    pub(super) fn parent_source_instance(&self) -> Option<usize> {
+        self.data.parent_source_instance
+    }
+
+    pub(super) fn parse_output_arc(&self) -> Arc<ParseOutput> {
+        self.data.source.clone()
     }
 
     pub fn context_index(&self) -> usize {

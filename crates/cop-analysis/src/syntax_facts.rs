@@ -437,7 +437,7 @@ impl SyntaxFactsCollector {
             }
         }
         if let Some(item_data) = node.item_syntax() {
-            if let Some(parent_id) = node.parent() {
+            if let Some(parent_id) = output.projected_scope_parent(node) {
                 if let Some(scope_id) = self.scope_ids.get(&parent_id).copied() {
                     let item_fact = make_item_fact(module, node, scope_id);
                     let scope = &mut self.facts.scopes[scope_id];
@@ -765,11 +765,7 @@ fn make_item_fact(module: &ModuleNode, node: &SyntaxNode, scope_id: usize) -> It
 
 fn make_scope_sequence(module: &ModuleNode, scope: &SyntaxNode) -> Vec<ScopeSequenceFact> {
     let output = module.parse_output();
-    let children = scope
-        .children()
-        .iter()
-        .filter_map(|id| output.node(*id))
-        .collect::<Vec<_>>();
+    let children = output.projected_scope_children(scope.id());
     let mut sequence = children
         .iter()
         .map(|child| {
@@ -845,10 +841,10 @@ fn scope_use_visibility(node: &SyntaxNode) -> Option<UseGroupVisibility> {
 }
 
 fn direct_item_children<'a>(module: &'a ModuleNode, scope: &'a SyntaxNode) -> Vec<&'a SyntaxNode> {
-    scope
-        .children()
-        .iter()
-        .filter_map(|id| module.parse_output().node(*id))
+    module
+        .parse_output()
+        .projected_scope_children(scope.id())
+        .into_iter()
         .filter(|node| node.item_syntax().is_some())
         .collect()
 }

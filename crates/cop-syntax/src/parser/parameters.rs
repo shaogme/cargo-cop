@@ -7,7 +7,7 @@ use crate::{
         SyntaxNodeKind,
     },
     recovery::Recovery,
-    Delimiter, MacroSyntaxBinding, SourceFile, Token, TokenKind,
+    Delimiter, MacroInputBinding, SourceFile, Token, TokenKind,
 };
 
 use super::{
@@ -28,7 +28,7 @@ pub(super) struct ParameterInput<'a> {
     pub(super) allow_variadic: bool,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroSyntaxBinding],
+    pub(super) macro_profiles: &'a [MacroInputBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 

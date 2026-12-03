@@ -4,6 +4,7 @@ use cop_cfg::CfgExpression;
 
 use crate::{Delimiter, Token, TokenKind};
 
+/// A configuration predicate candidate retained from a resolved `cfg!` call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CfgCandidate {
     predicate: Option<CfgExpression>,
@@ -14,8 +15,11 @@ pub struct CfgCandidate {
 /// Identifies the assembly macro form selected by resolved macro identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssemblyMacroKind {
+    /// Inline assembly emitted as an expression.
     Inline,
+    /// Assembly emitted at module scope.
     Global,
+    /// Assembly emitted in a naked function body.
     Naked,
 }
 
@@ -25,9 +29,33 @@ pub enum AssemblyMacroKind {
 /// invocation is valid Rust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum MacroSyntaxProfile {
+pub enum MacroGrammar {
     /// One required expression followed by optional format arguments.
     Assert,
+    /// An expression, a pattern, and optional assertion message arguments.
+    AssertMatches,
+    /// A configuration predicate handled by the analysis layer.
+    Cfg,
+    /// Ordered configuration predicates with expression or item payloads.
+    CfgSelect,
+    /// The declarations accepted by `thread_local!`.
+    ThreadLocal,
+    /// A single source expression whose expansion may introduce items.
+    Include,
+    /// A comma-separated list of expressions.
+    Expressions,
+    /// A comma-separated list of literals.
+    Literals,
+    /// Arbitrary token trees that are retained without expression analysis.
+    Tokens,
+    /// An invocation with no input tokens.
+    Empty,
+    /// The optional message grammar accepted by `unreachable!`.
+    Unreachable,
+    /// A single expression with an optional trailing comma.
+    SingleTrailing,
+    /// The target-only or target-plus-format grammar accepted by `writeln!`.
+    WriteLine,
     /// Two required expressions followed by optional format arguments.
     AssertEq,
     /// Two required expressions followed by optional format arguments.
@@ -62,30 +90,62 @@ pub enum MacroSyntaxProfile {
     Assembly(AssemblyMacroKind),
 }
 
-/// Binds a macro call's source range to an explicitly resolved grammar profile.
+/// Describes why a known macro input cannot be analyzed as ordinary syntax.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacroInputLimit {
+    /// The macro can inject source items that are unavailable to this parser.
+    SourceExpansion,
+    /// One or more assembly operands are outside the supported syntax subset.
+    AssemblyOperand,
+    /// The compiler version predates the selected public macro path.
+    CompilerVersion,
+    /// The selected public macro path is unavailable for this target.
+    Target,
+}
+
+/// Binds a macro call's source range to an explicitly resolved grammar.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MacroSyntaxBinding {
+pub struct MacroInputBinding {
     call_bounds: Range<usize>,
-    profile: MacroSyntaxProfile,
+    grammar: MacroGrammar,
+    limit: Option<MacroInputLimit>,
 }
 
 /// Describes how a macro input is represented in the syntax tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MacroInputStatus {
-    /// Retains a cfg predicate candidate for analysis-layer identity checks.
+    /// Retains the predicate of a resolved cfg macro for configuration analysis.
     CfgCandidate(CfgCandidate),
-    /// A caller resolved the macro identity and selected this grammar profile.
-    ParsedWithProfile(MacroSyntaxProfile),
-    /// The input remains a token tree because its identity or grammar is unsupported.
-    Opaque,
+    /// The entire source input matched the resolved grammar.
+    Parsed(MacroGrammar),
+    /// The caller provided no grammar binding for this invocation.
+    Unbound,
+    /// A grammar binding was present, but the input did not match it.
+    InvalidGrammar,
+    /// The input is known but has a specific unsupported effect or fragment.
+    Limited(MacroInputLimit),
 }
 
-impl MacroSyntaxBinding {
+impl MacroInputBinding {
     /// Create a binding for the full macro invocation range.
-    pub fn new(call_bounds: Range<usize>, profile: MacroSyntaxProfile) -> Self {
+    pub fn new(call_bounds: Range<usize>, grammar: MacroGrammar) -> Self {
         Self {
             call_bounds,
-            profile,
+            grammar,
+            limit: None,
+        }
+    }
+
+    /// Create a binding for a known macro path that cannot be analyzed here.
+    pub fn limited(
+        call_bounds: Range<usize>,
+        grammar: MacroGrammar,
+        limit: MacroInputLimit,
+    ) -> Self {
+        Self {
+            call_bounds,
+            grammar,
+            limit: Some(limit),
         }
     }
 
@@ -94,13 +154,19 @@ impl MacroSyntaxBinding {
         self.call_bounds.clone()
     }
 
-    /// Return the syntax profile selected for this call.
-    pub fn profile(&self) -> MacroSyntaxProfile {
-        self.profile
+    /// Return the input grammar selected for this call.
+    pub fn grammar(&self) -> MacroGrammar {
+        self.grammar
+    }
+
+    /// Return the known limitation that prevents parsing, if any.
+    pub fn limit(&self) -> Option<MacroInputLimit> {
+        self.limit
     }
 }
 
 impl CfgCandidate {
+    /// Create a candidate with its parsed predicate and source bounds.
     pub fn new(
         predicate: Option<CfgExpression>,
         predicate_bounds: Range<usize>,
@@ -113,32 +179,44 @@ impl CfgCandidate {
         }
     }
 
+    /// Return the parsed predicate, or `None` when predicate parsing failed.
     pub fn predicate(&self) -> Option<&CfgExpression> {
         self.predicate.as_ref()
     }
 
+    /// Return the byte range occupied by the predicate input.
     pub fn predicate_bounds(&self) -> Range<usize> {
         self.predicate_bounds.clone()
     }
 
+    /// Return the byte offset where predicate parsing failed, if any.
     pub fn error_offset(&self) -> Option<usize> {
         self.error_offset
     }
 }
 
+/// A lossless token-tree view of a macro argument.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MacroTokenTree {
+    /// A token that is not an opening delimiter group.
     Leaf {
+        /// The lexical kind of this token.
         kind: TokenKind,
+        /// The token's byte range in the source file.
         bounds: Range<usize>,
     },
+    /// A delimited token group and its recursively parsed children.
     Group {
+        /// The delimiter surrounding the group contents.
         delimiter: Delimiter,
+        /// The byte range from the opening through closing delimiter.
         bounds: Range<usize>,
+        /// Nested token trees inside this group.
         children: Vec<MacroTokenTree>,
     },
 }
 
+/// The syntax representation of a macro invocation's input.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MacroInput {
     delimiter: Delimiter,
@@ -211,7 +289,7 @@ impl MacroInput {
                 delimiter: Delimiter::Parenthesis,
                 bounds,
                 trees: Vec::new(),
-                status: MacroInputStatus::Opaque,
+                status: Self::malformed_status(status),
                 balanced: false,
             };
         };
@@ -221,7 +299,7 @@ impl MacroInput {
                 delimiter: Delimiter::Parenthesis,
                 bounds,
                 trees: Vec::new(),
-                status: MacroInputStatus::Opaque,
+                status: Self::malformed_status(status),
                 balanced: false,
             };
         };
@@ -230,7 +308,7 @@ impl MacroInput {
                 delimiter: *delimiter,
                 bounds,
                 trees: Vec::new(),
-                status: MacroInputStatus::Opaque,
+                status: Self::malformed_status(status),
                 balanced: false,
             };
         };
@@ -253,9 +331,19 @@ impl MacroInput {
             status: if balanced {
                 status
             } else {
-                MacroInputStatus::Opaque
+                Self::malformed_status(status)
             },
             balanced,
+        }
+    }
+
+    fn malformed_status(status: MacroInputStatus) -> MacroInputStatus {
+        match status {
+            MacroInputStatus::Unbound => MacroInputStatus::Unbound,
+            limited @ MacroInputStatus::Limited(
+                MacroInputLimit::CompilerVersion | MacroInputLimit::Target,
+            ) => limited,
+            _ => MacroInputStatus::InvalidGrammar,
         }
     }
 
@@ -301,34 +389,41 @@ impl MacroInput {
         (pairs, balanced)
     }
 
+    /// Return the outer delimiter used by the invocation.
     pub fn delimiter(&self) -> Delimiter {
         self.delimiter
     }
 
+    /// Return the byte range occupied by the macro input including delimiters.
     pub fn bounds(&self) -> Range<usize> {
         self.bounds.clone()
     }
 
+    /// Return the top-level token trees inside the input delimiters.
     pub fn trees(&self) -> &[MacroTokenTree] {
         &self.trees
     }
 
+    /// Return the grammar or limitation status assigned to this input.
     pub fn status(&self) -> &MacroInputStatus {
         &self.status
     }
 
+    /// Report whether all input delimiters were balanced.
     pub fn is_balanced(&self) -> bool {
         self.balanced
     }
 }
 
 impl MacroTokenTree {
+    /// Return the byte range occupied by this token or token group.
     pub fn bounds(&self) -> Range<usize> {
         match self {
             Self::Leaf { bounds, .. } | Self::Group { bounds, .. } => bounds.clone(),
         }
     }
 
+    /// Return the delimiter when this tree is a group.
     pub fn delimiter(&self) -> Option<Delimiter> {
         match self {
             Self::Group { delimiter, .. } => Some(*delimiter),
@@ -336,6 +431,7 @@ impl MacroTokenTree {
         }
     }
 
+    /// Return the lexical kind when this tree is a leaf token.
     pub fn kind(&self) -> Option<&TokenKind> {
         match self {
             Self::Leaf { kind, .. } => Some(kind),
@@ -343,6 +439,7 @@ impl MacroTokenTree {
         }
     }
 
+    /// Return the nested trees, or an empty slice for a leaf token.
     pub fn children(&self) -> &[MacroTokenTree] {
         match self {
             Self::Group { children, .. } => children,

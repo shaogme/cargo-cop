@@ -217,21 +217,15 @@ impl<'a> CfgEvaluator<'a> {
             }
             return;
         };
-        let Some(predicate) = predicate_argument.meta() else {
-            if !context.path_only {
-                record_malformed(context.effects, predicate_argument.bounds());
-            }
-            return;
-        };
         if arguments.len() < 2 {
             if !context.path_only {
                 record_malformed(context.effects, meta.bounds());
             }
             return;
         }
-        let Some(predicate_expression) = cfg_expression(predicate) else {
+        let Some(predicate_expression) = cfg_argument(predicate_argument) else {
             if !context.path_only {
-                record_malformed(context.effects, predicate.bounds());
+                record_malformed(context.effects, predicate_argument.bounds());
             }
             return;
         };
@@ -301,10 +295,25 @@ fn cfg_attribute_expression(meta: &AttributeMeta) -> Option<CfgExpression> {
     let AttributeMetaKind::List(arguments) = meta.kind() else {
         return None;
     };
-    let [AttributeMetaArgument::Meta(expression)] = arguments.as_slice() else {
+    let [expression] = arguments.as_slice() else {
         return None;
     };
-    cfg_expression(expression)
+    cfg_argument(expression)
+}
+
+fn cfg_argument(argument: &AttributeMetaArgument) -> Option<CfgExpression> {
+    match argument {
+        AttributeMetaArgument::Meta(meta) => cfg_expression(meta),
+        AttributeMetaArgument::Value(value) => {
+            let AttributeMetaValueKind::Boolean(enabled) = value.kind() else {
+                return None;
+            };
+            Some(CfgExpression::Flag {
+                name: enabled.to_string(),
+                range: value.bounds(),
+            })
+        }
+    }
 }
 
 fn cfg_expression(meta: &AttributeMeta) -> Option<CfgExpression> {
@@ -327,7 +336,7 @@ fn cfg_expression(meta: &AttributeMeta) -> Option<CfgExpression> {
         AttributeMetaKind::List(arguments) => {
             let expressions = arguments
                 .iter()
-                .map(|argument| cfg_expression(argument.meta()?))
+                .map(cfg_argument)
                 .collect::<Option<Vec<_>>>()?;
             match (name.as_str(), expressions.len()) {
                 ("all", _) => Some(CfgExpression::All { expressions, range }),

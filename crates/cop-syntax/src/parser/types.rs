@@ -293,7 +293,7 @@ impl TypeParser {
                     syntax.bounds(),
                     tokens,
                     input.clone(),
-                    MacroInputStatus::Opaque,
+                    MacroInputStatus::Unbound,
                 );
                 let macro_id = AstFactory::push_data_node(
                     ast_nodes,

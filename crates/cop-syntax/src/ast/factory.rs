@@ -146,9 +146,17 @@ impl AstFactory {
         bounds: Range<usize>,
         message: Result<Cow<'static, str>, RenderError>,
     ) -> ParseIssue {
+        Self::macro_input_issue(ParseIssueCode::OpaqueMacroInput, bounds, message)
+    }
+
+    pub(crate) fn macro_input_issue(
+        code: ParseIssueCode,
+        bounds: Range<usize>,
+        message: Result<Cow<'static, str>, RenderError>,
+    ) -> ParseIssue {
         ParseIssue::new(
             ParseIssueKind::UnsupportedSyntax,
-            ParseIssueCode::OpaqueMacroInput,
+            code,
             bounds,
             false,
             message,

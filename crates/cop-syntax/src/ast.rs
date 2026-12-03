@@ -11,8 +11,8 @@ pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMet
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
-    AssemblyMacroKind, CfgCandidate, MacroInput, MacroInputStatus, MacroSyntaxBinding,
-    MacroSyntaxProfile, MacroTokenTree,
+    AssemblyMacroKind, CfgCandidate, MacroGrammar, MacroInput, MacroInputBinding, MacroInputLimit,
+    MacroInputStatus, MacroTokenTree,
 };
 pub use syntax::{
     ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,
@@ -35,6 +35,7 @@ pub(crate) use syntax::GenericParameterParts;
 
 use std::{borrow::Cow, ops::Range};
 
+use cop_cfg::CfgExpression;
 use cop_i18n::RenderError;
 
 use crate::{
@@ -83,6 +84,10 @@ pub enum ParseIssueCode {
     UnsupportedEdition,
     UnsupportedSyntax(UnsupportedConstructKind),
     OpaqueMacroInput,
+    InvalidMacroGrammar,
+    DynamicMacroInput,
+    UnsupportedAssemblyOperand,
+    UnavailableMacroPath,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -120,6 +125,9 @@ pub enum SyntaxNodeKind {
     Closure,
     Macro,
     MacroInput,
+    MacroLiteral,
+    CfgSelectBranch,
+    ThreadLocalDeclaration,
     MacroDefinition,
     Block,
     Opaque,
@@ -214,6 +222,11 @@ pub enum SyntaxNodeData {
     WhereClause(WhereClauseSyntax),
     WherePredicate(WherePredicateSyntax),
     Macro(MacroInvocation),
+    CfgSelectBranch(Option<CfgExpression>),
+    ThreadLocalDeclaration {
+        visibility: Visibility,
+        name: String,
+    },
     UseTree(UseTreeSyntaxData),
     ForeignItem(ForeignItemSyntaxData),
 }
@@ -668,6 +681,40 @@ impl ForeignItemSyntaxData {
 }
 
 impl ParseOutput {
+    pub fn projected_scope_parent(&self, node: &SyntaxNode) -> Option<AstNodeId> {
+        let mut parent = node.parent()?;
+        while self.node(parent)?.kind() == SyntaxNodeKind::CfgSelectBranch {
+            let invocation = self.node(parent)?.parent()?;
+            parent = self.node(invocation)?.parent()?;
+        }
+        Some(parent)
+    }
+
+    pub fn projected_scope_children(&self, scope: AstNodeId) -> Vec<&SyntaxNode> {
+        let Some(scope) = self.node(scope) else {
+            return Vec::new();
+        };
+        let mut children = Vec::new();
+        let mut pending = scope.children().iter().rev().copied().collect::<Vec<_>>();
+        while let Some(id) = pending.pop() {
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if node.kind() == SyntaxNodeKind::CfgSelectBranch {
+                pending.extend(node.children().iter().rev().copied());
+            } else {
+                if node.macro_invocation().is_some_and(|invocation| {
+                    invocation.input().status()
+                        == &MacroInputStatus::Parsed(MacroGrammar::CfgSelect)
+                }) {
+                    pending.extend(node.children().iter().rev().copied());
+                }
+                children.push(node);
+            }
+        }
+        children
+    }
+
     pub(crate) fn new(parts: ParseOutputParts) -> Self {
         Self {
             source: parts.source,

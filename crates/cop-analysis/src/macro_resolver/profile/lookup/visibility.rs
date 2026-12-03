@@ -2,7 +2,7 @@ use cop_syntax::{ItemSyntaxKind, ParseOutput, SyntaxNode, VisibilityKind};
 
 use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode};
 
-use super::MacroLookupContext;
+use super::context::MacroLookupContext;
 
 pub(super) struct MacroVisibility;
 

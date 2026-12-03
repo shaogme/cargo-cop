@@ -1,7 +1,6 @@
 mod builder;
 mod issue_reporter;
 mod lint_attributes;
-mod macro_scan;
 mod node;
 mod scope;
 

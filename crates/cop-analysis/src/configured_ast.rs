@@ -8,12 +8,14 @@ use std::{
 use cop_cargo::TargetContext;
 use cop_cfg::{CfgCondition, CfgExpression};
 use cop_syntax::{
-    AstNodeId, Attribute, CoverageStatus, MacroInputStatus, ParseIssue, ParseOutput, SyntaxNodeKind,
+    AstNodeId, Attribute, CoverageStatus, MacroGrammar, MacroInputStatus, ParseIssue, ParseOutput,
+    SyntaxNodeData, SyntaxNodeKind,
 };
 
 use crate::{
     cfg_eval::{AttributeEffects, CfgDecision, CfgEvaluator},
-    macro_resolver::{MacroResolution, MacroResolver, MacroResolverIndex},
+    macro_resolver::MacroResolverIndex,
+    ResolvedMacroInput,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +24,7 @@ pub enum ConfiguredAstIssueKind {
     MalformedAttribute,
     MalformedCfgExpression,
     OpaqueCfgMacro,
+    CfgSelectNoMatch,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,6 +113,7 @@ pub struct ConfiguredAst {
     range_index: ConfiguredRangeIndex,
     issues: Vec<ConfiguredAstIssue>,
     cfg_macros: Vec<ConfiguredCfgMacro>,
+    resolved_macros: Vec<ResolvedMacroInput>,
     unresolved_cfg_macro_ranges: Vec<Range<usize>>,
     macro_resolver_index: Arc<MacroResolverIndex>,
 }
@@ -332,6 +336,7 @@ impl ConfiguredAst {
         });
         let mut projected = Self::default();
         let mut macro_resolver_index = MacroResolverIndex::default();
+        let mut remaining_branches = BTreeMap::<AstNodeId, CfgCondition>::new();
         for node in output.syntax_nodes() {
             macro_resolver_index.add_node(output, node);
             let parent_inside_macro_input = node
@@ -358,15 +363,54 @@ impl ConfiguredAst {
             };
             let effects = evaluator.evaluate_attributes(attributes, output.source());
             let evaluated_decision = effects.decision.unwrap_or(CfgDecision::True);
-            let local_decision = if effects.malformed {
+            let mut local_decision = if effects.malformed {
                 evaluated_decision.and(CfgDecision::Unknown)
             } else {
                 evaluated_decision
             };
-            let decision = parent_decision.and(local_decision);
-            let effective_condition =
-                merge_condition(parent_condition.clone(), &effects.conditions);
+            let mut conditions = effects.conditions.clone();
             let mut node_issues = Vec::new();
+            if let Some(SyntaxNodeData::CfgSelectBranch(predicate)) = node.data() {
+                let owner = node
+                    .parent()
+                    .expect("branch is owned by a macro invocation");
+                let remaining = remaining_branches
+                    .entry(owner)
+                    .or_insert(CfgCondition::Constant(true));
+                let predicate = predicate
+                    .clone()
+                    .map_or(CfgCondition::Constant(true), CfgCondition::from_expression);
+                let effective = CfgCondition::all([remaining.clone(), predicate.clone()]);
+                *remaining = CfgCondition::all([remaining.clone(), predicate.negate()]);
+                let branch_condition = effective.normalized();
+                let branch_decision = evaluator.evaluate_condition(&branch_condition);
+                local_decision = local_decision.and(branch_decision);
+                conditions.push(branch_condition.clone());
+                let effective_condition = merge_condition(parent_condition.clone(), &conditions);
+                if parent_decision.and(local_decision) == CfgDecision::Unknown
+                    && effective_condition.as_deref().is_some_and(|condition| {
+                        evaluator.evaluate_condition(condition) == CfgDecision::Unknown
+                    })
+                {
+                    node_issues.push(ConfiguredAstIssue {
+                        ast_node_id: node.id(),
+                        kind: ConfiguredAstIssueKind::UnknownCfg,
+                        start: node.start(),
+                        end: node.end(),
+                        condition: Some(branch_condition),
+                        effective_condition,
+                    });
+                }
+            }
+            let effective_condition = merge_condition(parent_condition.clone(), &conditions);
+            let mut decision = parent_decision.and(local_decision);
+            if decision == CfgDecision::Unknown
+                && effective_condition.as_deref().is_some_and(|condition| {
+                    CfgCondition::parse(condition).ok() == Some(CfgCondition::Constant(false))
+                })
+            {
+                decision = CfgDecision::False;
+            }
             if parent_decision != CfgDecision::False {
                 for bounds in &effects.malformed_ranges {
                     node_issues.push(ConfiguredAstIssue {
@@ -427,9 +471,6 @@ impl ConfiguredAst {
             let Some(invocation) = node.macro_invocation() else {
                 continue;
             };
-            let MacroInputStatus::CfgCandidate(candidate) = invocation.input().status() else {
-                continue;
-            };
             if projected
                 .node(invocation_id)
                 .is_none_or(|configured| configured.availability_decision() == CfgDecision::False)
@@ -442,14 +483,25 @@ impl ConfiguredAst {
                 .and_then(|parent| projected.node(parent))
                 .and_then(ConfiguredNode::availability_condition)
                 .map(str::to_owned);
-            let issue = match MacroResolver::resolve(
-                projected.macro_resolver_index(),
-                output,
-                &projected,
-                invocation_id,
-                invocation,
-            ) {
-                MacroResolution::BuiltinCfg => {
+            let issue = match invocation.input().status() {
+                MacroInputStatus::Parsed(MacroGrammar::CfgSelect)
+                    if remaining_branches
+                        .get(&invocation_id)
+                        .is_none_or(|remaining| {
+                            evaluator.evaluate_condition(&remaining.normalized())
+                                == CfgDecision::True
+                        }) =>
+                {
+                    Some(ConfiguredAstIssue {
+                        ast_node_id: invocation_id,
+                        kind: ConfiguredAstIssueKind::CfgSelectNoMatch,
+                        start: invocation.start(),
+                        end: invocation.end(),
+                        condition: None,
+                        effective_condition: parent_condition,
+                    })
+                }
+                MacroInputStatus::CfgCandidate(candidate) => {
                     if let Some(predicate) = candidate.predicate() {
                         let decision = evaluator.evaluate_expression(predicate);
                         let predicate_bounds = candidate.predicate_bounds();
@@ -479,7 +531,14 @@ impl ConfiguredAst {
                         })
                     }
                 }
-                MacroResolution::NonBuiltin | MacroResolution::Ambiguous => {
+                MacroInputStatus::Unbound
+                    if invocation
+                        .path()
+                        .segments()
+                        .last()
+                        .is_some_and(|segment| segment.name() == "cfg")
+                        && !output.issues().is_empty() =>
+                {
                     let bounds = invocation.start()..invocation.end();
                     projected.unresolved_cfg_macro_ranges.push(bounds.clone());
                     Some(ConfiguredAstIssue {
@@ -491,6 +550,7 @@ impl ConfiguredAst {
                         effective_condition: parent_condition,
                     })
                 }
+                _ => None,
             };
             if let Some(issue) = issue {
                 projected.issues.push(issue.clone());
@@ -516,6 +576,14 @@ impl ConfiguredAst {
 
     pub fn issues(&self) -> &[ConfiguredAstIssue] {
         &self.issues
+    }
+
+    pub fn resolved_macros(&self) -> &[ResolvedMacroInput] {
+        &self.resolved_macros
+    }
+
+    pub(crate) fn set_resolved_macros(&mut self, macros: Vec<ResolvedMacroInput>) {
+        self.resolved_macros = macros;
     }
 
     pub fn cfg_macros(&self) -> &[ConfiguredCfgMacro] {

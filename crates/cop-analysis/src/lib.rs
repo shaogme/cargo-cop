@@ -21,6 +21,7 @@ pub use facts::{
     CoverageRegionKind, DeclarationFact, ImplOwnerCandidate, ImplOwnerRecord, ModuleId,
     ReferenceId, ReferenceKind, TypeAliasFact,
 };
+pub use macro_resolver::ResolvedMacroInput;
 pub use module_graph::{ConfiguredAttribute, ModuleNode};
 pub use symbol_index::{
     ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExternalItemIdentity,

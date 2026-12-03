@@ -62,6 +62,16 @@ impl CfgExpression {
             Some(expression) => (expression, absolute_offset + leading + 4),
             None => (trimmed, absolute_offset + leading),
         };
+        Self::parse_expression_at(expression, base_offset)
+    }
+
+    /// Parse a configuration predicate without accepting a `cfg(...)` wrapper.
+    pub fn parse_predicate_at(source: &str, absolute_offset: usize) -> Result<Self, CfgParseError> {
+        let leading = source.len() - source.trim_start().len();
+        Self::parse_expression_at(source.trim(), absolute_offset + leading)
+    }
+
+    fn parse_expression_at(expression: &str, base_offset: usize) -> Result<Self, CfgParseError> {
         let mut parser = ExpressionParser {
             source: expression,
             cursor: 0,
@@ -105,6 +115,9 @@ impl CfgCondition {
 
     pub fn from_expression(expression: CfgExpression) -> Self {
         match expression {
+            CfgExpression::Flag { ref name, .. } if matches!(name.as_str(), "true" | "false") => {
+                Self::Constant(name == "true")
+            }
             CfgExpression::All { expressions, .. } => {
                 Self::all(expressions.into_iter().map(Self::from_expression))
             }
@@ -567,6 +580,13 @@ mod tests {
         let error = CfgExpression::parse_at("not(unix, windows)", prefix.len())
             .expect_err("not 只接受一个参数");
         assert!(error.offset() >= prefix.len());
+    }
+
+    #[test]
+    fn predicate_parser_does_not_accept_cfg_attribute_wrappers() {
+        assert!(CfgExpression::parse_predicate_at("unix", 0).is_ok());
+        assert!(CfgExpression::parse_predicate_at("cfg(unix)", 0).is_err());
+        assert!(CfgExpression::parse_at("cfg(unix)", 0).is_ok());
     }
 
     #[test]

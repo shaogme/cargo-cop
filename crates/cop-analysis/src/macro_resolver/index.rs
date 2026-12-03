@@ -80,10 +80,6 @@ impl MacroResolverIndex {
         self.inherited_macro_use = inherited_macro_use;
     }
 
-    pub(super) fn inherited_macro_use(&self) -> bool {
-        self.inherited_macro_use
-    }
-
     pub(crate) fn set_inherited_macro_definitions(
         &mut self,
         inherited_macro_definitions: BTreeSet<String>,
@@ -125,7 +121,7 @@ impl MacroResolverIndex {
         {
             entries
                 .definitions
-                .entry(definition.name().to_owned())
+                .entry(Self::identifier_name(definition.name()).to_owned())
                 .or_default()
                 .push((definition.start(), node.id()));
         }
@@ -289,5 +285,9 @@ impl MacroResolverIndex {
             }
         }
         Some(path)
+    }
+
+    fn identifier_name(name: &str) -> &str {
+        name.strip_prefix("r#").unwrap_or(name)
     }
 }

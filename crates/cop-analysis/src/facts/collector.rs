@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, ops::Range};
 
 use cop_syntax::{
     AstNodeId, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    MacroInputStatus, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind,
-    TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, WherePredicateKind,
+    MacroInputLimit, MacroInputStatus, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode,
+    SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind,
+    WherePredicateKind,
 };
 
 use crate::{CfgDecision, ModuleNode, PathNamespace};
@@ -214,10 +215,19 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 .and_then(SyntaxNode::macro_invocation)
                 .map(|invocation| invocation.input().status());
             return match status {
-                Some(MacroInputStatus::ParsedWithProfile(_)) => {
-                    TypedSyntaxOwnership::KnownMacroFragment
-                }
-                Some(MacroInputStatus::Opaque) => TypedSyntaxOwnership::OpaqueMacroInput,
+                Some(
+                    MacroInputStatus::Parsed(_)
+                    | MacroInputStatus::Limited(MacroInputLimit::SourceExpansion),
+                ) => TypedSyntaxOwnership::KnownMacroFragment,
+                Some(
+                    MacroInputStatus::Unbound
+                    | MacroInputStatus::InvalidGrammar
+                    | MacroInputStatus::Limited(
+                        MacroInputLimit::AssemblyOperand
+                        | MacroInputLimit::CompilerVersion
+                        | MacroInputLimit::Target,
+                    ),
+                ) => TypedSyntaxOwnership::OpaqueMacroInput,
                 Some(MacroInputStatus::CfgCandidate(_)) => TypedSyntaxOwnership::CfgCandidateInput,
                 None => TypedSyntaxOwnership::UnresolvedMacroInput,
             };
