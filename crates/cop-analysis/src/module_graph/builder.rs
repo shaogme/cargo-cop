@@ -437,7 +437,7 @@ impl<'a> GraphBuilder<'a> {
             self.issues
                 .report_configured_ast_issues(&scope, configured_ast)?;
             self.issues
-                .report_unbound_item_macros(&scope, configured_ast)?;
+                .report_item_macro_expansion_coverage(&scope, configured_ast)?;
         }
         Ok(())
     }

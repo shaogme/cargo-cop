@@ -1,9 +1,10 @@
 use cop_syntax::{
     AttributeMetaArgument, AttributeMetaValueKind, CoverageStatus, ExpressionSyntax,
     ExpressionSyntaxKind, ForeignItemSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    LiteralKind, MacroInputStatus, ParseIssueCode, ParseIssueKind, ParseOptions, ParseOutput,
-    PatternSyntaxKind, RustParser, SourceFile, SyntaxNodeKind, TypeSyntaxKind, UnaryOperator,
-    VisibilityKind,
+    LiteralKind, LocalMacroBinding, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionId,
+    MacroDefinitionState, MacroInputBinding, MacroInputStatus, ParseIssueCode, ParseIssueKind,
+    ParseOptions, ParseOutput, PatternSyntaxKind, RustEdition, RustParser, SourceFile,
+    SyntaxNodeKind, TypeSyntaxKind, UnaryOperator, VisibilityKind,
 };
 
 struct UnaryExpressionInfo<'a> {
@@ -18,6 +19,1185 @@ fn parse(source: &str, edition: &str) -> ParseOutput {
         ParseOptions::new(edition),
     )
     .expect("catalog messages render")
+}
+
+fn parse_with_local_binding(
+    source: &str,
+    call_edition: &str,
+    definition_edition: RustEdition,
+    macro_name: &str,
+) -> ParseOutput {
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/local_macro.rs", source),
+        ParseOptions::new(call_edition),
+    )
+    .expect("catalog messages render");
+    let definition = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) if definition.name() == macro_name => {
+                Some(definition)
+            }
+            _ => None,
+        })
+        .expect("macro definition");
+    let binding = LocalMacroBinding::new(
+        MacroDefinitionId::new(0, definition.start()..definition.end()),
+        definition.state(),
+        definition_edition,
+        definition.arms().to_vec(),
+    );
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter(|invocation| {
+            invocation.path().segments().last().is_some_and(|segment| {
+                segment.name().strip_prefix("r#").unwrap_or(segment.name()) == macro_name
+            })
+        })
+        .map(|invocation| {
+            MacroInputBinding::local_matcher(invocation.start()..invocation.end(), binding.clone())
+        })
+        .collect();
+    RustParser::parse(
+        SourceFile::new("src/local_macro.rs", source),
+        ParseOptions::new(call_edition).with_macro_input_bindings(bindings),
+    )
+    .expect("catalog messages render")
+}
+
+#[test]
+fn local_macro_matcher_keeps_arms_captures_and_trailing_separator_semantics() {
+    let source = "macro_rules! local { ($token:tt) => { $token }; ($($name:ident),*) => {} }\nlocal!(answer);\nlocal!(one, two);\nlocal!(one,);\n";
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021"),
+    )
+    .expect("catalog messages render");
+    let definition = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("macro definition");
+
+    assert_eq!(definition.state(), MacroDefinitionState::Usable);
+    assert_eq!(definition.arms().len(), 2);
+    assert_eq!(definition.arms()[0].matcher().len(), 1);
+    assert_eq!(definition.arms()[1].matcher().len(), 1);
+    assert!(
+        definition.arms()[0].transcriber_bounds().start
+            < definition.arms()[0].transcriber_bounds().end
+    );
+
+    let local_definition = LocalMacroBinding::new(
+        MacroDefinitionId::new(0, definition.start()..definition.end()),
+        definition.state(),
+        RustEdition::E2021,
+        definition.arms().to_vec(),
+    );
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            MacroInputBinding::local_matcher(
+                invocation.start()..invocation.end(),
+                local_definition.clone(),
+            )
+        })
+        .collect();
+    let parsed = RustParser::parse(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021").with_macro_input_bindings(bindings),
+    )
+    .expect("catalog messages render");
+    let statuses = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status().clone())
+        .collect::<Vec<_>>();
+
+    assert!(matches!(
+        &statuses[0],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            arm_index: 0,
+            captures,
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        }) if captures[0].name() == "token" && captures[0].occurrences().len() == 1
+    ));
+    assert!(matches!(
+        &statuses[1],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            arm_index: 1,
+            captures,
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        }) if captures[0].name() == "name"
+            && captures[0].occurrences().len() == 2
+            && captures[0].occurrences()[0].repetition_path() == [0]
+            && captures[0].occurrences()[1].repetition_path() == [1]
+    ));
+    assert_eq!(
+        statuses[2],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+}
+
+#[test]
+fn failed_tail_fragment_allows_later_matcher_arms() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! fallback { ($value:expr) => {}; ($token:tt) => {}; }\nfallback!(=>);\n",
+        "2021",
+        RustEdition::E2021,
+        "fallback",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert!(matches!(
+        status,
+        Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            arm_index: 1,
+            captures,
+            ..
+        })) if captures.first().is_some_and(|capture| capture.name() == "token")
+    ));
+}
+
+#[test]
+fn local_macro_matcher_stops_at_its_operation_budget() {
+    let arguments = "value ".repeat(100_001);
+    let source =
+        format!("macro_rules! bounded {{ ($($token:tt)*) => {{}} }}\nbounded!({arguments});\n");
+    let parsed = parse_with_local_binding(&source, "2021", RustEdition::E2021, "bounded");
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert_eq!(
+        status,
+        Some(&MacroInputStatus::LocalMatcher(
+            LocalMacroMatch::BudgetExceeded
+        ))
+    );
+}
+
+#[test]
+fn local_macro_matcher_accepts_any_outer_delimiter_and_tracks_optional_repetitions() {
+    let delimiters = parse_with_local_binding(
+        "macro_rules! nested { (($value:tt)) => {}; }\n\
+         nested!((one));\n\
+         nested![(two)];\n\
+         nested!{(three)};\n\
+         nested!{[four]};\n",
+        "2021",
+        RustEdition::E2021,
+        "nested",
+    );
+    let delimiter_statuses = delimiters
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .collect::<Vec<_>>();
+    assert_eq!(delimiter_statuses.len(), 4);
+    assert!(delimiter_statuses[..3].iter().all(|status| matches!(
+        status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+    )));
+    assert_eq!(
+        delimiter_statuses[3],
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+
+    let optional = parse_with_local_binding(
+        "macro_rules! optional { ($(some $value:ident)? tail) => {}; }\n\
+         optional!(tail);\n\
+         optional!(some value tail);\n\
+         optional!(some one some two tail);\n",
+        "2021",
+        RustEdition::E2021,
+        "optional",
+    );
+    let optional_statuses = optional
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .collect::<Vec<_>>();
+    assert_eq!(optional_statuses.len(), 3);
+    assert!(matches!(
+        optional_statuses[0],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. })
+            if captures.is_empty()
+    ));
+    assert!(matches!(
+        optional_statuses[1],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. })
+            if captures.len() == 1
+                && captures[0].occurrences().len() == 1
+                && captures[0].occurrences()[0].repetition_path() == [0]
+    ));
+    assert_eq!(
+        optional_statuses[2],
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+}
+
+#[test]
+fn local_macro_expression_capture_stays_inside_its_nested_delimiter_scope() {
+    let source =
+        "macro_rules! nested_expr { (($value:expr)) => {}; }\nnested_expr!((left + right));\n";
+    let parsed = parse_with_local_binding(source, "2021", RustEdition::E2021, "nested_expr");
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .expect("nested expression invocation");
+    let MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) = status else {
+        panic!("nested matcher should match: {status:?}");
+    };
+    let occurrence = captures[0].occurrences()[0].bounds();
+
+    assert_eq!(source.get(occurrence.clone()), Some("left + right"));
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.expression_syntax().is_some_and(|expression| {
+            matches!(expression.kind(), ExpressionSyntaxKind::Binary { .. })
+                && expression.bounds() == occurrence
+        })
+    }));
+}
+
+#[test]
+fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() {
+    let item_source =
+        "macro_rules! take_item { ($item:item) => {}; }\ntake_item!(struct Captured;);\n";
+    let item_parsed =
+        parse_with_local_binding(item_source, "2021", RustEdition::E2021, "take_item");
+    let item_status = item_parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .expect("item fragment invocation");
+    assert!(matches!(
+        item_status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+    assert!(item_parsed.syntax_nodes().iter().any(|node| {
+        matches!(node.item_syntax().map(|item| item.kind()), Some(ItemSyntaxKind::Struct(Some(name))) if name == "Captured")
+    }));
+
+    let statement_source =
+        "macro_rules! take_stmt { ($statement:stmt) => {}; }\ntake_stmt!(let value = 1;);\n";
+    let statement_parsed =
+        parse_with_local_binding(statement_source, "2021", RustEdition::E2021, "take_stmt");
+    let statement_status = statement_parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .expect("statement fragment invocation");
+    assert!(matches!(
+        statement_status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+    assert!(statement_parsed.syntax_nodes().iter().any(|node| {
+        node.statement_kind().is_some()
+            && statement_source
+                .get(node.start()..node.end())
+                .is_some_and(|text| text == "let value = 1;")
+    }));
+
+    let meta_source =
+        "macro_rules! take_meta { ($metadata:meta) => {}; }\ntake_meta!(feature = \"demo\");\n";
+    let meta_parsed =
+        parse_with_local_binding(meta_source, "2021", RustEdition::E2021, "take_meta");
+    assert!(meta_parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .is_some_and(|invocation| matches!(
+            invocation.input().status(),
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                capture_coverage: MacroCaptureCoverage::Complete,
+                ..
+            })
+        )));
+
+    let visibility_source =
+        "macro_rules! take_visibility { ($visibility:vis $name:ident) => {}; }\ntake_visibility!(item);\n";
+    let visibility_parsed = parse_with_local_binding(
+        visibility_source,
+        "2021",
+        RustEdition::E2021,
+        "take_visibility",
+    );
+    let visibility_status = visibility_parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .expect("visibility fragment invocation");
+    let MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) =
+        visibility_status
+    else {
+        panic!("empty visibility should match: {visibility_status:?}");
+    };
+    assert!(captures
+        .iter()
+        .find(|capture| capture.name() == "visibility")
+        .is_some_and(|capture| capture.occurrences()[0].bounds().is_empty()));
+}
+
+#[test]
+fn local_macro_nested_repetitions_keep_each_occurrence_path() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! nested { ($( $($name:ident),* );*) => {}; }\n\
+         nested!(first, second; third, fourth);\n",
+        "2021",
+        RustEdition::E2021,
+        "nested",
+    );
+    let capture = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .and_then(|invocation| match invocation.input().status() {
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => {
+                captures.first()
+            }
+            _ => None,
+        })
+        .expect("nested repetition capture");
+
+    assert_eq!(capture.occurrences().len(), 4);
+    assert_eq!(
+        capture
+            .occurrences()
+            .iter()
+            .map(|occurrence| occurrence.repetition_path().to_vec())
+            .collect::<Vec<_>>(),
+        vec![vec![0, 0], vec![0, 1], vec![1, 0], vec![1, 1]]
+    );
+}
+
+#[test]
+fn local_literal_fragment_captures_an_optional_negative_sign() {
+    let source = "macro_rules! literal_value { ($value:literal) => {} }\nliteral_value!(-1);\n";
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021"),
+    )
+    .expect("catalog messages render");
+    let definition = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("macro definition");
+    let binding = LocalMacroBinding::new(
+        MacroDefinitionId::new(0, definition.start()..definition.end()),
+        definition.state(),
+        RustEdition::E2021,
+        definition.arms().to_vec(),
+    );
+    let call = structural
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("macro invocation");
+    let parsed = RustParser::parse(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021").with_macro_input_bindings(vec![
+            MacroInputBinding::local_matcher(call.start()..call.end(), binding),
+        ]),
+    )
+    .expect("catalog messages render");
+    let capture_bounds = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .and_then(|invocation| match invocation.input().status() {
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => captures
+                .first()
+                .map(|capture| capture.occurrences()[0].bounds()),
+            _ => None,
+        })
+        .expect("literal capture");
+
+    assert_eq!(
+        parsed
+            .source()
+            .slice(capture_bounds.start, capture_bounds.end)
+            .expect("capture source range"),
+        "-1"
+    );
+}
+
+#[test]
+fn local_matcher_compares_exact_tokens_and_accepts_keyword_ident_fragments() {
+    let source = "macro_rules! token_match { (1) => {} }\n\
+                 macro_rules! keyword_ident { ($name:ident) => {} }\n\
+                 token_match!(2);\n\
+                 token_match!(1);\n\
+                 keyword_ident!(async);\n\
+                 keyword_ident!(_);\n";
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021"),
+    )
+    .expect("catalog messages render");
+    let definitions = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .filter_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some((
+                definition.name().to_owned(),
+                LocalMacroBinding::new(
+                    MacroDefinitionId::new(0, definition.start()..definition.end()),
+                    definition.state(),
+                    RustEdition::E2021,
+                    definition.arms().to_vec(),
+                ),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let bindings = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            let name = invocation
+                .path()
+                .segments()
+                .last()
+                .expect("macro name")
+                .name();
+            MacroInputBinding::local_matcher(
+                invocation.start()..invocation.end(),
+                definitions
+                    .iter()
+                    .find(|(definition_name, _)| definition_name == name)
+                    .map(|(_, binding)| binding.clone())
+                    .expect("matching macro definition"),
+            )
+        })
+        .collect();
+    let parsed = RustParser::parse(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021").with_macro_input_bindings(bindings),
+    )
+    .expect("catalog messages render");
+    let statuses = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status().clone())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        statuses[0],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+    assert!(matches!(
+        statuses[1],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+    ));
+    assert!(matches!(
+        statuses[2],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+    ));
+    assert_eq!(
+        statuses[3],
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+}
+
+#[test]
+fn local_ident_and_literal_fragments_cover_special_and_boolean_tokens() {
+    let identifier = parse_with_local_binding(
+        "macro_rules! identifier { ($value:ident) => {} }\nidentifier!($crate);\n",
+        "2021",
+        RustEdition::E2021,
+        "identifier",
+    );
+    let identifier_capture = identifier
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .and_then(|invocation| match invocation.input().status() {
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => captures
+                .first()?
+                .occurrences()
+                .first()
+                .map(|capture| capture.bounds()),
+            _ => None,
+        })
+        .expect("$crate identifier capture");
+    assert_eq!(
+        identifier
+            .source()
+            .slice(identifier_capture.start, identifier_capture.end),
+        Some("$crate")
+    );
+
+    let literal = parse_with_local_binding(
+        "macro_rules! literal { ($value:literal) => {} }\nliteral!(true);\n",
+        "2021",
+        RustEdition::E2021,
+        "literal",
+    );
+    assert!(matches!(
+        literal
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| node.macro_invocation())
+            .map(|invocation| invocation.input().status()),
+        Some(MacroInputStatus::LocalMatcher(
+            LocalMacroMatch::Matched { .. }
+        ))
+    ));
+}
+
+#[test]
+fn local_expression_type_and_pattern_captures_build_scoped_syntax_nodes() {
+    let source = "macro_rules! inspect { ($value:expr, $ty:ty, $pat:pat) => {} }\ninspect!(call!(), Option<u8>, Some(value));\n";
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021"),
+    )
+    .expect("catalog messages render");
+    let definition = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("macro definition");
+    let binding = LocalMacroBinding::new(
+        MacroDefinitionId::new(0, definition.start()..definition.end()),
+        definition.state(),
+        RustEdition::E2021,
+        definition.arms().to_vec(),
+    );
+    let invocation = structural
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("macro invocation");
+    let parsed = RustParser::parse(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021").with_macro_input_bindings(vec![
+            MacroInputBinding::local_matcher(invocation.start()..invocation.end(), binding),
+        ]),
+    )
+    .expect("catalog messages render");
+    let matched_captures = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .and_then(|invocation| match invocation.input().status() {
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                captures,
+                capture_coverage: MacroCaptureCoverage::Complete,
+                ..
+            }) => Some(captures),
+            _ => None,
+        })
+        .expect("local matcher should parse its common fragments");
+
+    assert_eq!(matched_captures.len(), 3);
+    let mut captured_sources = matched_captures
+        .iter()
+        .map(|capture| {
+            parsed
+                .source()
+                .slice(
+                    capture.occurrences()[0].bounds().start,
+                    capture.occurrences()[0].bounds().end,
+                )
+                .expect("capture source range")
+        })
+        .collect::<Vec<_>>();
+    captured_sources.sort_unstable();
+    assert_eq!(captured_sources, ["Option<u8>", "Some(value)", "call!()"]);
+    assert_eq!(
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter(|node| node.macro_capture().is_some())
+            .count(),
+        3
+    );
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.macro_invocation().is_some_and(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "call")
+        })
+    }));
+    assert!(parsed
+        .syntax_nodes()
+        .iter()
+        .any(|node| node.expression_syntax().is_some()));
+    assert!(parsed
+        .syntax_nodes()
+        .iter()
+        .any(|node| node.type_syntax().is_some()));
+    assert!(
+        parsed
+            .syntax_nodes()
+            .iter()
+            .any(|node| node.pattern_syntax().is_some()),
+        "{:?}",
+        parsed.issues()
+    );
+}
+
+#[test]
+fn unseparated_repetition_reports_rust_style_local_ambiguity() {
+    let source =
+        "macro_rules! ambiguous { ($($item:ident)* $tail:ident) => {} }\nambiguous!(value);\n";
+    let structural = RustParser::parse_structure(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021"),
+    )
+    .expect("catalog messages render");
+    let definition = structural
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("macro definition");
+    assert_eq!(definition.state(), MacroDefinitionState::Usable);
+    let binding = LocalMacroBinding::new(
+        MacroDefinitionId::new(0, definition.start()..definition.end()),
+        definition.state(),
+        RustEdition::E2021,
+        definition.arms().to_vec(),
+    );
+    let invocation = structural
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("macro invocation");
+    let parsed = RustParser::parse(
+        SourceFile::new("src/lib.rs", source),
+        ParseOptions::new("2021").with_macro_input_bindings(vec![
+            MacroInputBinding::local_matcher(invocation.start()..invocation.end(), binding),
+        ]),
+    )
+    .expect("catalog messages render");
+
+    assert_eq!(
+        parsed
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| node.macro_invocation())
+            .map(|invocation| invocation.input().status()),
+        Some(&MacroInputStatus::LocalMatcher(LocalMacroMatch::Ambiguous))
+    );
+}
+
+#[test]
+fn separated_repetition_checks_start_token_ambiguity() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! ambiguous { ($( $value:ident ),* foo) => {}; }\nambiguous!(foo);\n",
+        "2021",
+        RustEdition::E2021,
+        "ambiguous",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert_eq!(
+        status,
+        Some(&MacroInputStatus::LocalMatcher(LocalMacroMatch::Ambiguous))
+    );
+}
+
+#[test]
+fn expression_repetition_does_not_claim_a_semicolon_start() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! expression_repeat { ($($expression:expr)* ;) => {} }\n\
+         expression_repeat!(;);\n",
+        "2021",
+        RustEdition::E2021,
+        "expression_repeat",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert!(matches!(
+        status,
+        Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            arm_index: 0,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn macro_matcher_follow_sets_use_the_definition_edition() {
+    let modern = parse(
+        "macro_rules! bad_expr_follow { ($value:expr [token]) => {} }\n\
+         macro_rules! bad_pat_follow { ($value:pat | $other:pat) => {} }\n",
+        "2021",
+    );
+    let legacy = parse(
+        "macro_rules! legacy_pat_follow { ($value:pat | $other:pat) => {} }\n",
+        "2018",
+    );
+    let state = |output: &ParseOutput, name: &str| {
+        output
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.item_syntax())
+            .find_map(|item| match item.kind() {
+                ItemSyntaxKind::MacroDefinition(definition) if definition.name() == name => {
+                    Some(definition.state())
+                }
+                _ => None,
+            })
+            .expect("macro definition")
+    };
+
+    assert_eq!(
+        state(&modern, "bad_expr_follow"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state(&modern, "bad_pat_follow"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state(&legacy, "legacy_pat_follow"),
+        MacroDefinitionState::Usable
+    );
+}
+
+#[test]
+fn matcher_follow_validation_separates_enforced_rules_from_reference_invariants() {
+    let parsed = parse(
+        "macro_rules! adjacent_expr { ($($value:expr)*) => {} }\n\
+         macro_rules! expression_2021 { ($value:expr_2021 =>) => {} }\n\
+         macro_rules! pat_param_pipe { ($value:pat_param | $next:pat_param) => {} }\n\
+         macro_rules! type_bracket { ($value:ty [tail]) => {} }\n\
+         macro_rules! path_colon { ($value:path : tail) => {} }\n\
+         macro_rules! visibility_pointer_start { ($value:vis * $next:ty) => {} }\n\
+         macro_rules! visibility_qualified_type_start { ($value:vis < $next:ty) => {} }\n\
+         macro_rules! visibility_question { ($value:vis ? $next:ty) => {} }\n\
+         macro_rules! visibility_lifetime { ($value:vis 'a $next:ty) => {} }\n\
+         macro_rules! visibility_greater { ($value:vis > $next:ty) => {} }\n\
+         macro_rules! visibility_shift_right { ($value:vis >> $next:ty) => {} }\n\
+         macro_rules! bad_type_follow { ($value:ty < tail) => {} }\n\
+         macro_rules! bad_visibility_follow { ($value:vis priv $next:ty) => {} }\n",
+        "2021",
+    );
+    let state_for = |name: &str| {
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.item_syntax())
+            .find_map(|item| match item.kind() {
+                ItemSyntaxKind::MacroDefinition(definition) if definition.name() == name => {
+                    Some(definition.state())
+                }
+                _ => None,
+            })
+            .expect("macro definition")
+    };
+
+    for name in [
+        "adjacent_expr",
+        "expression_2021",
+        "pat_param_pipe",
+        "type_bracket",
+        "path_colon",
+        "visibility_pointer_start",
+        "visibility_qualified_type_start",
+        "visibility_question",
+        "visibility_lifetime",
+        "visibility_greater",
+        "visibility_shift_right",
+    ] {
+        assert_ne!(state_for(name), MacroDefinitionState::Invalid, "{name}");
+    }
+    assert_eq!(state_for("bad_type_follow"), MacroDefinitionState::Invalid);
+    assert_eq!(
+        state_for("bad_visibility_follow"),
+        MacroDefinitionState::Invalid
+    );
+
+    for (name, input) in [
+        ("visibility_question", "? u8"),
+        ("visibility_lifetime", "'a u8"),
+        ("visibility_greater", "> u8"),
+        ("visibility_shift_right", ">> u8"),
+    ] {
+        let source = format!(
+            "macro_rules! {name} {{ ($value:vis {} $next:ty) => {{}} }}\n{name}!({input});\n",
+            match name {
+                "visibility_question" => "?",
+                "visibility_lifetime" => "'a",
+                "visibility_greater" => ">",
+                _ => ">>",
+            }
+        );
+        let parsed = parse_with_local_binding(&source, "2021", RustEdition::E2021, name);
+        let status = parsed
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| {
+                node.macro_invocation()
+                    .map(|invocation| invocation.input().status())
+            })
+            .expect("visibility macro invocation");
+        assert!(
+            matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+            ),
+            "{name}: {status:?}"
+        );
+    }
+}
+
+#[test]
+fn local_macro_capture_coverage_tracks_invalid_syntax_and_definition_edition() {
+    let invalid_expression = parse_with_local_binding(
+        "macro_rules! expression { ($value:expr) => {} }\nexpression!(let value =);\n",
+        "2021",
+        RustEdition::E2021,
+        "expression",
+    );
+    let invalid_capture = invalid_expression
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("expression invocation")
+        .input()
+        .status();
+    assert!(matches!(
+        invalid_capture,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Invalid,
+            ..
+        })
+    ));
+    assert!(invalid_expression
+        .issues()
+        .iter()
+        .any(|issue| issue.code() == ParseIssueCode::LocalMacroCaptureInvalid));
+
+    let underscore_expression =
+        "macro_rules! expression { ($value:expr) => {} }\nexpression!(_);\n";
+    let legacy_expression = parse_with_local_binding(
+        underscore_expression,
+        "2024",
+        RustEdition::E2021,
+        "expression",
+    );
+    let modern_expression = parse_with_local_binding(
+        underscore_expression,
+        "2024",
+        RustEdition::E2024,
+        "expression",
+    );
+    let expr_2021 = parse_with_local_binding(
+        "macro_rules! expression { ($value:expr_2021) => {} }\nexpression!(_);\n",
+        "2024",
+        RustEdition::E2024,
+        "expression",
+    );
+    for (output, expected) in [
+        (&legacy_expression, MacroCaptureCoverage::Invalid),
+        (&modern_expression, MacroCaptureCoverage::Complete),
+        (&expr_2021, MacroCaptureCoverage::Invalid),
+    ] {
+        let status = output
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| node.macro_invocation())
+            .expect("expression invocation")
+            .input()
+            .status();
+        assert!(matches!(
+            status,
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                capture_coverage,
+                ..
+            }) if *capture_coverage == expected
+        ));
+    }
+
+    let or_pattern = "macro_rules! pattern { ($value:pat) => {} }\npattern!(A | B);\n";
+    for (definition_edition, expected) in [
+        (RustEdition::E2018, MacroCaptureCoverage::Invalid),
+        (RustEdition::E2021, MacroCaptureCoverage::Complete),
+    ] {
+        let output = parse_with_local_binding(or_pattern, "2021", definition_edition, "pattern");
+        let status = output
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| node.macro_invocation())
+            .expect("pattern invocation")
+            .input()
+            .status();
+        assert!(matches!(
+            status,
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                capture_coverage,
+                ..
+            }) if *capture_coverage == expected
+        ));
+    }
+}
+
+#[test]
+fn block_fragment_rejects_block_inner_attributes() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! block { ($value:block) => {} }\nblock!({ #![allow(dead_code)] });\n",
+        "2021",
+        RustEdition::E2021,
+        "block",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("block invocation")
+        .input()
+        .status();
+
+    assert!(matches!(
+        status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Invalid,
+            ..
+        })
+    ));
+    assert!(parsed
+        .issues()
+        .iter()
+        .any(|issue| issue.code() == ParseIssueCode::LocalMacroCaptureInvalid));
+}
+
+#[test]
+fn malformed_macro_definition_keeps_its_name_and_recovers_known_siblings() {
+    let parsed = parse("macro_rules! broken { () {} }\nfn later() {}\n", "2021");
+    let definition = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("malformed macro definition remains indexed");
+
+    assert_eq!(definition.name(), "broken");
+    assert_eq!(definition.state(), MacroDefinitionState::Invalid);
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        matches!(
+            node.item_syntax().map(|item| item.kind()),
+            Some(ItemSyntaxKind::Function { name: Some(name), .. }) if name == "later"
+        )
+    }));
+    assert!(parsed
+        .issues()
+        .iter()
+        .any(|issue| issue.code() == ParseIssueCode::LocalMacroDefinitionMalformed));
+}
+
+#[test]
+fn unclosed_macro_definition_does_not_guess_a_sibling_recovery_boundary() {
+    let parsed = parse(
+        "macro_rules! broken { ($value:tt => {}\nfn later() {}\n",
+        "2021",
+    );
+    let definition = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("malformed macro definition remains indexed");
+
+    assert_eq!(definition.name(), "broken");
+    assert_eq!(definition.state(), MacroDefinitionState::Incomplete);
+    assert!(!parsed.syntax_nodes().iter().any(|node| {
+        matches!(
+            node.item_syntax().map(|item| item.kind()),
+            Some(ItemSyntaxKind::Function { name: Some(name), .. }) if name == "later"
+        )
+    }));
+    assert!(parsed.issues().iter().any(|issue| {
+        issue.code() == ParseIssueCode::LocalMacroDefinitionMalformed && issue.boundary_unknown()
+    }));
+}
+
+#[test]
+fn macro_definition_without_a_body_keeps_the_remaining_source_opaque() {
+    let source = "macro_rules! broken fn later() {}\n";
+    let parsed = parse(source, "2021");
+    let definition = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.item_syntax())
+        .find_map(|item| match item.kind() {
+            ItemSyntaxKind::MacroDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .expect("malformed macro definition remains indexed");
+
+    assert_eq!(definition.name(), "broken");
+    assert_eq!(definition.state(), MacroDefinitionState::Incomplete);
+    assert!(source[definition.start()..definition.end()].contains("fn later() {}"));
+    assert!(!parsed.syntax_nodes().iter().any(|node| {
+        matches!(
+            node.item_syntax().map(|item| item.kind()),
+            Some(ItemSyntaxKind::Function { name: Some(name), .. }) if name == "later"
+        )
+    }));
+    assert!(parsed.issues().iter().any(|issue| {
+        issue.code() == ParseIssueCode::LocalMacroDefinitionMalformed && issue.boundary_unknown()
+    }));
+}
+
+#[test]
+fn macro_definition_parentheses_and_brackets_require_a_trailing_semicolon() {
+    let parsed = parse(
+        "macro_rules! parenthesized_missing ( () => {} )\n\
+         macro_rules! bracketed_missing [ () => {} ]\n\
+         macro_rules! parenthesized_terminated ( () => {} );\n\
+         macro_rules! bracketed_terminated [ () => {} ];\n\
+         macro_rules! braced_without_semicolon { () => {} }\n",
+        "2021",
+    );
+    let state_for = |name: &str| {
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.item_syntax())
+            .find_map(|item| match item.kind() {
+                ItemSyntaxKind::MacroDefinition(definition) if definition.name() == name => {
+                    Some(definition.state())
+                }
+                _ => None,
+            })
+            .expect("macro definition")
+    };
+
+    assert_eq!(
+        state_for("parenthesized_missing"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state_for("bracketed_missing"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state_for("parenthesized_terminated"),
+        MacroDefinitionState::Usable
+    );
+    assert_eq!(
+        state_for("bracketed_terminated"),
+        MacroDefinitionState::Usable
+    );
+    assert_eq!(
+        state_for("braced_without_semicolon"),
+        MacroDefinitionState::Usable
+    );
+}
+
+#[test]
+fn local_macro_definition_rejects_invalid_matcher_bindings_and_arm_boundaries() {
+    let parsed = parse(
+        "macro_rules! missing_separator { ($left:tt) => {} ($right:tt) => {} }\n\
+         macro_rules! duplicate_binding { ($value:tt $value:tt) => {} }\n\
+         macro_rules! crate_metavariable { ($crate:ident) => {} }\n\
+         macro_rules! dollar_repetition_separator { ($($value:tt)$*) => {} }\n\
+         macro_rules! empty_repetition { ($(,)* ) => {} }\n\
+         macro_rules! valid_arms { ($left:tt) => {}; ($right:tt) => {} }\n\
+         macro_rules! comma_arms { () => {}, (x) => {} }\n",
+        "2021",
+    );
+    let state_for = |name: &str| {
+        parsed
+            .syntax_nodes()
+            .iter()
+            .filter_map(|node| node.item_syntax())
+            .find_map(|item| match item.kind() {
+                ItemSyntaxKind::MacroDefinition(definition) if definition.name() == name => {
+                    Some(definition.state())
+                }
+                _ => None,
+            })
+            .expect("macro definition")
+    };
+
+    assert_eq!(
+        state_for("missing_separator"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state_for("duplicate_binding"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state_for("crate_metavariable"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(
+        state_for("dollar_repetition_separator"),
+        MacroDefinitionState::Invalid
+    );
+    assert_eq!(state_for("empty_repetition"), MacroDefinitionState::Usable);
+    assert_eq!(state_for("valid_arms"), MacroDefinitionState::Usable);
+    assert_eq!(state_for("comma_arms"), MacroDefinitionState::Invalid);
 }
 
 #[test]

@@ -4,6 +4,7 @@ mod factory;
 mod item;
 mod kind;
 mod macro_input;
+mod macro_matcher;
 mod syntax;
 
 pub use attribute::{Attribute, AttributeMeta, AttributeMetaValue};
@@ -11,8 +12,13 @@ pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMet
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
-    AssemblyMacroKind, CfgCandidate, MacroGrammar, MacroInput, MacroInputBinding, MacroInputLimit,
-    MacroInputStatus, MacroTokenTree,
+    AssemblyMacroKind, CfgCandidate, LocalMacroBinding, MacroGrammar, MacroInput,
+    MacroInputBinding, MacroInputLimit, MacroInputStatus, MacroTokenTree,
+};
+pub use macro_matcher::{
+    LocalMacroMatch, MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
+    MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState, MacroFragmentSpecifier,
+    MacroMatcherElement, MacroRepetitionOperator,
 };
 pub use syntax::{
     ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,
@@ -31,6 +37,7 @@ pub(crate) use kind::{
     ExternBlockItem, ExternCrateItem, FunctionItem, ImplItem, ItemKind, ModuleItem,
     NamedDeclaration, Parameter, TraitItem,
 };
+pub(crate) use macro_matcher::MacroDefinitionArmParts;
 pub(crate) use syntax::GenericParameterParts;
 
 use std::{borrow::Cow, ops::Range};
@@ -88,6 +95,16 @@ pub enum ParseIssueCode {
     DynamicMacroInput,
     UnsupportedAssemblyOperand,
     UnavailableMacroPath,
+    LocalMacroDefinitionMalformed,
+    LocalMacroDefinitionUnsupported,
+    LocalMacroIdentityUncertain,
+    LocalMacroMatchLimited,
+    LocalMacroNoArm,
+    LocalMacroAmbiguous,
+    LocalMacroBudgetExceeded,
+    LocalMacroCaptureUnsupported,
+    LocalMacroCaptureInvalid,
+    LocalMacroInputMalformed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -125,6 +142,7 @@ pub enum SyntaxNodeKind {
     Closure,
     Macro,
     MacroInput,
+    MacroCapture,
     MacroLiteral,
     CfgSelectBranch,
     ThreadLocalDeclaration,
@@ -178,6 +196,7 @@ pub enum ItemSyntaxKind {
     },
     Impl,
     Macro(MacroInvocation),
+    MacroCapture(MacroCaptureNode),
     MacroDefinition(MacroDefinition),
     Other,
 }
@@ -222,6 +241,7 @@ pub enum SyntaxNodeData {
     WhereClause(WhereClauseSyntax),
     WherePredicate(WherePredicateSyntax),
     Macro(MacroInvocation),
+    MacroCapture(MacroCaptureNode),
     CfgSelectBranch(Option<CfgExpression>),
     ThreadLocalDeclaration {
         visibility: Visibility,
@@ -523,6 +543,13 @@ impl SyntaxNode {
     pub fn macro_invocation(&self) -> Option<&MacroInvocation> {
         match self.data.as_ref()? {
             SyntaxNodeData::Macro(invocation) => Some(invocation),
+            _ => None,
+        }
+    }
+
+    pub fn macro_capture(&self) -> Option<&MacroCaptureNode> {
+        match self.data.as_ref()? {
+            SyntaxNodeData::MacroCapture(capture) => Some(capture),
             _ => None,
         }
     }

@@ -1,8 +1,11 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use cop_cfg::CfgExpression;
 
-use crate::{Delimiter, Token, TokenKind};
+use crate::{
+    ast::{LocalMacroMatch, MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState},
+    Delimiter, RustEdition, Token, TokenKind,
+};
 
 /// A configuration predicate candidate retained from a resolved `cfg!` call.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,12 +106,34 @@ pub enum MacroInputLimit {
     Target,
 }
 
+/// A resolved local macro definition supplied explicitly to the syntax parser.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalMacroBinding {
+    definition: MacroDefinitionId,
+    state: MacroDefinitionState,
+    edition: RustEdition,
+    arms: Arc<[MacroDefinitionArm]>,
+    identity_candidates: Arc<[MacroDefinitionId]>,
+    identity_uncertain: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum MacroInputBindingKind {
+    Fixed {
+        grammar: MacroGrammar,
+        limit: Option<MacroInputLimit>,
+    },
+    LocalMatcher(LocalMacroBinding),
+    ExternalDefinitionUnavailable {
+        dependency: String,
+    },
+}
+
 /// Binds a macro call's source range to an explicitly resolved grammar.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MacroInputBinding {
     call_bounds: Range<usize>,
-    grammar: MacroGrammar,
-    limit: Option<MacroInputLimit>,
+    kind: MacroInputBindingKind,
 }
 
 /// Describes how a macro input is represented in the syntax tree.
@@ -120,10 +145,14 @@ pub enum MacroInputStatus {
     Parsed(MacroGrammar),
     /// The caller provided no grammar binding for this invocation.
     Unbound,
+    /// The invocation may resolve to a dependency macro whose definition is unavailable.
+    ExternalDefinitionUnavailable { dependency: String },
     /// A grammar binding was present, but the input did not match it.
     InvalidGrammar,
     /// The input is known but has a specific unsupported effect or fragment.
     Limited(MacroInputLimit),
+    /// The invocation was resolved to a local `macro_rules!` matcher.
+    LocalMatcher(LocalMacroMatch),
 }
 
 impl MacroInputBinding {
@@ -131,8 +160,10 @@ impl MacroInputBinding {
     pub fn new(call_bounds: Range<usize>, grammar: MacroGrammar) -> Self {
         Self {
             call_bounds,
-            grammar,
-            limit: None,
+            kind: MacroInputBindingKind::Fixed {
+                grammar,
+                limit: None,
+            },
         }
     }
 
@@ -144,8 +175,31 @@ impl MacroInputBinding {
     ) -> Self {
         Self {
             call_bounds,
-            grammar,
-            limit: Some(limit),
+            kind: MacroInputBindingKind::Fixed {
+                grammar,
+                limit: Some(limit),
+            },
+        }
+    }
+
+    /// Create a binding for a resolved local `macro_rules!` definition.
+    pub fn local_matcher(call_bounds: Range<usize>, definition: LocalMacroBinding) -> Self {
+        Self {
+            call_bounds,
+            kind: MacroInputBindingKind::LocalMatcher(definition),
+        }
+    }
+
+    /// Retain a dependency macro identity when its source definition is unavailable.
+    pub fn external_definition_unavailable(
+        call_bounds: Range<usize>,
+        dependency: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_bounds,
+            kind: MacroInputBindingKind::ExternalDefinitionUnavailable {
+                dependency: dependency.into(),
+            },
         }
     }
 
@@ -156,12 +210,115 @@ impl MacroInputBinding {
 
     /// Return the input grammar selected for this call.
     pub fn grammar(&self) -> MacroGrammar {
-        self.grammar
+        match &self.kind {
+            MacroInputBindingKind::Fixed { grammar, .. } => *grammar,
+            MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => MacroGrammar::Tokens,
+        }
     }
 
     /// Return the known limitation that prevents parsing, if any.
     pub fn limit(&self) -> Option<MacroInputLimit> {
-        self.limit
+        match &self.kind {
+            MacroInputBindingKind::Fixed { limit, .. } => *limit,
+            MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => None,
+        }
+    }
+
+    /// Return the local matcher definition selected for this invocation, if any.
+    pub fn local_definition(&self) -> Option<&LocalMacroBinding> {
+        match &self.kind {
+            MacroInputBindingKind::Fixed { .. } => None,
+            MacroInputBindingKind::LocalMatcher(definition) => Some(definition),
+            MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => None,
+        }
+    }
+
+    /// Return the dependency owning an unresolved external macro, if known.
+    pub fn external_dependency(&self) -> Option<&str> {
+        match &self.kind {
+            MacroInputBindingKind::ExternalDefinitionUnavailable { dependency } => Some(dependency),
+            MacroInputBindingKind::Fixed { .. } | MacroInputBindingKind::LocalMatcher(_) => None,
+        }
+    }
+}
+
+impl LocalMacroBinding {
+    /// Create a resolved local definition binding using stable source coordinates.
+    pub fn new(
+        definition: MacroDefinitionId,
+        state: MacroDefinitionState,
+        edition: RustEdition,
+        arms: Vec<MacroDefinitionArm>,
+    ) -> Self {
+        Self::from_shared(definition, state, edition, Arc::from(arms))
+    }
+
+    /// Create a resolved local definition binding that shares its matcher program.
+    pub fn from_shared(
+        definition: MacroDefinitionId,
+        state: MacroDefinitionState,
+        edition: RustEdition,
+        arms: Arc<[MacroDefinitionArm]>,
+    ) -> Self {
+        Self {
+            identity_candidates: Arc::from([definition.clone()]),
+            definition,
+            state,
+            edition,
+            arms,
+            identity_uncertain: false,
+        }
+    }
+
+    /// Mark a binding whose configured or imported candidates are not unique.
+    pub fn with_uncertain_identity(mut self) -> Self {
+        self.identity_uncertain = true;
+        self
+    }
+
+    /// Record every stable source candidate that prevents a unique resolution.
+    pub fn with_identity_candidates(mut self, mut candidates: Vec<MacroDefinitionId>) -> Self {
+        candidates.push(self.definition.clone());
+        candidates.sort_by_key(|candidate| {
+            let bounds = candidate.bounds();
+            (candidate.source_instance(), (bounds.start, bounds.end))
+        });
+        candidates.dedup();
+        self.identity_candidates = Arc::from(candidates);
+        self.identity_uncertain |= self.identity_candidates.len() > 1;
+        self
+    }
+
+    /// Return the stable identity of this source definition.
+    pub fn definition(&self) -> &MacroDefinitionId {
+        &self.definition
+    }
+
+    /// Return the static matcher analysis result for this definition.
+    pub fn state(&self) -> MacroDefinitionState {
+        self.state
+    }
+
+    /// Return the edition of the crate containing the definition.
+    pub fn edition(&self) -> RustEdition {
+        self.edition
+    }
+
+    /// Return the source-ordered matcher arms.
+    pub fn arms(&self) -> &[MacroDefinitionArm] {
+        &self.arms
+    }
+
+    /// Return whether multiple configured candidates prevent a unique binding.
+    pub fn identity_is_uncertain(&self) -> bool {
+        self.identity_uncertain
+    }
+
+    /// Return the sorted source identities considered during resolution.
+    pub fn identity_candidates(&self) -> &[MacroDefinitionId] {
+        &self.identity_candidates
     }
 }
 
@@ -340,9 +497,13 @@ impl MacroInput {
     fn malformed_status(status: MacroInputStatus) -> MacroInputStatus {
         match status {
             MacroInputStatus::Unbound => MacroInputStatus::Unbound,
+            unavailable @ MacroInputStatus::ExternalDefinitionUnavailable { .. } => unavailable,
             limited @ MacroInputStatus::Limited(
                 MacroInputLimit::CompilerVersion | MacroInputLimit::Target,
             ) => limited,
+            MacroInputStatus::LocalMatcher(_) => {
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::InputMalformed)
+            }
             _ => MacroInputStatus::InvalidGrammar,
         }
     }

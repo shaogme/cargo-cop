@@ -5,8 +5,8 @@ use cop_i18n::{t, RenderError};
 use crate::{
     ast::{
         AstFactory, Attribute, AttributeInput, AttributeMeta, AttributeMetaArgument,
-        AttributeMetaKind, AttributeMetaValue, AttributeMetaValueKind, ParseIssue, ParseIssueKind,
-        Visibility, VisibilityKind,
+        AttributeMetaKind, AttributeMetaValue, AttributeMetaValueKind, MacroCaptureCoverage,
+        ParseIssue, ParseIssueCode, ParseIssueKind, Visibility, VisibilityKind,
     },
     recovery::{AngleScanContext, Recovery},
     Delimiter, LiteralKind, RustStringLiteral, SourceFile, Token, TokenKind,
@@ -15,6 +15,102 @@ use crate::{
 pub(super) struct AttributeParser;
 
 impl AttributeParser {
+    pub(super) fn parse_macro_meta_fragment_end(
+        source: &SourceFile,
+        tokens: &[Token],
+        start: usize,
+        end: usize,
+    ) -> Option<(usize, MacroCaptureCoverage)> {
+        let mut cursor = start;
+        Self::parse_meta_item(source, tokens, &mut cursor, end).ok()?;
+        Some((cursor, MacroCaptureCoverage::Complete))
+    }
+
+    pub(super) fn parse_macro_visibility_fragment_end(
+        source: &SourceFile,
+        tokens: &[Token],
+        start: usize,
+        end: usize,
+    ) -> Option<(usize, MacroCaptureCoverage)> {
+        let mut cursor = start;
+        let mut issues = Vec::new();
+        Self::parse_visibility(source, tokens.get(..end)?, &mut cursor, &mut issues);
+        if issues
+            .iter()
+            .any(|issue| issue.code() == ParseIssueCode::UnclosedDelimiter)
+        {
+            return None;
+        }
+        let coverage =
+            if issues.is_empty() && Self::visibility_fragment_is_valid(tokens, start, cursor) {
+                MacroCaptureCoverage::Complete
+            } else {
+                MacroCaptureCoverage::Invalid
+            };
+        Some((cursor, coverage))
+    }
+
+    fn visibility_fragment_is_valid(tokens: &[Token], start: usize, end: usize) -> bool {
+        let Some(first) = tokens.get(start) else {
+            return start == end;
+        };
+        if first.kind().word() != Some("pub") {
+            return start == end;
+        }
+        if end == start + 1 {
+            return true;
+        }
+        let group_start = start + 1;
+        if !matches!(
+            tokens.get(group_start).map(Token::kind),
+            Some(TokenKind::OpenDelimiter(Delimiter::Parenthesis))
+        ) {
+            return false;
+        }
+        let Some(group_end) = Recovery::matching_delimiter(tokens, group_start) else {
+            return false;
+        };
+        if group_end + 1 != end {
+            return false;
+        }
+        let contents = group_start + 1..group_end;
+        let Some(first_content) = tokens
+            .get(contents.start)
+            .and_then(|token| token.kind().word())
+        else {
+            return false;
+        };
+        if contents.len() == 1 {
+            return matches!(first_content, "crate" | "self" | "super");
+        }
+        if first_content != "in" {
+            return false;
+        }
+        let mut cursor = contents.start + 1;
+        if tokens
+            .get(cursor)
+            .and_then(|token| token.kind().word())
+            .is_none()
+        {
+            return false;
+        }
+        cursor += 1;
+        while cursor < contents.end {
+            if !tokens
+                .get(cursor)
+                .is_some_and(|token| Recovery::is_punctuation(token, "::"))
+                || tokens
+                    .get(cursor + 1)
+                    .and_then(|token| token.kind().word())
+                    .is_none()
+            {
+                return false;
+            }
+            cursor += 2;
+        }
+        true
+    }
+
     pub(super) fn parse_attributes(
         source: &SourceFile,
         tokens: &[Token],

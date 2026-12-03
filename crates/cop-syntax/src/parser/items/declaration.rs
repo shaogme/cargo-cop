@@ -9,9 +9,9 @@ use self::foreign::ForeignItemParser;
 use crate::{
     ast::{
         AstFactory, AstNodeId, Attribute, ExternBlockItem, ExternCrateItem, FunctionItem, Item,
-        ItemKind, ItemSyntaxData, MacroDefinition, MacroInvocation, NamedDeclaration, ParseIssue,
-        ParseIssueKind, SyntaxNode, SyntaxNodeKind, UnsupportedConstructKind, Visibility,
-        VisibilityKind,
+        ItemKind, ItemSyntaxData, MacroDefinition, MacroDefinitionState, MacroInvocation,
+        NamedDeclaration, ParseIssue, ParseIssueCode, ParseIssueKind, SyntaxNode, SyntaxNodeKind,
+        UnsupportedConstructKind, Visibility, VisibilityKind,
     },
     parser::{
         attributes::AttributeParser,
@@ -301,8 +301,42 @@ impl ItemSyntaxParser {
         context: ParserContext<'_, '_>,
         parent: AstNodeId,
     ) -> Option<MacroDefinition> {
-        let (definition, next_index) =
-            SyntaxCollector::macro_definition(context.tokens, *context.cursor, Some(parent))?;
+        let (definition, next_index) = SyntaxCollector::macro_definition(
+            context.tokens,
+            *context.cursor,
+            Some(parent),
+            Some(context.edition),
+        )?;
+        let issue = match definition.state() {
+            MacroDefinitionState::Usable => None,
+            MacroDefinitionState::Unsupported => Some((
+                ParseIssueCode::LocalMacroDefinitionUnsupported,
+                ParseIssueKind::UnsupportedSyntax,
+                false,
+                t!("analysis.macro_definition_unsupported"),
+            )),
+            MacroDefinitionState::Invalid => Some((
+                ParseIssueCode::LocalMacroDefinitionMalformed,
+                ParseIssueKind::UnexpectedToken,
+                false,
+                t!("analysis.macro_definition_malformed"),
+            )),
+            MacroDefinitionState::Incomplete => Some((
+                ParseIssueCode::LocalMacroDefinitionMalformed,
+                ParseIssueKind::UnclosedDelimiter,
+                true,
+                t!("analysis.macro_definition_malformed"),
+            )),
+        };
+        if let Some((code, kind, boundary_unknown, message)) = issue {
+            context.issues.push(AstFactory::parse_issue_with_code(
+                kind,
+                code,
+                definition.start()..definition.end(),
+                message,
+                boundary_unknown,
+            ));
+        }
         *context.cursor = next_index;
         Some(definition)
     }

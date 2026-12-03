@@ -1,3 +1,5 @@
+mod macro_capture;
+
 use cop_i18n::t;
 use std::ops::Range;
 
@@ -5,21 +7,25 @@ use cop_cfg::CfgExpression;
 
 use crate::{
     ast::{
-        AstFactory, AstNodeId, CfgCandidate, CoverageStatus, MacroInputStatus, MacroInvocation,
-        ParseIssue, ParseIssueCode, PathSyntax, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
+        AstFactory, AstNodeId, CfgCandidate, CoverageStatus, LocalMacroMatch, MacroCaptureCoverage,
+        MacroInputStatus, MacroInvocation, ParseIssue, ParseIssueCode, PathSyntax, SyntaxNode,
+        SyntaxNodeData, SyntaxNodeKind,
     },
     parser::{
         patterns::PatternParser,
         types::{ParsedTypeInput, TypeParser},
     },
     recovery::Recovery,
-    MacroGrammar, MacroInputBinding, MacroInputLimit, SourceFile, Token,
+    LocalMacroBinding, MacroDefinitionState, MacroGrammar, MacroInputBinding, MacroInputLimit,
+    SourceFile, Token,
 };
 
+use self::macro_capture::MacroCaptureEmitter;
 use super::{
     macro_profiles::{
         FragmentKind, MacroFragment, MacroSyntaxParseContext, MacroSyntaxParser, ParsedMacroProfile,
     },
+    matcher::{LocalMatcher, MatcherInvocation},
     pratt::PrattParser,
     structured_macros::StructuredMacros,
     tree::{EmitContext, ExpressionTree},
@@ -37,6 +43,32 @@ impl MacroInputSupport {
     ) -> bool {
         let profile_binding =
             Self::profile_binding(request.macro_profiles, invocation.start(), invocation.end());
+        if let Some(binding) = profile_binding.and_then(MacroInputBinding::local_definition) {
+            let mut context = EmitContext {
+                source: request.source,
+                tokens: request.tokens,
+                edition: Some(request.edition),
+                ast_nodes,
+                issues,
+                macro_profiles: request.macro_profiles,
+                defer_opaque_macro_diagnostics: request.defer_opaque_macro_diagnostics,
+            };
+            Self::emit_local_matcher(invocation, request.parent, binding, &mut context);
+            return true;
+        }
+        if let Some(dependency) = profile_binding.and_then(MacroInputBinding::external_dependency) {
+            AstFactory::set_macro_invocation(
+                ast_nodes,
+                request.parent,
+                invocation.with_input_status(
+                    request.tokens,
+                    MacroInputStatus::ExternalDefinitionUnavailable {
+                        dependency: dependency.to_owned(),
+                    },
+                ),
+            );
+            return false;
+        }
         let profile_key = profile_binding.map(MacroInputBinding::grammar);
         if profile_binding.and_then(MacroInputBinding::limit).is_some() {
             AstFactory::set_macro_invocation(
@@ -146,7 +178,32 @@ impl MacroInputSupport {
     ) {
         let profile_binding =
             Self::profile_binding(context.macro_profiles, bounds.start, bounds.end);
+        if let Some(binding) = profile_binding.and_then(MacroInputBinding::local_definition) {
+            let invocation = AstFactory::macro_invocation(
+                path.clone(),
+                bounds.clone(),
+                context.tokens,
+                input.clone(),
+                MacroInputStatus::Unbound,
+            );
+            let macro_id = AstFactory::push_data_node(
+                context.ast_nodes,
+                parent,
+                SyntaxNodeKind::Macro,
+                bounds.clone(),
+                SyntaxNodeData::Macro(invocation.clone()),
+            );
+            Self::emit_local_matcher(&invocation, macro_id, binding, context);
+            return;
+        }
         if profile_binding.and_then(MacroInputBinding::limit).is_some() {
+            Self::emit_opaque(path, bounds, input, parent, context);
+            return;
+        }
+        if profile_binding
+            .and_then(MacroInputBinding::external_dependency)
+            .is_some()
+        {
             Self::emit_opaque(path, bounds, input, parent, context);
             return;
         }
@@ -354,6 +411,130 @@ impl MacroInputSupport {
         }
     }
 
+    fn emit_local_matcher(
+        invocation: &MacroInvocation,
+        parent: AstNodeId,
+        binding: &LocalMacroBinding,
+        context: &mut EmitContext<'_>,
+    ) {
+        let mut outcome = if binding.identity_is_uncertain() {
+            LocalMacroMatch::IdentityUncertain
+        } else if !invocation.input().is_balanced() {
+            LocalMacroMatch::InputMalformed
+        } else if binding.state() != MacroDefinitionState::Usable {
+            LocalMacroMatch::DefinitionUnavailable(binding.state())
+        } else {
+            LocalMatcher::match_arms(MatcherInvocation {
+                definition: binding.definition().clone(),
+                arms: binding.arms(),
+                trees: invocation.input().trees(),
+                source: context.source,
+                tokens: context.tokens,
+                input_bounds: invocation.input().bounds(),
+                edition: binding.edition(),
+            })
+        };
+        let input = invocation.input().bounds();
+        let input_id = AstFactory::push_ast_node(
+            context.ast_nodes,
+            Some(parent),
+            SyntaxNodeKind::MacroInput,
+            input.clone(),
+            Vec::new(),
+        );
+        if let LocalMacroMatch::Matched {
+            captures,
+            capture_coverage,
+            ..
+        } = &mut outcome
+        {
+            *capture_coverage =
+                MacroCaptureEmitter::emit(captures, input_id, binding.edition(), context);
+            if *capture_coverage != MacroCaptureCoverage::Complete {
+                AstFactory::set_ast_node_coverage(
+                    context.ast_nodes,
+                    input_id,
+                    CoverageStatus::Partial,
+                );
+            }
+        } else {
+            let opaque_id = AstFactory::push_ast_node(
+                context.ast_nodes,
+                Some(input_id),
+                SyntaxNodeKind::Opaque,
+                input.clone(),
+                Vec::new(),
+            );
+            SyntaxCollector::collect_opaque_macro_calls(
+                OpaqueMacroCallScan {
+                    source: context.source,
+                    tokens: context.tokens,
+                    input: &input,
+                    parent: opaque_id,
+                    edition: context.edition,
+                    macro_profiles: context.macro_profiles,
+                },
+                context.ast_nodes,
+                context.issues,
+            );
+        }
+        match &outcome {
+            LocalMacroMatch::InputMalformed => context.issues.push(AstFactory::macro_input_issue(
+                ParseIssueCode::LocalMacroInputMalformed,
+                input.clone(),
+                t!("analysis.macro_input_malformed"),
+            )),
+            LocalMacroMatch::IdentityUncertain => {
+                context.issues.push(AstFactory::macro_input_issue(
+                    ParseIssueCode::LocalMacroIdentityUncertain,
+                    invocation.start()..invocation.end(),
+                    t!("analysis.macro_identity_uncertain"),
+                ));
+            }
+            LocalMacroMatch::NoArm => context.issues.push(AstFactory::macro_input_issue(
+                ParseIssueCode::LocalMacroNoArm,
+                input.clone(),
+                t!("analysis.macro_matcher_no_arm"),
+            )),
+            LocalMacroMatch::Ambiguous => context.issues.push(AstFactory::macro_input_issue(
+                ParseIssueCode::LocalMacroAmbiguous,
+                input.clone(),
+                t!("analysis.macro_matcher_ambiguous"),
+            )),
+            LocalMacroMatch::BudgetExceeded => context.issues.push(AstFactory::macro_input_issue(
+                ParseIssueCode::LocalMacroBudgetExceeded,
+                input.clone(),
+                t!("analysis.macro_matcher_limited"),
+            )),
+            LocalMacroMatch::MatcherLimited {
+                name,
+                fragment,
+                bounds,
+            } => context.issues.push(AstFactory::macro_input_issue(
+                ParseIssueCode::LocalMacroMatchLimited,
+                bounds.clone(),
+                t!("analysis.macro_matcher_fragment_limited", {
+                    name: name.as_str(),
+                    fragment: fragment.as_str(),
+                }),
+            )),
+            LocalMacroMatch::Matched { .. } | LocalMacroMatch::DefinitionUnavailable(_) => {}
+        }
+        let coverage = match &outcome {
+            LocalMacroMatch::Matched {
+                capture_coverage: MacroCaptureCoverage::Complete,
+                ..
+            } => CoverageStatus::Complete,
+            _ => CoverageStatus::Partial,
+        };
+        AstFactory::set_ast_node_coverage(context.ast_nodes, parent, coverage);
+        AstFactory::set_macro_invocation(
+            context.ast_nodes,
+            parent,
+            invocation.with_input_status(context.tokens, MacroInputStatus::LocalMatcher(outcome)),
+        );
+    }
+
     pub(super) fn report_unparsed(
         status: &MacroInputStatus,
         input: Range<usize>,
@@ -392,6 +573,14 @@ impl MacroInputSupport {
     fn unparsed_status(binding: Option<&MacroInputBinding>) -> MacroInputStatus {
         match binding {
             None => MacroInputStatus::Unbound,
+            Some(binding) if binding.external_dependency().is_some() => {
+                MacroInputStatus::ExternalDefinitionUnavailable {
+                    dependency: binding
+                        .external_dependency()
+                        .expect("external dependency was checked")
+                        .to_owned(),
+                }
+            }
             Some(binding) => match binding.limit() {
                 Some(limit) => MacroInputStatus::Limited(limit),
                 None if matches!(binding.grammar(), MacroGrammar::Assembly(_)) => {

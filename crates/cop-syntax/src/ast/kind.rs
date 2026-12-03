@@ -1,7 +1,10 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
-    ast::{AstNodeId, Attribute, MacroInput, MacroInputStatus, PathSyntax, TypeSyntax},
+    ast::{
+        AstNodeId, Attribute, MacroDefinitionArm, MacroDefinitionState, MacroInput,
+        MacroInputStatus, PathSyntax, TypeSyntax,
+    },
     Token,
 };
 
@@ -34,6 +37,8 @@ pub struct MacroDefinition {
     scope: Option<AstNodeId>,
     start: usize,
     end: usize,
+    arms: Arc<[MacroDefinitionArm]>,
+    state: MacroDefinitionState,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -268,12 +273,20 @@ impl MacroInvocation {
 }
 
 impl MacroDefinition {
-    pub(crate) fn new(name: String, scope: Option<AstNodeId>, bounds: Range<usize>) -> Self {
+    pub(crate) fn new(
+        name: String,
+        scope: Option<AstNodeId>,
+        bounds: Range<usize>,
+        arms: Vec<MacroDefinitionArm>,
+        state: MacroDefinitionState,
+    ) -> Self {
         Self {
             name,
             scope,
             start: bounds.start,
             end: bounds.end,
+            arms: Arc::from(arms),
+            state,
         }
     }
 
@@ -291,5 +304,17 @@ impl MacroDefinition {
 
     pub fn end(&self) -> usize {
         self.end
+    }
+
+    pub fn arms(&self) -> &[MacroDefinitionArm] {
+        &self.arms
+    }
+
+    pub fn matcher_program(&self) -> Arc<[MacroDefinitionArm]> {
+        Arc::clone(&self.arms)
+    }
+
+    pub fn state(&self) -> MacroDefinitionState {
+        self.state
     }
 }

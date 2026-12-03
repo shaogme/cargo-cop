@@ -48,6 +48,7 @@ pub(super) struct ScopeMacroIndex {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct MacroResolverIndex {
     node_scopes: BTreeMap<AstNodeId, Option<AstNodeId>>,
+    macro_input_descendants: BTreeSet<AstNodeId>,
     scope_parents: BTreeMap<AstNodeId, Option<AstNodeId>>,
     scopes: BTreeMap<AstNodeId, ScopeMacroIndex>,
     macro_invocations: Vec<AstNodeId>,
@@ -92,13 +93,24 @@ impl MacroResolverIndex {
     }
 
     pub(crate) fn add_node(&mut self, output: &ParseOutput, node: &SyntaxNode) {
+        let inside_macro_input = node.parent().is_some_and(|parent| {
+            self.macro_input_descendants.contains(&parent)
+                || output
+                    .node(parent)
+                    .is_some_and(|parent_node| parent_node.kind() == SyntaxNodeKind::MacroInput)
+        });
+        let is_macro_input = node.kind() == SyntaxNodeKind::MacroInput;
+        if inside_macro_input || is_macro_input {
+            self.macro_input_descendants.insert(node.id());
+        }
         let parent_scope = node
             .parent()
             .and_then(|parent| self.node_scopes.get(&parent).copied().flatten());
-        let is_scope = matches!(
-            node.kind(),
-            SyntaxNodeKind::Scope | SyntaxNodeKind::Crate | SyntaxNodeKind::Block
-        );
+        let is_scope = !inside_macro_input
+            && matches!(
+                node.kind(),
+                SyntaxNodeKind::Scope | SyntaxNodeKind::Crate | SyntaxNodeKind::Block
+            );
         let nearest_scope = if is_scope {
             Some(node.id())
         } else {
@@ -111,6 +123,9 @@ impl MacroResolverIndex {
         }
         if node.macro_invocation().is_some() {
             self.macro_invocations.push(node.id());
+        }
+        if inside_macro_input || is_macro_input {
+            return;
         }
         let Some(scope) = nearest_scope else {
             return;
@@ -187,13 +202,8 @@ impl MacroResolverIndex {
             }
         }
         if let Some(tree) = node.use_tree() {
-            let path = (!tree.is_glob()).then(|| {
-                Self::use_path(output, node)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            });
+            let path = Self::use_path(output, node)
+                .map(|segments| segments.into_iter().map(str::to_owned).collect::<Vec<_>>());
             let indexed = IndexedUse {
                 node_id: node.id(),
                 path,
@@ -245,10 +255,6 @@ impl MacroResolverIndex {
         chain
     }
 
-    pub(super) fn scope_ids(&self, node_id: AstNodeId) -> BTreeSet<AstNodeId> {
-        self.scope_chain(node_id).into_iter().collect()
-    }
-
     pub(super) fn scope(&self, scope_id: AstNodeId) -> Option<&ScopeMacroIndex> {
         self.scopes.get(&scope_id)
     }
@@ -280,9 +286,6 @@ impl MacroResolverIndex {
         for path_node in path_nodes {
             let tree = path_node.use_tree()?;
             path.extend(tree.path().iter().map(String::as_str));
-            if tree.is_glob() {
-                return None;
-            }
         }
         Some(path)
     }

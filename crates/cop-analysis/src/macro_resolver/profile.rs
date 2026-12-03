@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cop_cargo::TargetContext;
 use cop_syntax::{AstNodeId, MacroInvocation, SyntaxNode};
 
-use self::lookup::{ImportedProfile, MacroLookupContext, MacroPathResolver, ResolvedMacroProfile};
+use self::lookup::{
+    ExternalMacroResolver, ImportedProfile, MacroLookupContext, MacroPathResolver,
+    ResolvedMacroProfile,
+};
 use super::index::MacroResolverCatalog;
 use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, ConfiguredNode};
 
@@ -39,7 +42,8 @@ impl MacroProfileResolver {
             .filter_map(|node_id| {
                 let node = output.node(*node_id)?;
                 let invocation = node.macro_invocation()?;
-                let scopes = index.scope_ids(node.id());
+                let scope_chain = index.scope_chain(node.id());
+                let scopes = scope_chain.iter().copied().collect::<BTreeSet<_>>();
                 let context_module =
                     MacroPathResolver::module_for_invocation(instance_modules, &scopes);
                 let configured_ast = context_module.configured_ast();
@@ -61,12 +65,51 @@ impl MacroProfileResolver {
                         .node(node.id())
                         .and_then(ConfiguredNode::availability_condition),
                 };
+                if lookup
+                    .configured_ast
+                    .node(node.id())
+                    .is_none_or(|configured| {
+                        configured.availability_decision() == CfgDecision::False
+                    })
+                {
+                    return None;
+                }
                 let context = MacroProfileContext { lookup };
-                Self::resolve_profile(context, node, invocation, &mut imported_profiles).map(
-                    |profile| {
-                        MacroPathResolver::bind(profile, invocation.start()..invocation.end())
-                    },
-                )
+                MacroPathResolver::resolve_local_macro(context.lookup, invocation, &scope_chain)
+                    .map(|binding| {
+                        MacroPathResolver::bind_local(
+                            binding,
+                            invocation.start()..invocation.end(),
+                            invocation
+                                .path()
+                                .segments()
+                                .last()
+                                .map_or("", |segment| segment.name()),
+                        )
+                    })
+                    .or_else(|| {
+                        Self::resolve_profile(context, node, invocation, &mut imported_profiles)
+                            .map(|profile| {
+                                MacroPathResolver::bind(
+                                    profile,
+                                    invocation.start()..invocation.end(),
+                                )
+                            })
+                    })
+                    .or_else(|| {
+                        ExternalMacroResolver::resolve_call(
+                            context.lookup,
+                            invocation,
+                            &scope_chain,
+                        )
+                        .map(|external| {
+                            MacroPathResolver::bind_external_unavailable(
+                                external.dependency,
+                                external.canonical_path,
+                                invocation.start()..invocation.end(),
+                            )
+                        })
+                    })
             })
             .collect()
     }

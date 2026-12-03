@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use crate::{
     ast::{
-        AstFactory, AstNodeId, Attribute, ParseIssue, ParseIssueCode, ParseIssueKind,
-        StatementSyntaxKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
+        AstFactory, AstNodeId, Attribute, MacroCaptureCoverage, ParseIssue, ParseIssueCode,
+        ParseIssueKind, StatementSyntaxKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
     },
     recovery::Recovery,
     Delimiter, MacroInputBinding, RustEdition, SourceFile, Token, TokenKind,
@@ -63,6 +63,39 @@ struct BlockParseContext<'a> {
 }
 
 impl BlockParser {
+    pub(super) fn parse_macro_statement_fragment_end(
+        source: &SourceFile,
+        tokens: &[Token],
+        start: usize,
+        scope_end: usize,
+        edition: RustEdition,
+    ) -> Option<(usize, MacroCaptureCoverage)> {
+        let mut attribute_cursor = start;
+        let mut attribute_issues = Vec::new();
+        AttributeParser::parse_attributes(
+            source,
+            tokens.get(..scope_end)?,
+            &mut attribute_cursor,
+            &mut attribute_issues,
+        );
+        if !attribute_issues.is_empty() {
+            return Some((attribute_cursor, MacroCaptureCoverage::Invalid));
+        }
+        if Self::local_item_keyword(tokens, attribute_cursor).is_some() {
+            return Parser::parse_macro_item_fragment_end(
+                source, tokens, start, scope_end, edition,
+            );
+        }
+        let statement = StatementParser::parse(source, tokens, attribute_cursor, scope_end).ok()?;
+        let end = if matches!(statement.form, StatementForm::Expression) && statement.has_semicolon
+        {
+            statement.end.saturating_sub(1)
+        } else {
+            statement.end
+        };
+        (end > start).then_some((end, MacroCaptureCoverage::Complete))
+    }
+
     pub(super) fn parse(
         input: BlockInput<'_>,
         ast_nodes: &mut Vec<SyntaxNode>,

@@ -5,10 +5,10 @@ use cop_i18n::RenderError;
 use super::{
     AstNodeId, Attribute, AttributeInput, CoverageStatus, ExternBlockItem, ExternCrateItem,
     FunctionItem, ImplItem, ImplSyntaxData, Item, ItemKind, ItemSyntaxData, MacroDefinition,
-    MacroInput, MacroInputStatus, MacroInvocation, ModuleItem, NamedDeclaration, Parameter,
-    ParseIssue, ParseIssueCode, ParseIssueKind, PathSyntax, SyntaxNode, SyntaxNodeData,
-    SyntaxNodeKind, Token, TraitItem, TypeSyntax, UnsupportedConstructKind, Visibility,
-    VisibilityKind,
+    MacroDefinitionArm, MacroDefinitionState, MacroInput, MacroInputStatus, MacroInvocation,
+    ModuleItem, NamedDeclaration, Parameter, ParseIssue, ParseIssueCode, ParseIssueKind,
+    PathSyntax, SyntaxNode, SyntaxNodeData, SyntaxNodeKind, Token, TraitItem, TypeSyntax,
+    UnsupportedConstructKind, Visibility, VisibilityKind,
 };
 
 pub(crate) struct AstFactory;
@@ -93,8 +93,10 @@ impl AstFactory {
         name: String,
         scope: Option<AstNodeId>,
         bounds: Range<usize>,
+        arms: Vec<MacroDefinitionArm>,
+        state: MacroDefinitionState,
     ) -> MacroDefinition {
-        MacroDefinition::new(name, scope, bounds)
+        MacroDefinition::new(name, scope, bounds, arms, state)
     }
 
     pub(crate) fn parse_issue(

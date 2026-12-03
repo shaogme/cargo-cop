@@ -58,6 +58,11 @@ pub(crate) struct MacroLookupContext<'a> {
     pub(crate) call_condition: Option<&'a str>,
 }
 
+pub struct ExternalMacroIdentity {
+    pub dependency: String,
+    pub canonical_path: String,
+}
+
 impl ResolvedPublicPath {
     pub(super) fn new(name: String, stable_since: [u32; 3]) -> Self {
         Self { name, stable_since }

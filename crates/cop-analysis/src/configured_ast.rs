@@ -532,12 +532,12 @@ impl ConfiguredAst {
                     }
                 }
                 MacroInputStatus::Unbound
+                | MacroInputStatus::ExternalDefinitionUnavailable { .. }
                     if invocation
                         .path()
                         .segments()
                         .last()
-                        .is_some_and(|segment| segment.name() == "cfg")
-                        && !output.issues().is_empty() =>
+                        .is_some_and(|segment| segment.name() == "cfg") =>
                 {
                     let bounds = invocation.start()..invocation.end();
                     projected.unresolved_cfg_macro_ranges.push(bounds.clone());

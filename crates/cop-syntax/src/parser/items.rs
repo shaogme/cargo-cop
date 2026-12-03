@@ -17,8 +17,9 @@ use super::{
 use crate::{
     ast::{
         AstFactory, AstNodeId, Attribute, ExternCrateItem, FunctionItem, ImplItem, Item, ItemKind,
-        ItemSyntaxData, MacroDefinition, MacroInvocation, ModuleItem, NamedDeclaration, ParseIssue,
-        ParseIssueKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind, TraitItem, Visibility,
+        ItemSyntaxData, MacroCaptureCoverage, MacroDefinition, MacroInvocation, ModuleItem,
+        NamedDeclaration, ParseIssue, ParseIssueCode, ParseIssueKind, SyntaxNode, SyntaxNodeData,
+        SyntaxNodeKind, TraitItem, Visibility,
     },
     recovery::Recovery,
     Delimiter, MacroInputBinding, RustEdition, SourceFile, Token, TokenKind,
@@ -137,7 +138,7 @@ impl<'a> Parser<'a> {
         ScopeItems { inner_attributes }
     }
 
-    pub(super) fn parse_local_item(input: LocalItemInput<'a>) -> usize {
+    pub(super) fn parse_local_item<'input>(input: LocalItemInput<'input>) -> usize {
         let LocalItemInput {
             source,
             tokens,
@@ -150,7 +151,7 @@ impl<'a> Parser<'a> {
             macro_profiles,
             defer_opaque_macro_diagnostics,
         } = input;
-        let mut parser = Self::new(ParserInput {
+        let mut parser = Parser::<'input>::new(ParserInput {
             source,
             tokens,
             edition,
@@ -165,6 +166,57 @@ impl<'a> Parser<'a> {
         *issues = mem::take(&mut parser.issues);
         *ast_nodes = mem::take(&mut parser.ast_nodes);
         end
+    }
+
+    pub(super) fn parse_macro_item_fragment_end(
+        source: &SourceFile,
+        tokens: &[Token],
+        start: usize,
+        scope_end: usize,
+        edition: RustEdition,
+    ) -> Option<(usize, MacroCaptureCoverage)> {
+        let bounded_tokens = tokens.get(..scope_end)?;
+        let mut issues = Vec::new();
+        let mut cursor = start;
+        let attributes =
+            AttributeParser::parse_attributes(source, bounded_tokens, &mut cursor, &mut issues);
+        if cursor >= scope_end {
+            return None;
+        }
+        let mut ast_nodes = Vec::new();
+        let parent = AstFactory::push_ast_node(
+            &mut ast_nodes,
+            None,
+            SyntaxNodeKind::Scope,
+            0..source.len(),
+            Vec::new(),
+        );
+        let end = Self::parse_local_item(LocalItemInput {
+            source,
+            tokens: bounded_tokens,
+            edition,
+            start: cursor,
+            parent,
+            attributes,
+            ast_nodes: &mut ast_nodes,
+            issues: &mut issues,
+            macro_profiles: &[],
+            defer_opaque_macro_diagnostics: true,
+        });
+        if end <= cursor || issues.iter().any(ParseIssue::boundary_unknown) {
+            return None;
+        }
+        let coverage = if issues.is_empty() {
+            MacroCaptureCoverage::Complete
+        } else if issues
+            .iter()
+            .any(|issue| matches!(issue.code(), ParseIssueCode::UnsupportedSyntax(_)))
+        {
+            MacroCaptureCoverage::Unsupported
+        } else {
+            MacroCaptureCoverage::Invalid
+        };
+        Some((end, coverage))
     }
 
     fn parse_item(

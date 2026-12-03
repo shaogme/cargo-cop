@@ -8,7 +8,10 @@ use std::{
 use cop_cargo::{SelectedPackage, TargetContext};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity, ToolErrorKind};
-use cop_syntax::{CoverageStatus, ItemSyntaxKind, MacroInputStatus, ParseIssueCode, ParseOutput};
+use cop_syntax::{
+    CoverageStatus, ItemSyntaxKind, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionState,
+    MacroInputStatus, ParseIssueCode, ParseOutput,
+};
 
 use super::scope::{IssueRequest, ModuleScope, ScopeSupport};
 use crate::{CfgDecision, ConfiguredAst, ConfiguredAstIssueKind};
@@ -78,7 +81,7 @@ impl<'a> GraphIssueReporter<'a> {
         );
     }
 
-    pub(super) fn report_unbound_item_macros(
+    pub(super) fn report_item_macro_expansion_coverage(
         &mut self,
         scope: &ModuleScope,
         configured: &ConfiguredAst,
@@ -89,7 +92,25 @@ impl<'a> GraphIssueReporter<'a> {
             else {
                 continue;
             };
-            if invocation.input().status() != &MacroInputStatus::Unbound
+            let may_generate_items = matches!(
+                invocation.input().status(),
+                MacroInputStatus::Unbound
+                    | MacroInputStatus::ExternalDefinitionUnavailable { .. }
+                    | MacroInputStatus::LocalMatcher(
+                        LocalMacroMatch::IdentityUncertain
+                            | LocalMacroMatch::BudgetExceeded
+                            | LocalMacroMatch::MatcherLimited { .. }
+                    )
+                    | MacroInputStatus::LocalMatcher(LocalMacroMatch::DefinitionUnavailable(
+                        MacroDefinitionState::Unsupported
+                    ))
+                    | MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                        capture_coverage: MacroCaptureCoverage::Complete
+                            | MacroCaptureCoverage::Unsupported,
+                        ..
+                    })
+            );
+            if !may_generate_items
                 || configured
                     .node(item.id())
                     .is_none_or(|node| node.availability_decision() == CfgDecision::False)
@@ -144,8 +165,24 @@ impl<'a> GraphIssueReporter<'a> {
             self.report(IssueRequest {
                 kind: match issue.code() {
                     ParseIssueCode::UnsupportedAssemblyOperand
-                    | ParseIssueCode::UnavailableMacroPath => {
+                    | ParseIssueCode::UnavailableMacroPath
+                    | ParseIssueCode::LocalMacroDefinitionUnsupported
+                    | ParseIssueCode::LocalMacroCaptureUnsupported => {
                         AnalysisIssueKind::UnsupportedMacroInput
+                    }
+                    ParseIssueCode::LocalMacroCaptureInvalid => {
+                        AnalysisIssueKind::MacroCaptureInvalid
+                    }
+                    ParseIssueCode::LocalMacroNoArm => AnalysisIssueKind::MacroMatcherNoArm,
+                    ParseIssueCode::LocalMacroAmbiguous => AnalysisIssueKind::MacroMatcherAmbiguous,
+                    ParseIssueCode::LocalMacroBudgetExceeded
+                    | ParseIssueCode::LocalMacroInputMalformed
+                    | ParseIssueCode::LocalMacroIdentityUncertain
+                    | ParseIssueCode::LocalMacroMatchLimited => {
+                        AnalysisIssueKind::MacroMatcherLimited
+                    }
+                    ParseIssueCode::LocalMacroDefinitionMalformed => {
+                        AnalysisIssueKind::MacroDefinitionInvalid
                     }
                     ParseIssueCode::DynamicMacroInput => AnalysisIssueKind::DynamicInput,
                     ParseIssueCode::InvalidMacroGrammar => AnalysisIssueKind::InvalidMacroGrammar,
@@ -158,6 +195,16 @@ impl<'a> GraphIssueReporter<'a> {
                     | ParseIssueCode::UnavailableMacroPath
                     | ParseIssueCode::DynamicMacroInput
                     | ParseIssueCode::InvalidMacroGrammar => Severity::Warning,
+                    ParseIssueCode::LocalMacroDefinitionMalformed
+                    | ParseIssueCode::LocalMacroInputMalformed => Severity::Error,
+                    ParseIssueCode::LocalMacroDefinitionUnsupported
+                    | ParseIssueCode::LocalMacroNoArm
+                    | ParseIssueCode::LocalMacroAmbiguous
+                    | ParseIssueCode::LocalMacroBudgetExceeded
+                    | ParseIssueCode::LocalMacroIdentityUncertain
+                    | ParseIssueCode::LocalMacroMatchLimited
+                    | ParseIssueCode::LocalMacroCaptureUnsupported => Severity::Warning,
+                    ParseIssueCode::LocalMacroCaptureInvalid => Severity::Error,
                     ParseIssueCode::LexicalError
                     | ParseIssueCode::UnexpectedToken
                     | ParseIssueCode::UnexpectedEof

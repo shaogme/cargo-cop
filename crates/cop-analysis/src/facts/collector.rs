@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, ops::Range};
 
 use cop_syntax::{
     AstNodeId, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    MacroInputLimit, MacroInputStatus, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode,
-    SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind,
-    WherePredicateKind,
+    LocalMacroMatch, MacroCaptureCoverage, MacroInputLimit, MacroInputStatus, PathSyntax,
+    PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax,
+    TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
 
 use crate::{CfgDecision, ModuleNode, PathNamespace};
@@ -204,10 +204,14 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
     let output = module.parse_output();
     let node_bounds = node.start()..node.end();
     let mut current = node.parent();
+    let mut capture_bounds = None;
     while let Some(id) = current {
         let Some(ancestor) = output.node(id) else {
             return TypedSyntaxOwnership::UnresolvedMacroInput;
         };
+        if ancestor.kind() == SyntaxNodeKind::MacroCapture {
+            capture_bounds = Some(ancestor.start()..ancestor.end());
+        }
         if ancestor.kind() == SyntaxNodeKind::MacroInput {
             let status = ancestor
                 .parent()
@@ -221,6 +225,7 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 ) => TypedSyntaxOwnership::KnownMacroFragment,
                 Some(
                     MacroInputStatus::Unbound
+                    | MacroInputStatus::ExternalDefinitionUnavailable { .. }
                     | MacroInputStatus::InvalidGrammar
                     | MacroInputStatus::Limited(
                         MacroInputLimit::AssemblyOperand
@@ -229,6 +234,19 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                     ),
                 ) => TypedSyntaxOwnership::OpaqueMacroInput,
                 Some(MacroInputStatus::CfgCandidate(_)) => TypedSyntaxOwnership::CfgCandidateInput,
+                Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage,
+                    ..
+                })) if *capture_coverage == MacroCaptureCoverage::Complete
+                    || capture_bounds.is_some_and(|bounds| {
+                        module
+                            .configured_ast()
+                            .is_supported_range(output, bounds.start, bounds.end)
+                    }) =>
+                {
+                    TypedSyntaxOwnership::KnownMacroFragment
+                }
+                Some(MacroInputStatus::LocalMatcher(_)) => TypedSyntaxOwnership::OpaqueMacroInput,
                 None => TypedSyntaxOwnership::UnresolvedMacroInput,
             };
         }

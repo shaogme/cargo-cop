@@ -3,8 +3,11 @@ mod closure;
 mod control;
 mod edition;
 mod impl_header;
+mod macro_definition;
 mod macro_profiles;
 mod macro_support;
+mod matcher;
+mod matcher_definition;
 mod pratt;
 mod structured_macros;
 mod tree;
@@ -28,7 +31,10 @@ use super::{
 };
 
 use self::{
-    impl_header::ImplHeaderParser, macro_support::MacroInputSupport, pratt::PrattParser,
+    impl_header::ImplHeaderParser,
+    macro_definition::{MacroDefinitionParseContext, MacroDefinitionParser},
+    macro_support::MacroInputSupport,
+    pratt::PrattParser,
     tree::ExpressionTree,
 };
 
@@ -270,6 +276,7 @@ impl SyntaxCollector {
         tokens: &[Token],
         start: usize,
         scope: Option<AstNodeId>,
+        edition: Option<RustEdition>,
     ) -> Option<(MacroDefinition, usize)> {
         let (path, path_end) = ImplHeaderParser::path_at(tokens, start, tokens.len())?;
         if !path
@@ -283,28 +290,20 @@ impl SyntaxCollector {
         {
             return None;
         }
-        let group_end = Self::group_end(tokens, path_end + 2, tokens.len())?;
-        let mut next_index = group_end + 1;
-        let mut end = tokens[group_end].end();
-        if tokens
-            .get(next_index)
-            .is_some_and(|token| Recovery::is_punctuation(token, ";"))
-        {
-            end = tokens[next_index].end();
-            next_index += 1;
-        }
-        let name = match tokens.get(path_end + 1)?.kind() {
-            TokenKind::Identifier(name) => name.clone(),
-            _ => return None,
-        };
-        Some((
-            AstFactory::macro_definition(name, scope, path.bounds().start..end),
-            next_index,
-        ))
+        MacroDefinitionParser::parse(
+            MacroDefinitionParseContext {
+                tokens,
+                scope,
+                edition,
+            },
+            start,
+            path_end + 1,
+            path_end + 2,
+        )
     }
 
     pub(super) fn macro_definition_end(tokens: &[Token], start: usize) -> Option<usize> {
-        Self::macro_definition(tokens, start, None).map(|(_, next_index)| next_index)
+        Self::macro_definition(tokens, start, None, None).map(|(_, next_index)| next_index)
     }
 
     pub(super) fn macro_item_end(tokens: &[Token], start: usize) -> Option<usize> {

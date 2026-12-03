@@ -18,7 +18,10 @@ use cop_cargo::{
 };
 use cop_config::{ConfigLoader, ConfigRequest};
 use cop_model::{AnalysisIssueKind, DiagnosticKind};
-use cop_syntax::{AssemblyMacroKind, MacroGrammar, MacroInputLimit, MacroInputStatus};
+use cop_syntax::{
+    AssemblyMacroKind, ItemSyntaxKind, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionState,
+    MacroGrammar, MacroInputLimit, MacroInputStatus,
+};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -414,14 +417,9 @@ fn cfg_candidate_shadowed_by_macro_rules_stays_opaque() {
     assert!(!diagnostics
         .iter()
         .any(|diagnostic| diagnostic["analysis_issue"] == "unknown_cfg"));
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic["analysis_issue"] == "parser_coverage"
-            && message_contains_either(
-                diagnostic,
-                "Could not confirm this cfg! call",
-                "无法确认此 cfg! 调用",
-            )
-    }));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["analysis_issue"] == "parser_coverage"));
 }
 
 #[test]
@@ -476,14 +474,9 @@ fn cfg_candidate_with_macro_use_module_stays_opaque() {
     assert!(!diagnostics
         .iter()
         .any(|diagnostic| diagnostic["analysis_issue"] == "unknown_cfg"));
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic["analysis_issue"] == "parser_coverage"
-            && message_contains_either(
-                diagnostic,
-                "Could not confirm this cfg! call",
-                "无法确认此 cfg! 调用",
-            )
-    }));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["analysis_issue"] == "parser_coverage"));
 }
 
 #[test]
@@ -3279,11 +3272,14 @@ fn resolves_imported_and_shadowed_paths_inside_known_macro_profiles() {
 }
 
 #[test]
-fn analysis_binds_only_resolved_standard_macro_profiles() {
+fn analysis_binds_resolved_standard_profiles_and_local_matchers() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));
     let source = r#"
 assert!(true);
+
+macro_rules! local_tokens { ($token:tt) => {}; }
+local_tokens!(answer);
 
 use std::assert_eq as compare;
 
@@ -3391,8 +3387,29 @@ mod glob_blocked {
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("error!") && status == &MacroInputStatus::Unbound
     }));
+    assert!(
+        statuses.iter().any(|(text, status)| {
+            text.starts_with("matches!(value")
+                && matches!(
+                    status,
+                    MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                        capture_coverage: MacroCaptureCoverage::Complete,
+                        ..
+                    })
+                )
+        }),
+        "{statuses:?}"
+    );
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("matches!(value") && status == &MacroInputStatus::Unbound
+        text.starts_with("local_tokens!(answer)")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    arm_index: 0,
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("std::matches!")
@@ -3410,13 +3427,329 @@ mod glob_blocked {
         "{statuses:?}"
     );
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("format!(\"value\")") && status == &MacroInputStatus::Unbound
+        text.starts_with("format!(\"value\")")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("format!(\"{}\"") && status == &MacroInputStatus::Unbound
+        text.starts_with("format!(\"{}\"")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("crate::exported_matches!") && status == &MacroInputStatus::Unbound
+        text.starts_with("crate::exported_matches!")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+}
+
+#[test]
+fn local_macro_export_aliases_and_reexports_keep_the_source_definition_identity() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("local_macro_paths"));
+    fixture.write(
+        "src/lib.rs",
+        "#[macro_export]\nmacro_rules! exported_macro { ($value:literal) => {}; }\n\
+         use crate::exported_macro as imported_macro;\n\
+         pub mod facade { pub use crate::exported_macro as via_facade; }\n\
+         mod macro_facade { macro_rules! glob_visible { ($value:literal) => {}; } pub(crate) use glob_visible; }\n\
+         #[macro_export]\n\
+         macro_rules! glob_exported { ($value:literal) => {}; }\n\
+         pub mod macro_module { pub use crate::glob_exported; }\n\
+         pub mod glob_facade { pub use crate::macro_module::*; }\n\
+         use crate::macro_facade::*;\n\
+         mod private_macros { macro_rules! hidden { ($value:literal) => {}; } }\n\
+         pub fn inspect() {\n\
+             crate::exported_macro!(1);\n\
+             imported_macro!(2);\n\
+             crate::facade::via_facade!(3);\n\
+             glob_visible!(4);\n\
+             crate::glob_facade::glob_exported!(5);\n\
+             crate::private_macros::hidden!(4);\n\
+         }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let statuses = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            let text = root
+                .parse_output()
+                .source()
+                .slice(invocation.start(), invocation.end())
+                .expect("macro call range");
+            (text.to_owned(), invocation.input().status().clone())
+        })
+        .collect::<Vec<_>>();
+
+    for prefix in [
+        "crate::exported_macro!",
+        "imported_macro!",
+        "crate::facade::via_facade!",
+        "glob_visible!",
+        "crate::glob_facade::glob_exported!",
+    ] {
+        assert!(
+            statuses.iter().any(|(text, status)| {
+                text.starts_with(prefix)
+                    && matches!(
+                        status,
+                        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                            arm_index: 0,
+                            capture_coverage: MacroCaptureCoverage::Complete,
+                            ..
+                        })
+                    )
+            }),
+            "{prefix}: {statuses:?}"
+        );
+    }
+    assert!(statuses.iter().any(|(text, status)| {
+        text.starts_with("crate::private_macros::hidden!") && status == &MacroInputStatus::Unbound
+    }));
+}
+
+#[test]
+fn cfg_disabled_inner_macro_use_does_not_hide_outer_local_import() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("cfg_disabled_macro_use"));
+    fixture.write(
+        "src/lib.rs",
+        "mod outer_macros {\n\
+             macro_rules! local_imported { (outer $value:ident) => {}; }\n\
+             pub(crate) use local_imported;\n\
+         }\n\
+         use crate::outer_macros::local_imported;\n\
+         pub fn inspect() {\n\
+             #[cfg(any())]\n\
+             use crate::disabled_macros::local_imported;\n\
+             local_imported!(outer call);\n\
+         }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let invocation = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .expect("macro invocation");
+
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            arm_index: 0,
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn captured_nested_calls_resolve_without_registering_captured_macro_definitions() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("captured_macro_scope"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! nested { ($value:literal) => {}; }\n\
+         macro_rules! outer_expr { ($value:expr) => {}; }\n\
+         macro_rules! outer_block { ($value:block) => {}; }\n\
+         pub fn inspect() {\n\
+             outer_expr!(nested!(1));\n\
+             outer_block!({ macro_rules! captured { ($value:literal) => {}; } captured!(2); });\n\
+         }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let statuses = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            let text = root
+                .parse_output()
+                .source()
+                .slice(invocation.start(), invocation.end())
+                .expect("macro source range");
+            (text.to_owned(), invocation.input().status().clone())
+        })
+        .collect::<Vec<_>>();
+
+    assert!(statuses.iter().any(|(text, status)| {
+        text.starts_with("nested!(1)")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+    assert!(statuses.iter().any(|(text, status)| {
+        text.starts_with("captured!(2)") && status == &MacroInputStatus::Unbound
+    }));
+}
+
+#[test]
+fn invalid_macro_capture_does_not_hide_paths_from_other_complete_captures() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("partial_macro_capture"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! inspect { ($path:expr, $bad:expr) => {}; }\n\
+         pub fn call() { inspect!(outside::Thing, let invalid =); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let status = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "inspect")
+        })
+        .map(|invocation| invocation.input().status())
+        .expect("inspect invocation");
+
+    assert!(matches!(
+        status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Invalid,
+            ..
+        })
+    ));
+    assert!(snapshot
+        .facts()
+        .references_for_module(root)
+        .any(|reference| reference.segments() == ["outside", "Thing"]));
+}
+
+#[test]
+fn unknown_cfg_local_macro_keeps_an_uncertain_identity_status() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("uncertain_local_macro"));
+    fixture.write(
+        "src/lib.rs",
+        "#[cfg(mystery_mode)]\nmacro_rules! uncertain { ($value:tt) => {}; }\n\
+         pub fn call() { uncertain!(value); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let status = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "uncertain")
+        })
+        .map(|invocation| invocation.input().status())
+        .expect("uncertain invocation");
+
+    assert_eq!(
+        status,
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::IdentityUncertain)
+    );
+    assert!(snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherLimited)
+    }));
+}
+
+#[test]
+fn malformed_local_cfg_macro_shadows_the_standard_cfg_grammar() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("malformed_cfg_macro"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! cfg { () {} }\n\
+         pub fn call() { let _ = cfg!(mystery_mode); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let status = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "cfg")
+        })
+        .map(|invocation| invocation.input().status())
+        .expect("cfg invocation");
+
+    assert_eq!(
+        status,
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::DefinitionUnavailable(
+            MacroDefinitionState::Invalid
+        ))
+    );
+    assert!(!snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::UnknownCfg)
+    }));
+    assert!(snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroDefinitionInvalid)
     }));
 }
 
@@ -3486,13 +3819,141 @@ fn external_modules_inherit_macro_use_context_from_their_parent_modules() {
             .map(|invocation| invocation.input().status().clone())
             .expect("format invocation");
 
-        assert_eq!(format_status, MacroInputStatus::Unbound, "{import_kind}");
-        assert!(child
+        if import_kind == "extern" {
+            assert_eq!(
+                format_status,
+                MacroInputStatus::ExternalDefinitionUnavailable {
+                    dependency: "macro_owner".to_owned(),
+                }
+            );
+        } else {
+            assert!(matches!(
+                format_status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            ));
+        }
+        let has_opaque_cfg_issue = child
             .configured_ast()
             .issues()
             .iter()
-            .any(|issue| issue.kind() == ConfiguredAstIssueKind::OpaqueCfgMacro));
+            .any(|issue| issue.kind() == ConfiguredAstIssueKind::OpaqueCfgMacro);
+        assert_eq!(has_opaque_cfg_issue, import_kind == "extern");
     }
+}
+
+#[test]
+fn dependency_macro_calls_keep_an_external_definition_unavailable_identity() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[dependencies]\nmacro_owner = {{ path = \"macro_owner\" }}\n",
+            package_manifest("external_macro_identity")
+        ),
+    );
+    fixture.write(
+        "macro_owner/Cargo.toml",
+        "[package]\nname = \"macro_owner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "macro_owner/src/lib.rs",
+        "#[macro_export]\nmacro_rules! custom_macro { ($value:expr) => {}; }\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "use macro_owner::custom_macro as imported_macro;\n\
+         pub fn inspect() { macro_owner::custom_macro!(1); imported_macro!(2); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let statuses = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status().clone())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        statuses,
+        vec![
+            MacroInputStatus::ExternalDefinitionUnavailable {
+                dependency: "macro_owner".to_owned(),
+            },
+            MacroInputStatus::ExternalDefinitionUnavailable {
+                dependency: "macro_owner".to_owned(),
+            },
+        ]
+    );
+    assert!(root
+        .configured_ast()
+        .resolved_macros()
+        .iter()
+        .all(|resolved| resolved.external_dependency() == Some("macro_owner")));
+}
+
+#[test]
+fn external_and_local_glob_imports_keep_the_macro_identity_uncertain() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[dependencies]\nmacro_owner = {{ path = \"macro_owner\" }}\n",
+            package_manifest("ambiguous_glob_macro")
+        ),
+    );
+    fixture.write(
+        "macro_owner/Cargo.toml",
+        "[package]\nname = \"macro_owner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "macro_owner/src/lib.rs",
+        "#[macro_export]\nmacro_rules! shared_name { ($value:literal) => {}; }\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "mod local_macros {\n\
+             macro_rules! shared_name { ($value:ident) => {}; }\n\
+             pub(crate) use shared_name;\n\
+         }\n\
+         use crate::local_macros::*;\n\
+         use macro_owner::*;\n\
+         pub fn inspect() { shared_name!(identifier); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let status = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "shared_name")
+        })
+        .map(|invocation| invocation.input().status())
+        .expect("glob imported macro invocation");
+
+    assert_eq!(
+        status,
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::IdentityUncertain)
+    );
 }
 
 #[test]
@@ -3538,9 +3999,26 @@ fn external_modules_inherit_prior_textual_macro_definitions() {
         .collect::<Vec<_>>();
 
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("format!") && status == &MacroInputStatus::Unbound
+        text.starts_with("format!")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
     }));
-    assert!(child
+    assert!(statuses.iter().any(|(text, status)| {
+        text.starts_with("cfg!")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+    assert!(!child
         .configured_ast()
         .issues()
         .iter()
@@ -3681,7 +4159,13 @@ pub fn inspect() {
         .map(|invocation| invocation.input().status().clone())
         .expect("json invocation");
 
-    assert_eq!(status, MacroInputStatus::Unbound);
+    assert!(matches!(
+        status,
+        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
 
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("macro_identity_ambiguity"));
@@ -4031,7 +4515,7 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
 }
 
 #[test]
-fn macro_use_extern_crate_after_invocation_blocks_standard_macro_profiles() {
+fn macro_use_extern_crate_imports_dependency_macros_before_its_declaration() {
     for attribute in ["#[macro_use]", "#[cfg_attr(unix, macro_use)]"] {
         let fixture = Fixture::new();
         fixture.write(
@@ -4077,8 +4561,75 @@ fn macro_use_extern_crate_after_invocation_blocks_standard_macro_profiles() {
             .map(|invocation| invocation.input().status().clone())
             .expect("format invocation");
 
-        assert_eq!(status, MacroInputStatus::Unbound, "{attribute}");
+        assert_eq!(
+            status,
+            MacroInputStatus::ExternalDefinitionUnavailable {
+                dependency: "macro_owner".to_owned(),
+            },
+            "{attribute}"
+        );
     }
+}
+
+#[test]
+fn named_macro_use_imports_do_not_claim_other_dependency_macro_names() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[dependencies]\nmacro_owner = {{ path = \"macro_owner\" }}\n",
+            package_manifest("named_macro_use_sample")
+        ),
+    );
+    fixture.write(
+        "macro_owner/Cargo.toml",
+        "[package]\nname = \"macro_owner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "macro_owner/src/lib.rs",
+        "#[macro_export]\nmacro_rules! format { ($($input:tt)*) => { () }; }\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "#[macro_use(format)]\nextern crate macro_owner;\n\
+         pub fn inspect() { let _ = format!(\"value\"); let _ = json!({}); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let statuses = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            (
+                invocation
+                    .path()
+                    .segments()
+                    .last()
+                    .expect("macro name")
+                    .name()
+                    .to_owned(),
+                invocation.input().status().clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    assert!(statuses.iter().any(|(name, status)| {
+        name == "format"
+            && status
+                == &MacroInputStatus::ExternalDefinitionUnavailable {
+                    dependency: "macro_owner".to_owned(),
+                }
+    }));
+    assert!(statuses
+        .iter()
+        .any(|(name, status)| name == "json" && status == &MacroInputStatus::Unbound));
 }
 
 #[test]
@@ -4545,11 +5096,17 @@ mod shadowed_core {
             "{prefix}: {statuses:?}"
         );
     }
-    for marker in [
-        "local macro input",
-        "candidate!(",
-        "shadowed root stays opaque",
-    ] {
+    assert!(statuses.iter().any(|(call, status)| {
+        call.contains("local macro input")
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+    for marker in ["candidate!(", "shadowed root stays opaque"] {
         assert!(
             statuses.iter().any(|(call, status)| {
                 call.contains(marker) && status == &MacroInputStatus::Unbound
@@ -10114,7 +10671,14 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
         }));
     }
     assert!(calls.iter().any(|(call, status)| {
-        *call == "r#try!(value)" && *status == &MacroInputStatus::Unbound
+        *call == "r#try!(value)"
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
     }));
     assert_eq!(
         root.configured_ast()
@@ -10124,4 +10688,219 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
             .count(),
         2
     );
+}
+
+#[test]
+fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_effects() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("local_macro_effects"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! emit_module { ($name:ident) => { mod $name {} }; }\n\
+         macro_rules! item_capture { ($item:item) => { $item }; }\n\
+         macro_rules! no_match { (expected) => { mod impossible {} }; }\n\
+         emit_module!(generated);\n\
+         item_capture!(mod CapturedModule {});\n\
+         no_match!(different);\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let invocations = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            (
+                invocation
+                    .path()
+                    .segments()
+                    .last()
+                    .expect("macro name")
+                    .name()
+                    .to_owned(),
+                invocation.input().status().clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    assert!(invocations.iter().any(|(name, status)| {
+        name == "emit_module"
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+    assert!(invocations.iter().any(|(name, status)| {
+        name == "item_capture"
+            && matches!(
+                status,
+                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    capture_coverage: MacroCaptureCoverage::Complete,
+                    ..
+                })
+            )
+    }));
+    assert!(invocations.iter().any(|(name, status)| {
+        name == "no_match" && status == &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    }));
+    assert_eq!(
+        snapshot
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind()
+                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroGeneratedModule)
+            })
+            .count(),
+        2
+    );
+    assert!(snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherNoArm)
+    }));
+    assert!(!root.parse_output().syntax_nodes().iter().any(|node| {
+        matches!(
+            node.item_syntax().map(|item| item.kind()),
+            Some(ItemSyntaxKind::Module { name, .. })
+                if name == "generated" || name == "impossible"
+        )
+    }));
+    assert!(!snapshot.modules().iter().any(|module| {
+        module
+            .namespace()
+            .last()
+            .is_some_and(|name| name == "CapturedModule")
+    }));
+}
+
+#[test]
+fn local_macro_textual_scope_uses_the_latest_prior_definition() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("local_macro_textual_order"));
+    fixture.write(
+        "src/lib.rs",
+        "pub fn before_definition() { let _ = format!(\"before\"); }\n\
+         macro_rules! format { (local $value:ident) => {}; }\n\
+         pub fn after_first_definition() { format!(local first); }\n\
+         macro_rules! format { (later $value:ident) => {}; }\n\
+         pub fn after_second_definition() { format!(local shadowed); format!(later second); }\n\
+         pub fn nested_scope() {\n\
+             format!(later inherited);\n\
+             macro_rules! format { (inner $value:ident) => {}; }\n\
+             format!(inner nested);\n\
+         }\n\
+         pub fn outside_nested_scope() { format!(later outer); let _ = std::format!(\"qualified\"); }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let calls = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            (
+                root.parse_output()
+                    .source()
+                    .slice(invocation.start(), invocation.end())
+                    .expect("macro source range")
+                    .to_owned(),
+                invocation.input().status().clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let status_for = |prefix: &str| {
+        calls
+            .iter()
+            .find(|(call, _)| call.starts_with(prefix))
+            .map(|(_, status)| status)
+            .unwrap_or_else(|| panic!("missing macro call {prefix}: {calls:?}"))
+    };
+    assert_eq!(
+        status_for("format!(\"before\")"),
+        &MacroInputStatus::Parsed(MacroGrammar::Format)
+    );
+    for prefix in [
+        "format!(local first)",
+        "format!(later second)",
+        "format!(later inherited)",
+        "format!(inner nested)",
+        "format!(later outer)",
+    ] {
+        assert!(matches!(
+            status_for(prefix),
+            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+        ));
+    }
+    assert_eq!(
+        status_for("format!(local shadowed)"),
+        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+    );
+    assert_eq!(
+        status_for("std::format!(\"qualified\")"),
+        &MacroInputStatus::Parsed(MacroGrammar::Format)
+    );
+}
+
+#[test]
+fn macro_use_module_and_textual_macros_follow_source_order() {
+    let scenarios = [
+        (
+            "macro_use_shadows_earlier_textual_macro",
+            "macro_rules! m { (textual) => {}; }\n\
+             #[macro_use]\n\
+             mod imported { macro_rules! m { (imported) => {}; } }\n\
+             pub fn inspect() { m!(imported); }\n",
+        ),
+        (
+            "later_textual_macro_shadows_macro_use_module",
+            "#[macro_use]\n\
+             mod imported { macro_rules! m { (imported) => {}; } }\n\
+             macro_rules! m { (textual) => {}; }\n\
+             pub fn inspect() { m!(textual); }\n",
+        ),
+    ];
+
+    for (package, source) in scenarios {
+        let fixture = Fixture::new();
+        fixture.write("Cargo.toml", &package_manifest(package));
+        fixture.write("src/lib.rs", source);
+
+        let snapshot = analyze_fixture(&fixture);
+        let status = snapshot
+            .modules()
+            .iter()
+            .find(|module| module.is_crate_root())
+            .expect("crate root")
+            .parse_output()
+            .syntax_nodes()
+            .iter()
+            .find_map(|node| node.macro_invocation())
+            .map(|invocation| invocation.input().status());
+
+        assert!(
+            matches!(
+                status,
+                Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    arm_index: 0,
+                    ..
+                }))
+            ),
+            "{package}: {status:?}"
+        );
+    }
 }
