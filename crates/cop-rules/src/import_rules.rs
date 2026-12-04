@@ -33,6 +33,7 @@ impl ImportRuleSet {
             if module.is_order_only() {
                 continue;
             }
+            Self::glob_imports(module, snapshot, diagnostics, &adapter)?;
             Self::extern_crate_at_scope_start(snapshot, module, diagnostics, &adapter)?;
             let use_tree_ranges =
                 Self::imports_at_scope_start(module, snapshot, diagnostics, &adapter)?;
@@ -46,6 +47,31 @@ impl ImportRuleSet {
             Self::common_prefixes(module, snapshot, diagnostics, &adapter)?;
             Self::use_group_spacing(snapshot, module, diagnostics, &adapter)?;
             Self::cfg_inside_use_tree(snapshot, module, diagnostics, &adapter)?;
+        }
+        Ok(())
+    }
+
+    fn glob_imports(
+        module: &ModuleNode,
+        snapshot: &AnalysisSnapshot,
+        diagnostics: &mut Vec<Diagnostic>,
+        adapter: &RuleDiagnosticAdapter<'_>,
+    ) -> Result<(), RenderError> {
+        for reference in snapshot
+            .facts()
+            .use_references_for_module(module)
+            .filter(|reference| reference.is_glob() && reference.is_supported())
+        {
+            let path = path_label(reference.segments());
+            adapter.push(
+                module,
+                diagnostics,
+                RuleReport::new(
+                    RuleId::NoGlobImports,
+                    t!("rule.no_glob_imports", { path: path.as_str() })?,
+                    Some(reference.bounds()),
+                ),
+            );
         }
         Ok(())
     }

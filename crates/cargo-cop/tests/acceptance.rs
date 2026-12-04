@@ -922,6 +922,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "parameter_limit",
             "tuple_arity",
             "no_inline_qualified_path",
+            "no_glob_imports",
             "merge_common_prefix_imports",
             "extern_crate_at_scope_start",
             "imports_at_scope_start",
@@ -957,12 +958,35 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
     assert!(trait_description.contains("module namespace"));
     assert!(trait_description.contains("primitive"));
     assert!(trait_description.contains("external trait"));
+    let glob_rule = listed_rules
+        .iter()
+        .find(|rule| rule["rule_id"] == "no_glob_imports")
+        .expect("glob 导入规则");
+    let glob_summary = glob_rule["summary"].as_str().expect("glob 规则简述");
+    let glob_description = glob_rule["description"]
+        .as_str()
+        .expect("glob 规则完整说明");
+    assert!(glob_summary.contains('*'));
+    assert!(glob_summary.contains("uncertain"));
+    assert!(glob_summary.contains("explicitly"));
+    assert!(glob_description.contains("macro candidates"));
+    assert!(glob_description.contains("static analysis"));
+    assert!(glob_description.contains("explicit imported names"));
+    let parent_private_rule = listed_rules
+        .iter()
+        .find(|rule| rule["rule_id"] == "no_parent_private_dependency")
+        .expect("祖先私有依赖规则");
+    assert!(!parent_private_rule["description"]
+        .as_str()
+        .expect("祖先私有依赖说明")
+        .contains("super::*"));
 
     for rule_id in [
         "impl_locality",
         "trait_impl_locality",
         "no_pub_in_visibility",
         "use_group_spacing",
+        "no_glob_imports",
     ] {
         let explanation = fixture.run(&[
             "--explain-rule",
@@ -996,6 +1020,22 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         assert_ne!(english["summary"], chinese["summary"]);
         assert_ne!(english["description"], chinese["description"]);
     }
+    let chinese_glob_rule = chinese_rules
+        .iter()
+        .find(|rule| rule["rule_id"] == "no_glob_imports")
+        .expect("中文 glob 导入规则");
+    let chinese_glob_summary = chinese_glob_rule["summary"]
+        .as_str()
+        .expect("中文 glob 规则简述");
+    let chinese_glob_description = chinese_glob_rule["description"]
+        .as_str()
+        .expect("中文 glob 规则完整说明");
+    assert!(chinese_glob_summary.contains('*'));
+    assert!(chinese_glob_summary.contains("不确定性"));
+    assert!(chinese_glob_summary.contains("显式导入"));
+    assert!(chinese_glob_description.contains("宏候选集"));
+    assert!(chinese_glob_description.contains("静态分析"));
+    assert!(chinese_glob_description.contains("显式导入名称"));
 
     let cargo_subcommand = fixture.run_cargo_subcommand(&[
         "--explain-rule",
@@ -1047,7 +1087,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (23 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (24 rules):"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
@@ -1057,6 +1097,113 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
     assert!(human_list
         .stdout
         .contains("use_group_spacing [enabled, error]"));
+}
+
+#[test]
+fn reports_supported_glob_use_leaves_with_precise_spans_and_configuration() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("glob_imports"));
+    let source = "mod foo { pub mod bar { pub struct A; } pub struct Baz; pub mod nested { pub mod qux { pub struct C; } pub mod inner { pub struct D; } } }\n\
+use crate::foo::*;\n\
+use crate::foo::{bar::*, Baz, nested::{qux::*, inner::*}};\n\
+pub use crate::foo::*;\n\
+pub(crate) use crate::foo::nested::*;\n\
+pub(in crate) use crate::foo::bar::*;\n\
+#[cfg(any())]\nuse crate::foo::*;\n\
+fn local() { use crate::foo::bar::*; let product = 2 * 3; let pointer: *const u8 = core::ptr::null(); let mutable: *mut u8 = core::ptr::null_mut(); }\n\
+macro_rules! generated_import { () => { use crate::foo::*; }; }\n\
+macro_rules! repeated_tokens { ($($value:tt)*) => {}; }\n\
+mod parent;\n";
+    let child_helpers = (0..70)
+        .map(|index| format!("fn helper_{index}() {{}}\n\n"))
+        .collect::<String>();
+    let child_source = format!("use super::*;\nuse super::private_module::*;\n\n{child_helpers}");
+    fixture.write("src/lib.rs", source);
+    fixture.write("src/parent/child.rs", &child_source);
+    fixture.write(
+        "src/parent.rs",
+        "mod private_module { pub struct Hidden; }\npub mod child;\n",
+    );
+
+    let default = fixture.run(&["--format", "json", "--locale", "en-US"]);
+    let glob_diagnostics = rule_diagnostics(&default, "no_glob_imports");
+    assert_eq!(glob_diagnostics.len(), 10, "{}", default.stdout);
+    assert_eq!(default.status, 1, "{}", default.stderr);
+    assert!(glob_diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic["severity"] == "error"));
+    assert!(rule_diagnostics(&default, "no_parent_private_dependency").is_empty());
+
+    let mut root_excerpts = Vec::new();
+    let mut child_excerpts = Vec::new();
+    for diagnostic in &glob_diagnostics {
+        let path = diagnostic["path"].as_str().expect("诊断路径");
+        let excerpt = if path.ends_with("parent/child.rs") {
+            diagnostic_excerpt(&child_source, diagnostic)
+        } else {
+            diagnostic_excerpt(source, diagnostic)
+        };
+        assert!(excerpt.contains('*'), "{excerpt:?}");
+        assert!(diagnostic_message(diagnostic).contains('*'));
+        assert!(diagnostic_message(diagnostic).contains("explicitly"));
+        assert!(diagnostic_message(diagnostic).contains("uncertain"));
+        if path.ends_with("parent/child.rs") {
+            child_excerpts.push(excerpt.to_owned());
+        } else {
+            root_excerpts.push(excerpt.to_owned());
+        }
+    }
+    assert_eq!(
+        root_excerpts.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "crate::foo::*",
+            "bar::*",
+            "qux::*",
+            "inner::*",
+            "crate::foo::*",
+            "crate::foo::nested::*",
+            "crate::foo::bar::*",
+            "crate::foo::bar::*",
+        ]
+    );
+    assert_eq!(
+        child_excerpts
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["super::*", "super::private_module::*"]
+    );
+
+    fixture.write(
+        "cargo-cop.toml",
+        "version = 4\n\n[rules.no_glob_imports]\nenabled = false\n",
+    );
+    let disabled = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&disabled, "no_glob_imports").is_empty(),
+        "{}",
+        disabled.stdout
+    );
+
+    fixture.write(
+        "cargo-cop.toml",
+        "version = 4\n\n[rules.no_glob_imports]\nseverity = \"warning\"\n",
+    );
+    let warning = fixture.run(&["--format", "json"]);
+    let warning_diagnostics = rule_diagnostics(&warning, "no_glob_imports");
+    assert_eq!(warning_diagnostics.len(), 10, "{}", warning.stdout);
+    assert!(warning_diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic["severity"] == "warning"));
+
+    let chinese = fixture.run(&["--format", "json", "--locale", "zh-CN"]);
+    let chinese_diagnostics = rule_diagnostics(&chinese, "no_glob_imports");
+    assert_eq!(chinese_diagnostics.len(), 10, "{}", chinese.stdout);
+    assert!(chinese_diagnostics.iter().all(|diagnostic| {
+        diagnostic_message(diagnostic).contains('*')
+            && diagnostic_message(diagnostic).contains("显式导入")
+            && diagnostic_message(diagnostic).contains("不确定性")
+    }));
 }
 
 #[test]
@@ -7618,10 +7765,8 @@ fn checks_parent_private_access_spacing_and_nested_lint_attributes() {
         "src/parent.rs",
         "struct Secret;\n\npub struct Visible;\nmod child;\n",
     );
-    fixture.write(
-        "src/parent/child.rs",
-        "use super::Secret as Hidden;\nuse super::Visible as Public;\nuse super::*;\nfn references() { let _ = super::Secret; let _ = crate::parent::Secret; }\n",
-    );
+    let child_source = "use super::Secret as Hidden;\nuse super::Visible as Public;\nuse super::*;\nfn references() { let _ = super::Secret; let _ = crate::parent::Secret; }\n";
+    fixture.write("src/parent/child.rs", child_source);
 
     let inactive = fixture.run(&["--format", "json"]);
     assert!(
@@ -7633,6 +7778,34 @@ fn checks_parent_private_access_spacing_and_nested_lint_attributes() {
     let output = fixture.run(&["--format", "json", "--features", "extra"]);
     assert_eq!(output.status, 1, "{}", output.stderr);
     assert!(output.has_rule("no_parent_private_dependency"));
+    let glob_diagnostics = rule_diagnostics(&output, "no_glob_imports");
+    assert_eq!(glob_diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(
+        diagnostic_excerpt(
+            "use super::Secret as Hidden;\nuse super::Visible as Public;\nuse super::*;\nfn references() { let _ = super::Secret; let _ = crate::parent::Secret; }\n",
+            &glob_diagnostics[0]
+        ),
+        "super::*"
+    );
+    let parent_private_diagnostics = rule_diagnostics(&output, "no_parent_private_dependency");
+    let mut parent_private_paths = parent_private_diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["start"]["line"].as_u64().expect("诊断起始行"),
+                diagnostic_excerpt(child_source, diagnostic),
+            )
+        })
+        .collect::<Vec<_>>();
+    parent_private_paths.sort_unstable();
+    assert_eq!(
+        parent_private_paths,
+        [
+            (1, "super::Secret as Hidden"),
+            (4, "crate::parent::Secret"),
+            (4, "super::Secret"),
+        ]
+    );
     assert!(output.has_rule("item_spacing"));
     assert!(output.has_rule("no_lint_relaxation"));
     assert_eq!(

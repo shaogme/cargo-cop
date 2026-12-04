@@ -124,7 +124,7 @@ fn get_user() -> User {
 * **Submodules Are Private by Default**: When a parent module registers a submodule, it must default to private visibility (`mod child;`). `pub` or `pub(crate)` is permitted only if the submodule consists exclusively of module declarations, private/`pub`/`pub(crate)` `use` imports, `macro_rules!` definitions, type aliases, structs, enums, traits, unions, constants, or static variables. Submodules containing functions, `impl` blocks, `extern crate`, scoped imports like `pub(super)` / `pub(in path)`, macro invocations, or unrecognized items do not qualify for this exception.
 * **Unidirectional Dependency Control**:
 * Sibling submodules may import one another (`use crate::parent::sibling;`).
-* **Submodules must never depend backward on private implementations of parent modules**: Do not use `super::*` or absolute crate paths inside a submodule to read unexposed internal details from the parent module. Supply all required context and state explicitly downward via function arguments.
+* **Submodules must never depend backward on private implementations of parent modules**: Do not use `super::*` or absolute crate paths inside a submodule to read unexposed internal details from the parent module. Supply all required context and state explicitly downward via function arguments. `super::*` is diagnosed by `no_glob_imports`; `no_parent_private_dependency` handles explicit `super::` and `crate::` paths that resolve to private ancestor items.
 
 ```rust
 // ===== Parent Module (parent.rs) =====
@@ -484,7 +484,11 @@ use std::os::windows::fs::MetadataExt as WinMetadataExt;
 
 ```
 
-### 5.5 Module Scope Declaration Order
+### 5.5 Glob Imports
+
+Glob imports are prohibited in every `use` tree, including nested glob leaves, visibility-qualified imports, block imports, and `super::*`. The `no_glob_imports` rule reports these imports; replace them with explicit imported names. A glob import must not be treated as an exception to the submodule dependency direction above.
+
+### 5.6 Module Scope Declaration Order
 
 Top-level declarations in a module scope must adhere strictly to this sequence: `extern crate` statements, external module declarations (`mod name;`), `use` import blocks, followed by the remaining items. Each group may contain zero or more declarations. Outer attributes like `#[cfg(...)]` or `#[path = "..."]` remain attached to their respective declaration. Inline modules (`mod name { ... }`) are categorized as general items, and nested `use` statements within blocks follow standard block-level import rules.
 

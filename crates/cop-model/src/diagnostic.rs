@@ -25,6 +25,7 @@ pub enum RuleId {
     ParameterLimit,
     TupleArity,
     NoInlineQualifiedPath,
+    NoGlobImports,
     MergeCommonPrefixImports,
     ExternCrateAtScopeStart,
     ImportsAtScopeStart,
@@ -99,7 +100,7 @@ pub struct Diagnostic {
 }
 
 impl RuleId {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::ModuleFileLayout,
         Self::NoLintRelaxation,
         Self::ItemSpacing,
@@ -115,6 +116,7 @@ impl RuleId {
         Self::ParameterLimit,
         Self::TupleArity,
         Self::NoInlineQualifiedPath,
+        Self::NoGlobImports,
         Self::MergeCommonPrefixImports,
         Self::ExternCrateAtScopeStart,
         Self::ImportsAtScopeStart,
@@ -142,6 +144,7 @@ impl RuleId {
             Self::ParameterLimit => "parameter_limit",
             Self::TupleArity => "tuple_arity",
             Self::NoInlineQualifiedPath => "no_inline_qualified_path",
+            Self::NoGlobImports => "no_glob_imports",
             Self::MergeCommonPrefixImports => "merge_common_prefix_imports",
             Self::ExternCrateAtScopeStart => "extern_crate_at_scope_start",
             Self::ImportsAtScopeStart => "imports_at_scope_start",

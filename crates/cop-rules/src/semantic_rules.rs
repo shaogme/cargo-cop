@@ -56,22 +56,7 @@ impl SemanticRuleSet {
             return Ok(());
         }
         for reference in snapshot.facts().references_for_module(module) {
-            let bounds = reference.bounds();
-            if reference.is_glob()
-                && reference
-                    .segments()
-                    .first()
-                    .is_some_and(|name| name == "super")
-            {
-                adapter.push(
-                    module,
-                    diagnostics,
-                    RuleReport::new(
-                        RuleId::NoParentPrivateDependency,
-                        t!("rule.no_parent_glob_import")?,
-                        Some(bounds),
-                    ),
-                );
+            if reference.is_glob() {
                 continue;
             }
             check_parent_path(reference, module, snapshot, diagnostics, adapter)?;

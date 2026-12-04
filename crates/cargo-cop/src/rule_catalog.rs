@@ -146,6 +146,11 @@ impl RuleCatalog {
                 locale = locale.as_tag().as_locale(),
                 {}
             ),
+            RuleId::NoGlobImports => t!(
+                "rule_catalog.no_glob_imports.summary",
+                locale = locale.as_tag().as_locale(),
+                {}
+            ),
             RuleId::MergeCommonPrefixImports => t!(
                 "rule_catalog.merge_common_prefix_imports.summary",
                 locale = locale.as_tag().as_locale(),
@@ -263,6 +268,11 @@ impl RuleCatalog {
             ),
             RuleId::NoInlineQualifiedPath => t!(
                 "rule_catalog.no_inline_qualified_path.description",
+                locale = locale.as_tag().as_locale(),
+                {}
+            ),
+            RuleId::NoGlobImports => t!(
+                "rule_catalog.no_glob_imports.description",
                 locale = locale.as_tag().as_locale(),
                 {}
             ),

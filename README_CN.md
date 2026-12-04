@@ -6,7 +6,7 @@
 
 `cargo-cop` 是一个 Rust 源码静态检查工具。它会按照仓库规范检查选定的 Cargo package 和 target，覆盖模块布局、可见性、声明顺序、导入组织及源码结构等方面。
 
-项目提供 23 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
+项目提供 24 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
 
 ## 检查内容
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.23
+      version: 0.3.24
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.23
+      version: 0.3.24
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -165,7 +165,7 @@ Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 defau
 | `item_spacing` | 检查同一 item 作用域内相邻的结构体、枚举、union、类型别名、trait、常量、静态变量、函数和 impl 块之间的空行。除连续同类常量、静态变量或类型别名外，其他受检组合之间留一行，包括 impl 块与其他列出类型的组合；同类常量、静态变量或类型别名之间允许留 0 或 1 个空行。`const fn` 按函数处理。 |
 | `child_module_visibility` | 子模块默认私有；仅含嵌套模块、私有、`pub` 或 `pub(crate)` `use` 导入、`macro_rules!` 定义、类型别名、结构体、枚举、trait、union、常量或静态变量时，才可使用 `pub` 或 `pub(crate)`。 |
 | `no_parent_path_attribute` | 外部模块的 `#[path]` 属性不能包含 `..` 路径分量，包括嵌套在 `cfg_attr` 中的路径属性。 |
-| `no_parent_private_dependency` | 子模块不能使用 `super::*`，也不能通过 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |
+| `no_parent_private_dependency` | 子模块不能通过显式 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |
 | `child_module_line_count` | 每个外部子模块文件最多 800 行有效代码；没有直接外部子模块的文件还须至少有 70 行。空行、注释和 `#[cfg(test)]` 代码不计入。 |
 | `impl_locality` | 固有 impl 只能面向同一源文件中定义的仓库类型。这包括函数、闭包或嵌套 block 内声明的局部 struct、enum、union，以及最终指向这些类型的别名；其他文件中的类型、外部类型和基本类型都会报告诊断。 |
 | `trait_impl_locality` | trait impl 必须与其仓库内归属类型位于同一 analysis context 和 module namespace；局部 block item 也可作为归属锚点。对外部 trait，按 orphan rule 顺序检查 `Self` 和 trait 类型参数；首个符合顺序约束的本地名义类型作为归属锚点，类型别名会展开泛型实参和默认类型。引用、`Box` 和解析身份明确的 `Pin` 等 fundamental wrapper 可暴露其类型参数；`Vec` 等普通外部 wrapper 不会。对本地 trait，若 `Self` 为外部或基本类型，仍以 trait 定义模块为锚点；但 impl 当前模块的直接 private inline 子模块内若声明 `pub trait Sealed`，外部 target 不会触发 trait 定义作用域诊断。该例外不适用于其他模块可见性、外部子模块或更深层子模块，本地 target 的归属检查仍然生效。结构化 `Self` 目标跳过此规则。已知标准库 trait 按 target edition、std/core prelude 和模块级 `no_implicit_prelude` 解析；已知标准库非 trait 被写入 impl trait 位置时会报告分析 warning。未收录的外部路径保持 opaque；影响锚点判断的未知类型或别名会报告分析 warning。 |
@@ -176,6 +176,7 @@ Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 defau
 | `parameter_limit` | 函数、方法和闭包的参数数量最多为 5 个；带 `extern` 修饰符的函数项除外。extern 函数体内的闭包仍受限制。 |
 | `tuple_arity` | tuple 类型和表达式最多包含 2 个元素。 |
 | `no_inline_qualified_path` | 报告代码中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或显式模块路径 `crate::`、`self::`、`super::` 为根的限定路径；使用前应导入所需名称。 |
+| `no_glob_imports` | 禁止所有可解析且受支持的 `use` tree glob 叶子，包括嵌套、block 级及不同可见性的导入。`*` 隐去导入名称，可能扩大宏候选集并增加宏身份解析和静态分析的不确定性；请显式导入名称。 |
 | `merge_common_prefix_imports` | 合并路径有共同前缀且可见性和有效 `cfg` 条件相同的导入；模块作用域中的导入不要求相邻。 |
 | `extern_crate_at_scope_start` | 每个模块作用域中的 `extern crate` 声明必须位于开头。 |
 | `imports_at_scope_start` | 模块作用域中的 `use` 位于外部模块声明之后、其他 item 之前；block 导入放在其他语句之前。 |
@@ -231,7 +232,7 @@ Workspace 将命令行应用与分析流程分层：
 | `cop-cfg` | 共享 `cfg` 表达式解析、规范化和三态求值。 |
 | `cop-syntax` | 自有 Rust 词法分析器、语法树、解析器和解析覆盖状态。 |
 | `cop-analysis` | `cfg` 求值、模块图发现、不可变定义/引用事实、路径解析、API 依赖和 impl 所有者索引、分析状态。 |
-| `cop-rules` | 23 条源码规范检查规则。 |
+| `cop-rules` | 24 条源码规范检查规则。 |
 | `cop-model` | 共享规则 ID、诊断、源码位置和扫描状态类型。 |
 | `cop-report` | 诊断稳定排序、人类可读和 JSON 渲染。 |
 | `cop-i18n` | 英文和简体中文消息。 |
