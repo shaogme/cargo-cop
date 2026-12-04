@@ -38,6 +38,14 @@ struct ThreadLocalDeclaration {
     initializer: Range<usize>,
 }
 
+struct TaskLocalDeclaration {
+    attributes: Vec<Attribute>,
+    visibility: Visibility,
+    name: String,
+    bounds: Range<usize>,
+    ty: TypeSyntax,
+}
+
 pub(super) struct StructuredMacros;
 
 impl StructuredMacros {
@@ -180,6 +188,40 @@ impl StructuredMacros {
         Some(())
     }
 
+    pub(super) fn task_local(
+        context: &mut EmitContext<'_>,
+        input: &Range<usize>,
+        parent: AstNodeId,
+    ) -> Option<()> {
+        let tokens = context.tokens;
+        let range = MacroSyntaxParser::input_token_range(tokens, input)?;
+        let declarations = MacroSyntaxParser::split_top_level(tokens, range, ";")
+            .into_iter()
+            .map(|part| Self::task_local_declaration(context, part))
+            .collect::<Option<Vec<_>>>()?;
+        for declaration in declarations {
+            let id = AstFactory::push_data_node(
+                context.ast_nodes,
+                parent,
+                SyntaxNodeKind::TaskLocalDeclaration,
+                declaration.bounds,
+                SyntaxNodeData::TaskLocalDeclaration {
+                    visibility: declaration.visibility,
+                    name: declaration.name,
+                },
+            );
+            AstFactory::set_ast_node_attributes(context.ast_nodes, id, declaration.attributes);
+            TypeParser::collect_parsed(ParsedTypeInput {
+                syntax: declaration.ty,
+                tokens,
+                parent: id,
+                ast_nodes: context.ast_nodes,
+                issues: context.issues,
+            });
+        }
+        Some(())
+    }
+
     fn thread_local_declaration(
         context: &EmitContext<'_>,
         part: Range<usize>,
@@ -216,6 +258,42 @@ impl StructuredMacros {
             bounds: MacroSyntaxParser::byte_bounds(tokens, part),
             ty,
             initializer,
+        })
+    }
+
+    fn task_local_declaration(
+        context: &EmitContext<'_>,
+        part: Range<usize>,
+    ) -> Option<TaskLocalDeclaration> {
+        let tokens = &context.tokens[..part.end];
+        let mut start = part.start;
+        let mut issues = Vec::new();
+        let attributes =
+            AttributeParser::parse_attributes(context.source, tokens, &mut start, &mut issues);
+        let visibility =
+            AttributeParser::parse_visibility(context.source, tokens, &mut start, &mut issues);
+        if !issues.is_empty() || attributes.iter().any(Attribute::is_inner) {
+            return None;
+        }
+        let mut cursor = TokenCursor::from_token_range(tokens, start..part.end)?;
+        if !cursor.at_identifier("static") {
+            return None;
+        }
+        cursor.consume()?;
+        let name = cursor.consume()?.kind().identifier()?.to_owned();
+        if !cursor.consume_punctuation(":") {
+            return None;
+        }
+        let ty = TypeParser::parse(&mut cursor).ok()?;
+        if !cursor.is_empty() {
+            return None;
+        }
+        Some(TaskLocalDeclaration {
+            attributes,
+            visibility,
+            name,
+            bounds: MacroSyntaxParser::byte_bounds(tokens, part),
+            ty,
         })
     }
 

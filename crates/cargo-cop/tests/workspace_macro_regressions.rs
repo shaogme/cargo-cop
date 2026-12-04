@@ -11,7 +11,7 @@ use cop_cargo::{
     TargetSelector,
 };
 use cop_cfg::{CfgDecision, CfgValue, ScopedCfgValue};
-use cop_syntax::{MacroInputStatus, MacroMatcherOutcome};
+use cop_syntax::{MacroInputParseResult, MacroMatcherOutcome};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -171,7 +171,7 @@ fn binary_targets_resolve_macros_through_the_implicit_library_edge() {
     assert!(
         matches!(
             invocation.input().status(),
-            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
         ),
         "{:?}",
         invocation.input().status()
@@ -264,7 +264,7 @@ fn cfg_attr_macro_export_is_collected_when_its_feature_is_enabled() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
     ));
 }
 
@@ -362,7 +362,7 @@ fn same_crate_macro_reexports_resolve_self_and_super_paths() {
     assert!(
         invocations.iter().all(|invocation| matches!(
             invocation.input().status(),
-            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
         )),
         "{:?}",
         invocations
@@ -458,7 +458,7 @@ fn unknown_cfg_on_external_use_keeps_the_call_identity_uncertain() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalIdentityUncertain { dependency } if dependency == "base"
+        MacroInputParseResult::ExternalIdentityUncertain { dependency } if dependency == "base"
     ));
 }
 
@@ -560,7 +560,7 @@ fn integration_test_dev_dependency_features_select_the_provider_library_unit() {
     assert!(
         matches!(
             invocation.input().status(),
-            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
         ),
         "{:?}",
         invocation.input().status()
@@ -660,7 +660,7 @@ fn cfg_unknown_macro_use_import_keeps_provider_matcher_uncertain() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalIdentityUncertain { dependency } if dependency == "base"
+        MacroInputParseResult::ExternalIdentityUncertain { dependency } if dependency == "base"
     ));
 }
 
@@ -835,6 +835,6 @@ fn incomplete_provider_coverage_does_not_resolve_a_discovered_export() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalIdentityUncertain { dependency } if dependency == "base"
+        MacroInputParseResult::ExternalIdentityUncertain { dependency } if dependency == "base"
     ));
 }

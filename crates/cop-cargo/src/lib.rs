@@ -12,7 +12,8 @@ pub use compilation_plan::{
 };
 pub use cop_cfg::CfgValue;
 pub use dependency_index::{
-    CargoDependency, DependencyIndex, DependencyKind, WorkspaceDependencyProvider,
+    CargoDependency, DependencyIndex, DependencyKind, ResolvedPackageIdentity,
+    WorkspaceDependencyProvider,
 };
 pub use feature_resolver::{FeatureSelection, ResolvedFeatures};
 pub use metadata::{

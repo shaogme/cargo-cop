@@ -1,16 +1,51 @@
-use cop_syntax::{AssemblyMacroKind, MacroGrammar, MacroInputLimit};
+use cop_syntax::{AssemblyMacroKind, MacroInputLimit, MacroParserProfile};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum MacroExpansionImpact {
-    Expression,
-    EnvironmentRead,
-    FileRead,
-    SourceExpansion,
-    ItemDeclaration,
-    ItemSelection,
-    TokenStringification,
-    CompilerDiagnostic,
-    Assembly,
+pub(super) struct MacroExpansionEffects(u16);
+
+impl MacroExpansionEffects {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const ENVIRONMENT_READ: Self = Self(1 << 0);
+    pub(super) const FILE_READ: Self = Self(1 << 1);
+    pub(super) const SOURCE_EXPANSION: Self = Self(1 << 2);
+    pub(super) const GENERATED_DECLARATION: Self = Self(1 << 3);
+    pub(super) const ITEM_SELECTION: Self = Self(1 << 4);
+    pub(super) const TOKEN_STRINGIFICATION: Self = Self(1 << 5);
+    pub(super) const COMPILER_DIAGNOSTIC: Self = Self(1 << 6);
+    pub(super) const ASSEMBLY: Self = Self(1 << 7);
+    pub(super) const CONTROL_FLOW: Self = Self(1 << 8);
+    pub(super) const LOCAL_BINDING: Self = Self(1 << 9);
+    pub(super) const FEATURE_VARIANT: Self = Self(1 << 10);
+
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(super) fn coverage_limits(self) -> Vec<MacroInputLimit> {
+        let mut limits = Vec::new();
+        if self.0 & Self::ENVIRONMENT_READ.0 != 0 {
+            limits.push(MacroInputLimit::EnvironmentRead);
+        }
+        if self.0 & Self::FILE_READ.0 != 0 {
+            limits.push(MacroInputLimit::FileRead);
+        }
+        if self.0 & Self::SOURCE_EXPANSION.0 != 0 {
+            limits.push(MacroInputLimit::SourceExpansion);
+        }
+        if self.0 & Self::GENERATED_DECLARATION.0 != 0 {
+            limits.push(MacroInputLimit::GeneratedDeclaration);
+        }
+        if self.0 & Self::CONTROL_FLOW.0 != 0 {
+            limits.push(MacroInputLimit::ControlFlow);
+        }
+        if self.0 & Self::LOCAL_BINDING.0 != 0 {
+            limits.push(MacroInputLimit::LocalBinding);
+        }
+        if self.0 & Self::FEATURE_VARIANT.0 != 0 {
+            limits.push(MacroInputLimit::FeatureVariant);
+        }
+        limits
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -24,8 +59,8 @@ pub(super) enum MacroPrelude {
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct MacroIdentityRecord {
     pub(super) canonical_path: &'static str,
-    pub(super) grammar: MacroGrammar,
-    pub(super) expansion: MacroExpansionImpact,
+    pub(super) grammar: MacroParserProfile,
+    pub(super) expansion: MacroExpansionEffects,
     pub(super) deprecated_since: Option<[u32; 3]>,
     pub(super) prelude: MacroPrelude,
 }
@@ -39,8 +74,8 @@ pub(super) struct StandardMacroPath {
 
 const fn identity(
     canonical_path: &'static str,
-    grammar: MacroGrammar,
-    expansion: MacroExpansionImpact,
+    grammar: MacroParserProfile,
+    expansion: MacroExpansionEffects,
     deprecated_since: Option<[u32; 3]>,
     prelude: MacroPrelude,
 ) -> MacroIdentityRecord {
@@ -98,373 +133,373 @@ impl StandardMacroCatalog {
 // Public paths and stability attributes audited against Rust 1.100.1.
 const ADDR_OF: MacroIdentityRecord = identity(
     "core::ptr::addr_of",
-    MacroGrammar::SingleExpression,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::SingleExpression,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const ADDR_OF_MUT: MacroIdentityRecord = identity(
     "core::ptr::addr_of_mut",
-    MacroGrammar::SingleExpression,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::SingleExpression,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const ASM: MacroIdentityRecord = identity(
     "core::arch::asm",
-    MacroGrammar::Assembly(AssemblyMacroKind::Inline),
-    MacroExpansionImpact::Assembly,
+    MacroParserProfile::Assembly(AssemblyMacroKind::Inline),
+    MacroExpansionEffects::ASSEMBLY,
     None,
     MacroPrelude::None,
 );
 const ASSERT: MacroIdentityRecord = identity(
     "core::assert",
-    MacroGrammar::Assert,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Assert,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const ASSERT_EQ: MacroIdentityRecord = identity(
     "core::assert_eq",
-    MacroGrammar::AssertEq,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertEq,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const ASSERT_MATCHES: MacroIdentityRecord = identity(
     "core::assert_matches",
-    MacroGrammar::AssertMatches,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertMatches,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const ASSERT_NE: MacroIdentityRecord = identity(
     "core::assert_ne",
-    MacroGrammar::AssertNe,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertNe,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const CFG: MacroIdentityRecord = identity(
     "core::cfg",
-    MacroGrammar::Cfg,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Cfg,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const CFG_SELECT: MacroIdentityRecord = identity(
     "core::cfg_select",
-    MacroGrammar::CfgSelect,
-    MacroExpansionImpact::ItemSelection,
+    MacroParserProfile::CfgSelect,
+    MacroExpansionEffects::ITEM_SELECTION,
     None,
     MacroPrelude::Core,
 );
 const COLUMN: MacroIdentityRecord = identity(
     "core::column",
-    MacroGrammar::Empty,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Empty,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const COMPILE_ERROR: MacroIdentityRecord = identity(
     "core::compile_error",
-    MacroGrammar::SingleTrailing,
-    MacroExpansionImpact::CompilerDiagnostic,
+    MacroParserProfile::SingleTrailing,
+    MacroExpansionEffects::COMPILER_DIAGNOSTIC,
     None,
     MacroPrelude::Builtin,
 );
 const CONCAT: MacroIdentityRecord = identity(
     "core::concat",
-    MacroGrammar::Literals,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Literals,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const DBG: MacroIdentityRecord = identity(
     "std::dbg",
-    MacroGrammar::Expressions,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Expressions,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const DEBUG_ASSERT: MacroIdentityRecord = identity(
     "core::debug_assert",
-    MacroGrammar::Assert,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Assert,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const DEBUG_ASSERT_EQ: MacroIdentityRecord = identity(
     "core::debug_assert_eq",
-    MacroGrammar::AssertEq,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertEq,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const DEBUG_ASSERT_MATCHES: MacroIdentityRecord = identity(
     "core::debug_assert_matches",
-    MacroGrammar::AssertMatches,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertMatches,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const DEBUG_ASSERT_NE: MacroIdentityRecord = identity(
     "core::debug_assert_ne",
-    MacroGrammar::AssertNe,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::AssertNe,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const ENV: MacroIdentityRecord = identity(
     "core::env",
-    MacroGrammar::Env,
-    MacroExpansionImpact::EnvironmentRead,
+    MacroParserProfile::Env,
+    MacroExpansionEffects::ENVIRONMENT_READ,
     None,
     MacroPrelude::Builtin,
 );
 const EPRINT: MacroIdentityRecord = identity(
     "std::eprint",
-    MacroGrammar::Format,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Format,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const EPRINTLN: MacroIdentityRecord = identity(
     "std::eprintln",
-    MacroGrammar::FormatLine,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::FormatLine,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const FILE: MacroIdentityRecord = identity(
     "core::file",
-    MacroGrammar::Empty,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Empty,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const FORMAT: MacroIdentityRecord = identity(
     "alloc::format",
-    MacroGrammar::Format,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Format,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const FORMAT_ARGS: MacroIdentityRecord = identity(
     "core::format_args",
-    MacroGrammar::Format,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Format,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const GLOBAL_ASM: MacroIdentityRecord = identity(
     "core::arch::global_asm",
-    MacroGrammar::Assembly(AssemblyMacroKind::Global),
-    MacroExpansionImpact::Assembly,
+    MacroParserProfile::Assembly(AssemblyMacroKind::Global),
+    MacroExpansionEffects::ASSEMBLY,
     None,
     MacroPrelude::None,
 );
 const INCLUDE: MacroIdentityRecord = identity(
     "core::include",
-    MacroGrammar::Include,
-    MacroExpansionImpact::SourceExpansion,
+    MacroParserProfile::Include,
+    MacroExpansionEffects::SOURCE_EXPANSION,
     None,
     MacroPrelude::Builtin,
 );
 const INCLUDE_BYTES: MacroIdentityRecord = identity(
     "core::include_bytes",
-    MacroGrammar::SingleTrailing,
-    MacroExpansionImpact::FileRead,
+    MacroParserProfile::SingleTrailing,
+    MacroExpansionEffects::FILE_READ,
     None,
     MacroPrelude::Builtin,
 );
 const INCLUDE_STR: MacroIdentityRecord = identity(
     "core::include_str",
-    MacroGrammar::SingleTrailing,
-    MacroExpansionImpact::FileRead,
+    MacroParserProfile::SingleTrailing,
+    MacroExpansionEffects::FILE_READ,
     None,
     MacroPrelude::Builtin,
 );
 const IS_AARCH64_FEATURE_DETECTED: MacroIdentityRecord = identity(
     "std::arch::is_aarch64_feature_detected",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const IS_LOONGARCH_FEATURE_DETECTED: MacroIdentityRecord = identity(
     "std::arch::is_loongarch_feature_detected",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const IS_RISCV_FEATURE_DETECTED: MacroIdentityRecord = identity(
     "std::arch::is_riscv_feature_detected",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const IS_S390X_FEATURE_DETECTED: MacroIdentityRecord = identity(
     "std::arch::is_s390x_feature_detected",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const IS_X86_FEATURE_DETECTED: MacroIdentityRecord = identity(
     "std::arch::is_x86_feature_detected",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const LINE: MacroIdentityRecord = identity(
     "core::line",
-    MacroGrammar::Empty,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Empty,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const MATCHES: MacroIdentityRecord = identity(
     "core::matches",
-    MacroGrammar::Matches,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Matches,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const MODULE_PATH: MacroIdentityRecord = identity(
     "core::module_path",
-    MacroGrammar::Empty,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Empty,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const NAKED_ASM: MacroIdentityRecord = identity(
     "core::arch::naked_asm",
-    MacroGrammar::Assembly(AssemblyMacroKind::Naked),
-    MacroExpansionImpact::Assembly,
+    MacroParserProfile::Assembly(AssemblyMacroKind::Naked),
+    MacroExpansionEffects::ASSEMBLY,
     None,
     MacroPrelude::None,
 );
 const OFFSET_OF: MacroIdentityRecord = identity(
     "core::mem::offset_of",
-    MacroGrammar::OffsetOf,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::OffsetOf,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const OPTION_ENV: MacroIdentityRecord = identity(
     "core::option_env",
-    MacroGrammar::StringLiteral,
-    MacroExpansionImpact::EnvironmentRead,
+    MacroParserProfile::StringLiteral,
+    MacroExpansionEffects::ENVIRONMENT_READ,
     None,
     MacroPrelude::Builtin,
 );
 const CORE_PANIC: MacroIdentityRecord = identity(
     "core::panic",
-    MacroGrammar::Panic,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Panic,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );
 const PIN: MacroIdentityRecord = identity(
     "core::pin::pin",
-    MacroGrammar::SingleTrailing,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::SingleTrailing,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const PRINT: MacroIdentityRecord = identity(
     "std::print",
-    MacroGrammar::Format,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Format,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const PRINTLN: MacroIdentityRecord = identity(
     "std::println",
-    MacroGrammar::FormatLine,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::FormatLine,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const READY: MacroIdentityRecord = identity(
     "core::task::ready",
-    MacroGrammar::SingleExpression,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::SingleExpression,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::None,
 );
 const STRINGIFY: MacroIdentityRecord = identity(
     "core::stringify",
-    MacroGrammar::Tokens,
-    MacroExpansionImpact::TokenStringification,
+    MacroParserProfile::Tokens,
+    MacroExpansionEffects::TOKEN_STRINGIFICATION,
     None,
     MacroPrelude::Builtin,
 );
 const THREAD_LOCAL: MacroIdentityRecord = identity(
     "std::thread_local",
-    MacroGrammar::ThreadLocal,
-    MacroExpansionImpact::ItemDeclaration,
+    MacroParserProfile::ThreadLocal,
+    MacroExpansionEffects::GENERATED_DECLARATION,
     None,
     MacroPrelude::Standard,
 );
 const TODO: MacroIdentityRecord = identity(
     "core::todo",
-    MacroGrammar::FormatLine,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::FormatLine,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const TRY: MacroIdentityRecord = identity(
     "core::try",
-    MacroGrammar::SingleTrailing,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::SingleTrailing,
+    MacroExpansionEffects::NONE,
     Some([1, 39, 0]),
     MacroPrelude::Core,
 );
 const UNIMPLEMENTED: MacroIdentityRecord = identity(
     "core::unimplemented",
-    MacroGrammar::FormatLine,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::FormatLine,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const UNREACHABLE: MacroIdentityRecord = identity(
     "core::unreachable",
-    MacroGrammar::Unreachable,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Unreachable,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const VEC: MacroIdentityRecord = identity(
     "alloc::vec",
-    MacroGrammar::Vec,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Vec,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Standard,
 );
 const WRITE: MacroIdentityRecord = identity(
     "core::write",
-    MacroGrammar::Write,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Write,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 const WRITELN: MacroIdentityRecord = identity(
     "core::writeln",
-    MacroGrammar::WriteLine,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::WriteLine,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Core,
 );
 
 const STD_PANIC: MacroIdentityRecord = identity(
     "std::panic",
-    MacroGrammar::Panic,
-    MacroExpansionImpact::Expression,
+    MacroParserProfile::Panic,
+    MacroExpansionEffects::NONE,
     None,
     MacroPrelude::Builtin,
 );

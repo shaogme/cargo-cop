@@ -9,8 +9,8 @@ use cop_cargo::{SelectedPackage, TargetContext};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity, ToolErrorKind};
 use cop_syntax::{
-    CoverageStatus, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState, MacroInputStatus,
-    MacroMatcherOutcome, ParseIssueCode, ParseOutput,
+    CoverageStatus, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState,
+    MacroInputParseResult, MacroMatcherOutcome, ParseIssueCode, ParseOutput,
 };
 
 use super::scope::{IssueRequest, ModuleScope, ScopeSupport};
@@ -94,18 +94,19 @@ impl<'a> GraphIssueReporter<'a> {
             };
             let may_generate_items = matches!(
                 invocation.input().status(),
-                MacroInputStatus::Unbound
-                    | MacroInputStatus::ExternalDefinitionUnavailable { .. }
-                    | MacroInputStatus::ExternalIdentityUncertain { .. }
-                    | MacroInputStatus::Matcher(
+                MacroInputParseResult::Unbound
+                    | MacroInputParseResult::ExternalDefinitionUnavailable { .. }
+                    | MacroInputParseResult::ExternalIdentityUncertain { .. }
+                    | MacroInputParseResult::ThirdPartyIdentityUnknown { .. }
+                    | MacroInputParseResult::Matcher(
                         MacroMatcherOutcome::IdentityUncertain
                             | MacroMatcherOutcome::BudgetExceeded
                             | MacroMatcherOutcome::MatcherLimited { .. }
                     )
-                    | MacroInputStatus::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
+                    | MacroInputParseResult::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
                         MacroDefinitionState::Unsupported
                     ))
-                    | MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                    | MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                         capture_coverage: MacroCaptureCoverage::Complete
                             | MacroCaptureCoverage::Unsupported,
                         ..

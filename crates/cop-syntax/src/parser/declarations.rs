@@ -16,7 +16,7 @@ use crate::{
         SyntaxNodeData, SyntaxNodeKind,
     },
     recovery::Recovery,
-    Delimiter, MacroInputBinding, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 pub(super) struct DeclarationParser;
@@ -29,7 +29,7 @@ pub(super) struct DeclarationInput<'a> {
     pub(super) parent: AstNodeId,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroInputBinding],
+    pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -39,7 +39,7 @@ struct DeclarationContext<'a> {
     edition: RustEdition,
     ast_nodes: &'a mut Vec<SyntaxNode>,
     issues: &'a mut Vec<ParseIssue>,
-    macro_profiles: &'a [MacroInputBinding],
+    macro_profiles: &'a [MacroProfileBinding],
     defer_opaque_macro_diagnostics: bool,
 }
 

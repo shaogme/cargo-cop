@@ -8,7 +8,9 @@ use std::{
     sync::Arc,
 };
 
-use cop_cargo::{SelectedPackage, TargetContext, WorkspaceCompilationPlan};
+use cop_cargo::{
+    ResolvedPackageIdentity, SelectedPackage, TargetContext, WorkspaceCompilationPlan,
+};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity};
 use cop_syntax::{
@@ -38,7 +40,7 @@ pub(super) struct GraphBuilder<'a> {
     context_index: usize,
     nodes: Vec<ModuleNode>,
     issues: GraphIssueReporter<'a>,
-    macro_dependency_packages: BTreeMap<String, String>,
+    macro_dependency_identities: BTreeMap<String, ResolvedPackageIdentity>,
     workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
     parsed: BTreeMap<PathBuf, Arc<ParseOutput>>,
     configured: BTreeMap<usize, ConfiguredAst>,
@@ -63,7 +65,7 @@ impl<'a> GraphBuilder<'a> {
             context_index,
             nodes: Vec::new(),
             issues: GraphIssueReporter::new(package, target),
-            macro_dependency_packages: dependency_context.macro_dependency_packages().clone(),
+            macro_dependency_identities: dependency_context.macro_dependency_identities().clone(),
             workspace_macro_dependencies: dependency_context.workspace_macro_dependencies().clone(),
             parsed: BTreeMap::new(),
             configured: BTreeMap::new(),
@@ -226,7 +228,7 @@ impl<'a> GraphBuilder<'a> {
             inherited_macro_definitions: scope.inherited_macro_definitions,
             source_instance: scope.source_instance,
             parent_source_instance: scope.parent_source_instance,
-            macro_dependency_packages: self.macro_dependency_packages.clone(),
+            macro_dependency_identities: self.macro_dependency_identities.clone(),
             workspace_macro_dependencies: self.workspace_macro_dependencies.clone(),
             module_dir: scope.module_dir,
             crate_root: scope.is_root,

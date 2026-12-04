@@ -61,7 +61,7 @@ impl MacroImportResolver {
                 continue;
             }
             return match profiles.as_slice() {
-                [Some(profile)] => ImportedProfile::Resolved(profile.clone()),
+                [Some(profile)] => ImportedProfile::Resolved(Box::new(profile.clone())),
                 _ => ImportedProfile::Blocked,
             };
         }

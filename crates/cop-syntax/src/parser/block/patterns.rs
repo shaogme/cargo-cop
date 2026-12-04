@@ -6,7 +6,7 @@ use crate::{
     },
     parser::types::{ParsedTypeInput, TypeParser},
     recovery::Recovery,
-    MacroInputBinding, RustEdition, SourceFile, Token,
+    MacroProfileBinding, RustEdition, SourceFile, Token,
 };
 
 use super::{
@@ -24,7 +24,7 @@ pub(super) struct BlockPatternInput<'a> {
     pub(super) expression: Option<&'a ExpressionSyntax>,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroInputBinding],
+    pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -36,7 +36,7 @@ pub(super) struct LetPatternInput<'a> {
     pub(super) type_annotation: Option<ParsedTypeAnnotation>,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroInputBinding],
+    pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 

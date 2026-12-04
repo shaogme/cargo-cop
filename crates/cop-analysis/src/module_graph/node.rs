@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use cop_cargo::ResolvedPackageIdentity;
 use cop_model::SourceSpan;
 use cop_syntax::{AstNodeId, Attribute, ParseOutput, SyntaxNode};
 
@@ -33,7 +34,7 @@ pub(super) struct ModuleNodeData {
     pub(super) inherited_macro_definitions: BTreeSet<String>,
     pub(super) source_instance: usize,
     pub(super) parent_source_instance: Option<usize>,
-    pub(super) macro_dependency_packages: BTreeMap<String, String>,
+    pub(super) macro_dependency_identities: BTreeMap<String, ResolvedPackageIdentity>,
     pub(super) workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
     pub(super) module_dir: Option<PathBuf>,
     pub(super) crate_root: bool,
@@ -154,11 +155,11 @@ impl ModuleNode {
         self.data.source_instance
     }
 
-    pub(crate) fn macro_dependency_package(&self, crate_name: &str) -> Option<&str> {
-        self.data
-            .macro_dependency_packages
-            .get(crate_name)
-            .map(String::as_str)
+    pub(crate) fn macro_dependency_identity(
+        &self,
+        crate_name: &str,
+    ) -> Option<&ResolvedPackageIdentity> {
+        self.data.macro_dependency_identities.get(crate_name)
     }
 
     pub(crate) fn workspace_macro_dependency_entries(

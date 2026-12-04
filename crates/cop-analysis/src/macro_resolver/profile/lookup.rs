@@ -15,9 +15,10 @@ pub(super) use self::{
 
 use std::{collections::BTreeSet, ops::Range};
 
+use cop_cargo::ResolvedPackageIdentity;
 use cop_syntax::{
-    AstNodeId, LocalMacroBinding, MacroDefinitionId, MacroInputBinding, MacroInvocation,
-    MacroMatcherBinding, PathSyntax,
+    AstNodeId, LocalMacroBinding, MacroDefinitionId, MacroInvocation, MacroMatcherBinding,
+    MacroProfileBinding, PathSyntax,
 };
 
 use self::{
@@ -58,12 +59,13 @@ enum ResolvedMacroIdentity {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedMacroInput {
-    binding: MacroInputBinding,
+    binding: MacroProfileBinding,
     identity: ResolvedMacroIdentity,
+    resolved_package: Option<ResolvedPackageIdentity>,
 }
 
 impl ResolvedMacroInput {
-    pub fn binding(&self) -> &MacroInputBinding {
+    pub fn binding(&self) -> &MacroProfileBinding {
         &self.binding
     }
 
@@ -95,6 +97,10 @@ impl ResolvedMacroInput {
             | ResolvedMacroIdentity::ExternalUncertain { .. }
             | ResolvedMacroIdentity::Workspace { .. } => None,
         }
+    }
+
+    pub fn resolved_package(&self) -> Option<&ResolvedPackageIdentity> {
+        self.resolved_package.as_ref()
     }
 
     pub fn local_definition(&self) -> Option<&MacroDefinitionId> {
@@ -153,7 +159,8 @@ impl MacroPathResolver {
             bounds.end
         );
         ResolvedMacroInput {
-            binding: MacroInputBinding::local_matcher(call, binding),
+            binding: MacroProfileBinding::local_matcher(call, binding),
+            resolved_package: None,
             identity: ResolvedMacroIdentity::Local {
                 definition,
                 canonical_path,
@@ -167,7 +174,8 @@ impl MacroPathResolver {
         call: Range<usize>,
     ) -> ResolvedMacroInput {
         ResolvedMacroInput {
-            binding: MacroInputBinding::external_definition_unavailable(call, dependency.clone()),
+            binding: MacroProfileBinding::external_definition_unavailable(call, dependency.clone()),
+            resolved_package: None,
             identity: ResolvedMacroIdentity::ExternalUnavailable {
                 dependency,
                 canonical_path,
@@ -181,7 +189,23 @@ impl MacroPathResolver {
         call: Range<usize>,
     ) -> ResolvedMacroInput {
         ResolvedMacroInput {
-            binding: MacroInputBinding::external_identity_uncertain(call, dependency.clone()),
+            binding: MacroProfileBinding::external_identity_uncertain(call, dependency.clone()),
+            resolved_package: None,
+            identity: ResolvedMacroIdentity::ExternalUncertain {
+                dependency,
+                canonical_path,
+            },
+        }
+    }
+
+    pub(super) fn bind_third_party_identity_unknown(
+        dependency: String,
+        canonical_path: String,
+        call: Range<usize>,
+    ) -> ResolvedMacroInput {
+        ResolvedMacroInput {
+            binding: MacroProfileBinding::third_party_identity_unknown(call, dependency.clone()),
+            resolved_package: None,
             identity: ResolvedMacroIdentity::ExternalUncertain {
                 dependency,
                 canonical_path,
@@ -196,7 +220,8 @@ impl MacroPathResolver {
         call: Range<usize>,
     ) -> ResolvedMacroInput {
         ResolvedMacroInput {
-            binding: MacroInputBinding::macro_matcher(call, binding),
+            binding: MacroProfileBinding::macro_matcher(call, binding),
+            resolved_package: None,
             identity: ResolvedMacroIdentity::Workspace {
                 definition_id,
                 canonical_path,
@@ -208,6 +233,7 @@ impl MacroPathResolver {
         let parts = profile.bind_parts(call);
         ResolvedMacroInput {
             binding: parts.binding,
+            resolved_package: parts.resolved_package,
             identity: ResolvedMacroIdentity::Standard {
                 canonical_path: parts.canonical_path,
                 public_path: parts.public_path,
@@ -243,6 +269,49 @@ impl MacroPathResolver {
         PathResolver::resolve_path_profile(context, path, scopes)
     }
 
+    pub(super) fn third_party_identity_unknown_dependency(
+        context: MacroLookupContext<'_>,
+        dependency_alias: &str,
+        requested_path: &[String],
+    ) -> Option<String> {
+        let has_unique_identity = context
+            .module
+            .macro_dependency_identity(dependency_alias)
+            .is_some();
+        let dependencies = context
+            .module
+            .workspace_macro_dependencies_for_alias(dependency_alias)
+            .iter()
+            .map(|dependency| {
+                let source = dependency
+                    .dependency
+                    .resolved_package()
+                    .and_then(|identity| identity.source())
+                    .or_else(|| dependency.dependency.source());
+                (dependency.dependency.package_name(), source)
+            });
+        Self::third_party_dependency_for_unknown_identity(
+            has_unique_identity,
+            dependencies,
+            requested_path,
+        )
+    }
+
+    fn third_party_dependency_for_unknown_identity<'a>(
+        has_unique_identity: bool,
+        mut dependencies: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+        requested_path: &[String],
+    ) -> Option<String> {
+        if has_unique_identity {
+            return None;
+        }
+        dependencies
+            .find(|(package, source)| {
+                StandardPathResolver::has_third_party_catalog_path(*source, package, requested_path)
+            })
+            .map(|(package, _)| package.to_owned())
+    }
+
     pub(super) fn imported_profile(
         context: MacroLookupContext<'_>,
         scope_chain: &[AstNodeId],
@@ -265,5 +334,30 @@ impl MacroPathResolver {
             invocation_start,
             inherited_macro_use,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MacroPathResolver;
+
+    #[test]
+    fn resolved_candidates_without_one_alias_identity_remain_third_party_unknown() {
+        let candidates = [
+            (
+                "log",
+                Some("registry+https://github.com/rust-lang/crates.io-index"),
+            ),
+            ("log", Some("git+https://example.invalid/log")),
+        ];
+        let requested_path = ["error".to_owned()];
+
+        let dependency = MacroPathResolver::third_party_dependency_for_unknown_identity(
+            false,
+            candidates.into_iter(),
+            &requested_path,
+        );
+
+        assert_eq!(dependency.as_deref(), Some("log"));
     }
 }

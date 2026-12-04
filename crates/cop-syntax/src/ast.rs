@@ -12,8 +12,10 @@ pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMet
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
-    AssemblyMacroKind, CfgCandidate, LocalMacroBinding, MacroGrammar, MacroInput,
-    MacroInputBinding, MacroInputLimit, MacroInputStatus, MacroMatcherBinding, MacroTokenTree,
+    AnyhowMacroProfile, AssemblyMacroKind, CfgCandidate, LocalMacroBinding, LogMacroProfile,
+    MacroAnalysisCoverage, MacroInput, MacroInputLimit, MacroInputParseResult, MacroMatcherBinding,
+    MacroParserProfile, MacroProfileBinding, MacroTokenTree, TokioMacroProfile,
+    TracingMacroProfile,
 };
 pub use macro_matcher::{
     MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
@@ -146,6 +148,7 @@ pub enum SyntaxNodeKind {
     MacroLiteral,
     CfgSelectBranch,
     ThreadLocalDeclaration,
+    TaskLocalDeclaration,
     MacroDefinition,
     Block,
     Opaque,
@@ -244,6 +247,10 @@ pub enum SyntaxNodeData {
     MacroCapture(MacroCaptureNode),
     CfgSelectBranch(Option<CfgExpression>),
     ThreadLocalDeclaration {
+        visibility: Visibility,
+        name: String,
+    },
+    TaskLocalDeclaration {
         visibility: Visibility,
         name: String,
     },
@@ -732,7 +739,7 @@ impl ParseOutput {
             } else {
                 if node.macro_invocation().is_some_and(|invocation| {
                     invocation.input().status()
-                        == &MacroInputStatus::Parsed(MacroGrammar::CfgSelect)
+                        == &MacroInputParseResult::Parsed(MacroParserProfile::CfgSelect)
                 }) {
                     pending.extend(node.children().iter().rev().copied());
                 }

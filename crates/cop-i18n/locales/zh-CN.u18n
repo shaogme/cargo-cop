@@ -169,6 +169,7 @@ message cli.help = "用法：cargo-cop [选项]
   --features <LIST>         启用逗号分隔的 features
   --cfg <CFG>               添加自定义 cfg flag 或键值；可重复指定
   --all-features            启用所有 features
+  --offline                 离线解析依赖身份
   --no-default-features     禁用默认 features
   --all-targets             扫描所有 targets
   --config <PATH>           指定配置文件

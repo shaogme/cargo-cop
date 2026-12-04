@@ -4,7 +4,7 @@ use std::ops::Range;
 use crate::{
     ast::{
         AstFactory, AstNodeId, FunctionTraitArgumentsSyntax, GenericArgumentSyntax,
-        MacroInputStatus, ParseIssue, ParseIssueKind, PathSyntax, SyntaxNode, SyntaxNodeData,
+        MacroInputParseResult, ParseIssue, ParseIssueKind, PathSyntax, SyntaxNode, SyntaxNodeData,
         SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind,
     },
     Delimiter, Token, TokenKind,
@@ -293,7 +293,7 @@ impl TypeParser {
                     syntax.bounds(),
                     tokens,
                     input.clone(),
-                    MacroInputStatus::Unbound,
+                    MacroInputParseResult::Unbound,
                 );
                 let macro_id = AstFactory::push_data_node(
                     ast_nodes,

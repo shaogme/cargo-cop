@@ -8,8 +8,8 @@ use std::{
 use cop_cargo::TargetContext;
 use cop_cfg::{CfgCondition, CfgExpression};
 use cop_syntax::{
-    AstNodeId, Attribute, CoverageStatus, MacroGrammar, MacroInputStatus, ParseIssue, ParseOutput,
-    SyntaxNodeData, SyntaxNodeKind,
+    AstNodeId, Attribute, CoverageStatus, MacroInputParseResult, MacroParserProfile, ParseIssue,
+    ParseOutput, SyntaxNodeData, SyntaxNodeKind,
 };
 
 use crate::{
@@ -484,7 +484,7 @@ impl ConfiguredAst {
                 .and_then(ConfiguredNode::availability_condition)
                 .map(str::to_owned);
             let issue = match invocation.input().status() {
-                MacroInputStatus::Parsed(MacroGrammar::CfgSelect)
+                MacroInputParseResult::Parsed(MacroParserProfile::CfgSelect)
                     if remaining_branches
                         .get(&invocation_id)
                         .is_none_or(|remaining| {
@@ -501,7 +501,7 @@ impl ConfiguredAst {
                         effective_condition: parent_condition,
                     })
                 }
-                MacroInputStatus::CfgCandidate(candidate) => {
+                MacroInputParseResult::CfgCandidate(candidate) => {
                     if let Some(predicate) = candidate.predicate() {
                         let decision = evaluator.evaluate_expression(predicate);
                         let predicate_bounds = candidate.predicate_bounds();
@@ -531,9 +531,10 @@ impl ConfiguredAst {
                         })
                     }
                 }
-                MacroInputStatus::Unbound
-                | MacroInputStatus::ExternalDefinitionUnavailable { .. }
-                | MacroInputStatus::ExternalIdentityUncertain { .. }
+                MacroInputParseResult::Unbound
+                | MacroInputParseResult::ExternalDefinitionUnavailable { .. }
+                | MacroInputParseResult::ExternalIdentityUncertain { .. }
+                | MacroInputParseResult::ThirdPartyIdentityUnknown { .. }
                     if invocation
                         .path()
                         .segments()

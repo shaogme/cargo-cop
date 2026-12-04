@@ -443,6 +443,8 @@ impl ExternalMacroResolver {
                     && candidate.dependency.package_name() == first.dependency.package_name()
                     && candidate.dependency.source() == first.dependency.source()
                     && candidate.dependency.package_path() == first.dependency.package_path()
+                    && candidate.dependency.resolved_package()
+                        == first.dependency.resolved_package()
             })
         });
         let identity_uncertain = !candidates_have_one_provider

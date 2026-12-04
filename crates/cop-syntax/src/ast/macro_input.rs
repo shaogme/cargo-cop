@@ -26,13 +26,57 @@ pub enum AssemblyMacroKind {
     Naked,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogMacroProfile {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Log,
+    LogEnabled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TracingMacroProfile {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Event,
+    Span,
+    TraceSpan,
+    DebugSpan,
+    InfoSpan,
+    WarnSpan,
+    ErrorSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnyhowMacroProfile {
+    Anyhow,
+    Bail,
+    Ensure,
+    FormatErr,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokioMacroProfile {
+    Join,
+    TryJoin,
+    Select,
+    Pin,
+    TaskLocal,
+}
+
 /// Grammar shape used to parse a macro input after its identity is resolved.
 ///
 /// This key describes syntax only; it does not identify a macro or prove that the
 /// invocation is valid Rust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum MacroGrammar {
+pub enum MacroParserProfile {
     /// One required expression followed by optional format arguments.
     Assert,
     /// An expression, a pattern, and optional assertion message arguments.
@@ -81,6 +125,14 @@ pub enum MacroGrammar {
     Env,
     /// The supported JSON-like object and array grammar.
     Json,
+    /// An explicitly resolved log macro input grammar.
+    Log(LogMacroProfile),
+    /// An explicitly resolved tracing macro input grammar.
+    Tracing(TracingMacroProfile),
+    /// An explicitly resolved anyhow macro input grammar.
+    Anyhow(AnyhowMacroProfile),
+    /// An explicitly resolved Tokio macro input grammar.
+    Tokio(TokioMacroProfile),
     /// The static-loader declaration grammar.
     StaticLoader,
     /// A single required expression.
@@ -104,6 +156,30 @@ pub enum MacroInputLimit {
     CompilerVersion,
     /// The selected public macro path is unavailable for this target.
     Target,
+    /// The resolved crate release is outside the audited parser catalog.
+    UnsupportedVersion,
+    /// A profile contains a fragment whose syntax is not modeled.
+    UnsupportedFragment,
+    /// The macro input affects control flow that is not modeled.
+    ControlFlow,
+    /// The macro introduces a local binding whose scope is not modeled.
+    LocalBinding,
+    /// The macro introduces declarations that are not added to the source index.
+    GeneratedDeclaration,
+    /// The macro's behavior depends on an unresolved dependency feature.
+    FeatureVariant,
+    /// The macro reads the build environment, whose value is unavailable here.
+    EnvironmentRead,
+    /// The macro reads files, whose contents are unavailable here.
+    FileRead,
+    /// The dependency identity needed to select a third-party profile is unavailable.
+    DependencyIdentity,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MacroAnalysisCoverage {
+    Complete,
+    Limited(Vec<MacroInputLimit>),
 }
 
 /// A resolved local macro definition supplied explicitly to the syntax parser.
@@ -128,8 +204,9 @@ pub struct MacroMatcherBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum MacroInputBindingKind {
     Fixed {
-        grammar: MacroGrammar,
+        grammar: MacroParserProfile,
         limit: Option<MacroInputLimit>,
+        coverage_limits: Vec<MacroInputLimit>,
     },
     LocalMatcher(LocalMacroBinding),
     MacroMatcher(MacroMatcherBinding),
@@ -139,28 +216,33 @@ enum MacroInputBindingKind {
     ExternalIdentityUncertain {
         dependency: String,
     },
+    ThirdPartyIdentityUnknown {
+        dependency: String,
+    },
 }
 
 /// Binds a macro call's source range to an explicitly resolved grammar.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MacroInputBinding {
+pub struct MacroProfileBinding {
     call_bounds: Range<usize>,
     kind: MacroInputBindingKind,
 }
 
 /// Describes how a macro input is represented in the syntax tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MacroInputStatus {
+pub enum MacroInputParseResult {
     /// Retains the predicate of a resolved cfg macro for configuration analysis.
     CfgCandidate(CfgCandidate),
     /// The entire source input matched the resolved grammar.
-    Parsed(MacroGrammar),
+    Parsed(MacroParserProfile),
     /// The caller provided no grammar binding for this invocation.
     Unbound,
     /// The invocation may resolve to a dependency macro whose definition is unavailable.
     ExternalDefinitionUnavailable { dependency: String },
     /// The dependency macro is known, but its workspace definition context is uncertain.
     ExternalIdentityUncertain { dependency: String },
+    /// A known third-party macro candidate has no unique resolved package identity.
+    ThirdPartyIdentityUnknown { dependency: String },
     /// A grammar binding was present, but the input did not match it.
     InvalidGrammar,
     /// The input is known but has a specific unsupported effect or fragment.
@@ -169,14 +251,15 @@ pub enum MacroInputStatus {
     Matcher(MacroMatcherOutcome),
 }
 
-impl MacroInputBinding {
+impl MacroProfileBinding {
     /// Create a binding for the full macro invocation range.
-    pub fn new(call_bounds: Range<usize>, grammar: MacroGrammar) -> Self {
+    pub fn new(call_bounds: Range<usize>, grammar: MacroParserProfile) -> Self {
         Self {
             call_bounds,
             kind: MacroInputBindingKind::Fixed {
                 grammar,
                 limit: None,
+                coverage_limits: Vec::new(),
             },
         }
     }
@@ -184,7 +267,7 @@ impl MacroInputBinding {
     /// Create a binding for a known macro path that cannot be analyzed here.
     pub fn limited(
         call_bounds: Range<usize>,
-        grammar: MacroGrammar,
+        grammar: MacroParserProfile,
         limit: MacroInputLimit,
     ) -> Self {
         Self {
@@ -192,8 +275,20 @@ impl MacroInputBinding {
             kind: MacroInputBindingKind::Fixed {
                 grammar,
                 limit: Some(limit),
+                coverage_limits: Vec::new(),
             },
         }
+    }
+
+    pub fn with_coverage_limits(mut self, coverage_limits: Vec<MacroInputLimit>) -> Self {
+        if let MacroInputBindingKind::Fixed {
+            coverage_limits: current,
+            ..
+        } = &mut self.kind
+        {
+            *current = coverage_limits;
+        }
+        self
     }
 
     /// Create a binding for a resolved local `macro_rules!` definition.
@@ -238,19 +333,32 @@ impl MacroInputBinding {
         }
     }
 
+    pub fn third_party_identity_unknown(
+        call_bounds: Range<usize>,
+        dependency: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_bounds,
+            kind: MacroInputBindingKind::ThirdPartyIdentityUnknown {
+                dependency: dependency.into(),
+            },
+        }
+    }
+
     /// Return the full call range used to match this binding during parsing.
     pub fn call_bounds(&self) -> Range<usize> {
         self.call_bounds.clone()
     }
 
     /// Return the input grammar selected for this call.
-    pub fn grammar(&self) -> MacroGrammar {
+    pub fn grammar(&self) -> MacroParserProfile {
         match &self.kind {
             MacroInputBindingKind::Fixed { grammar, .. } => *grammar,
             MacroInputBindingKind::LocalMatcher(_)
             | MacroInputBindingKind::MacroMatcher(_)
             | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
-            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => MacroGrammar::Tokens,
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. }
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => MacroParserProfile::Tokens,
         }
     }
 
@@ -261,7 +369,21 @@ impl MacroInputBinding {
             MacroInputBindingKind::LocalMatcher(_)
             | MacroInputBindingKind::MacroMatcher(_)
             | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
-            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. }
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => None,
+        }
+    }
+
+    pub fn coverage_limits(&self) -> &[MacroInputLimit] {
+        match &self.kind {
+            MacroInputBindingKind::Fixed {
+                coverage_limits, ..
+            } => coverage_limits,
+            MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::MacroMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. }
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => &[],
         }
     }
 
@@ -272,7 +394,8 @@ impl MacroInputBinding {
             MacroInputBindingKind::LocalMatcher(definition) => Some(definition),
             MacroInputBindingKind::MacroMatcher(_) => None,
             MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
-            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. }
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => None,
         }
     }
 
@@ -283,7 +406,8 @@ impl MacroInputBinding {
             MacroInputBindingKind::Fixed { .. }
             | MacroInputBindingKind::LocalMatcher(_)
             | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
-            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. }
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => None,
         }
     }
 
@@ -299,7 +423,19 @@ impl MacroInputBinding {
             | MacroInputBindingKind::ExternalIdentityUncertain { dependency } => Some(dependency),
             MacroInputBindingKind::Fixed { .. }
             | MacroInputBindingKind::LocalMatcher(_)
-            | MacroInputBindingKind::MacroMatcher(_) => None,
+            | MacroInputBindingKind::MacroMatcher(_)
+            | MacroInputBindingKind::ThirdPartyIdentityUnknown { .. } => None,
+        }
+    }
+
+    pub fn third_party_identity_unknown_dependency(&self) -> Option<&str> {
+        match &self.kind {
+            MacroInputBindingKind::ThirdPartyIdentityUnknown { dependency } => Some(dependency),
+            MacroInputBindingKind::Fixed { .. }
+            | MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::MacroMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
         }
     }
 
@@ -488,7 +624,7 @@ pub struct MacroInput {
     delimiter: Delimiter,
     bounds: Range<usize>,
     trees: Vec<MacroTokenTree>,
-    status: MacroInputStatus,
+    status: MacroInputParseResult,
     balanced: bool,
 }
 
@@ -547,7 +683,7 @@ impl MacroInput {
     pub(crate) fn from_tokens(
         tokens: &[Token],
         bounds: Range<usize>,
-        status: MacroInputStatus,
+        status: MacroInputParseResult,
     ) -> Self {
         let token_range = Self::token_range(tokens, &bounds);
         let Some(range) = token_range else {
@@ -603,18 +739,21 @@ impl MacroInput {
         }
     }
 
-    fn malformed_status(status: MacroInputStatus) -> MacroInputStatus {
+    fn malformed_status(status: MacroInputParseResult) -> MacroInputParseResult {
         match status {
-            MacroInputStatus::Unbound => MacroInputStatus::Unbound,
-            unavailable @ MacroInputStatus::ExternalDefinitionUnavailable { .. } => unavailable,
-            uncertain @ MacroInputStatus::ExternalIdentityUncertain { .. } => uncertain,
-            limited @ MacroInputStatus::Limited(
+            MacroInputParseResult::Unbound => MacroInputParseResult::Unbound,
+            unavailable @ MacroInputParseResult::ExternalDefinitionUnavailable { .. } => {
+                unavailable
+            }
+            uncertain @ MacroInputParseResult::ExternalIdentityUncertain { .. } => uncertain,
+            unknown @ MacroInputParseResult::ThirdPartyIdentityUnknown { .. } => unknown,
+            limited @ MacroInputParseResult::Limited(
                 MacroInputLimit::CompilerVersion | MacroInputLimit::Target,
             ) => limited,
-            MacroInputStatus::Matcher(_) => {
-                MacroInputStatus::Matcher(MacroMatcherOutcome::InputMalformed)
+            MacroInputParseResult::Matcher(_) => {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::InputMalformed)
             }
-            _ => MacroInputStatus::InvalidGrammar,
+            _ => MacroInputParseResult::InvalidGrammar,
         }
     }
 
@@ -676,7 +815,7 @@ impl MacroInput {
     }
 
     /// Return the grammar or limitation status assigned to this input.
-    pub fn status(&self) -> &MacroInputStatus {
+    pub fn status(&self) -> &MacroInputParseResult {
         &self.status
     }
 

@@ -1,9 +1,11 @@
 use std::ops::Range;
 
-use cop_cargo::{DependencyKind, TargetContext, WorkspaceDependencyProvider};
-use cop_syntax::{MacroGrammar, MacroInputBinding, MacroInputLimit, ParseOutput};
+use cop_cargo::{
+    DependencyKind, ResolvedPackageIdentity, TargetContext, WorkspaceDependencyProvider,
+};
+use cop_syntax::{MacroInputLimit, MacroParserProfile, MacroProfileBinding, ParseOutput};
 
-use super::catalog::MacroIdentityRecord;
+use super::catalog::{MacroExpansionEffects, MacroIdentityRecord};
 use crate::{
     cfg_eval::CfgDecision,
     macro_resolver::index::{MacroResolverCatalog, MacroResolverIndex},
@@ -16,6 +18,7 @@ pub(super) struct MacroIdentity {
     owner: String,
     path: Vec<String>,
     standard: Option<&'static MacroIdentityRecord>,
+    third_party: Option<ResolvedPackageIdentity>,
 }
 
 #[derive(Clone)]
@@ -27,23 +30,26 @@ pub(super) struct ResolvedPublicPath {
 #[derive(Clone)]
 pub(crate) struct ResolvedMacroProfile {
     identity: MacroIdentity,
-    profile: MacroGrammar,
+    profile: MacroParserProfile,
     path: Option<ResolvedPublicPath>,
     unavailability: Option<MacroInputLimit>,
+    public_path: Option<String>,
+    coverage_limits: Vec<MacroInputLimit>,
 }
 
 pub(crate) struct ResolvedMacroInputParts {
-    pub(crate) binding: MacroInputBinding,
+    pub(crate) binding: MacroProfileBinding,
     pub(crate) canonical_path: String,
     pub(crate) public_path: Option<String>,
     pub(crate) stable_since: Option<[u32; 3]>,
+    pub(crate) resolved_package: Option<ResolvedPackageIdentity>,
 }
 
 #[derive(Clone)]
 pub(crate) enum ImportedProfile {
     Absent,
     Blocked,
-    Resolved(ResolvedMacroProfile),
+    Resolved(Box<ResolvedMacroProfile>),
 }
 
 #[derive(Clone, Copy)]
@@ -81,16 +87,30 @@ impl ResolvedPublicPath {
 }
 
 impl ResolvedMacroProfile {
-    pub(super) fn new(owner: &str, path: &[&str], profile: MacroGrammar) -> Self {
+    pub(super) fn third_party(
+        package: &ResolvedPackageIdentity,
+        path: &[&str],
+        profile: MacroParserProfile,
+        supported: bool,
+        effects: MacroExpansionEffects,
+    ) -> Self {
+        let public_path = format!("{}::{}", package.name(), path.join("::"));
         Self {
             identity: MacroIdentity {
-                owner: owner.to_owned(),
-                standard: None,
+                owner: package.name().to_owned(),
                 path: path.iter().map(|segment| (*segment).to_owned()).collect(),
+                standard: None,
+                third_party: Some(package.clone()),
             },
-            profile,
+            profile: if supported {
+                profile
+            } else {
+                MacroParserProfile::Tokens
+            },
             path: None,
-            unavailability: None,
+            unavailability: (!supported).then_some(MacroInputLimit::UnsupportedVersion),
+            public_path: Some(public_path),
+            coverage_limits: effects.coverage_limits(),
         }
     }
 
@@ -104,10 +124,13 @@ impl ResolvedMacroProfile {
                 owner: String::new(),
                 path: Vec::new(),
                 standard: Some(identity),
+                third_party: None,
             },
             profile: identity.grammar,
             path,
             unavailability,
+            public_path: None,
+            coverage_limits: identity.expansion.coverage_limits(),
         }
     }
 
@@ -120,15 +143,23 @@ impl ResolvedMacroProfile {
             || format!("{}::{}", self.identity.owner, self.identity.path.join("::")),
             |identity| identity.canonical_path.to_owned(),
         );
-        let binding = self.unavailability.map_or_else(
-            || MacroInputBinding::new(call.clone(), self.profile),
-            |limit| MacroInputBinding::limited(call.clone(), self.profile, limit),
-        );
+        let binding = self
+            .unavailability
+            .map_or_else(
+                || MacroProfileBinding::new(call.clone(), self.profile),
+                |limit| MacroProfileBinding::limited(call.clone(), self.profile, limit),
+            )
+            .with_coverage_limits(self.coverage_limits.clone());
         ResolvedMacroInputParts {
             binding,
             canonical_path,
-            public_path: self.path.as_ref().map(|path| path.name.clone()),
+            public_path: self
+                .path
+                .as_ref()
+                .map(|path| path.name.clone())
+                .or_else(|| self.public_path.clone()),
             stable_since: self.path.map(|path| path.stable_since),
+            resolved_package: self.identity.third_party.clone(),
         }
     }
 }

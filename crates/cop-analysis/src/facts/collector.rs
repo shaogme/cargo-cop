@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, ops::Range};
 
 use cop_syntax::{
     AstNodeId, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    MacroCaptureCoverage, MacroInputLimit, MacroInputStatus, MacroMatcherOutcome, PathSyntax,
-    PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax,
-    TypeSyntax, TypeSyntaxKind, WherePredicateKind,
+    MacroCaptureCoverage, MacroInputParseResult, MacroMatcherOutcome, PathSyntax, PatternSyntax,
+    PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax,
+    TypeSyntaxKind, WherePredicateKind,
 };
 
 use crate::{CfgDecision, ModuleNode, PathNamespace};
@@ -219,23 +219,19 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 .and_then(SyntaxNode::macro_invocation)
                 .map(|invocation| invocation.input().status());
             return match status {
+                Some(MacroInputParseResult::Parsed(_)) => TypedSyntaxOwnership::KnownMacroFragment,
                 Some(
-                    MacroInputStatus::Parsed(_)
-                    | MacroInputStatus::Limited(MacroInputLimit::SourceExpansion),
-                ) => TypedSyntaxOwnership::KnownMacroFragment,
-                Some(
-                    MacroInputStatus::Unbound
-                    | MacroInputStatus::ExternalDefinitionUnavailable { .. }
-                    | MacroInputStatus::ExternalIdentityUncertain { .. }
-                    | MacroInputStatus::InvalidGrammar
-                    | MacroInputStatus::Limited(
-                        MacroInputLimit::AssemblyOperand
-                        | MacroInputLimit::CompilerVersion
-                        | MacroInputLimit::Target,
-                    ),
+                    MacroInputParseResult::Unbound
+                    | MacroInputParseResult::ExternalDefinitionUnavailable { .. }
+                    | MacroInputParseResult::ExternalIdentityUncertain { .. }
+                    | MacroInputParseResult::ThirdPartyIdentityUnknown { .. }
+                    | MacroInputParseResult::InvalidGrammar
+                    | MacroInputParseResult::Limited(_),
                 ) => TypedSyntaxOwnership::OpaqueMacroInput,
-                Some(MacroInputStatus::CfgCandidate(_)) => TypedSyntaxOwnership::CfgCandidateInput,
-                Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                Some(MacroInputParseResult::CfgCandidate(_)) => {
+                    TypedSyntaxOwnership::CfgCandidateInput
+                }
+                Some(MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage,
                     ..
                 })) if *capture_coverage == MacroCaptureCoverage::Complete
@@ -247,7 +243,7 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 {
                     TypedSyntaxOwnership::KnownMacroFragment
                 }
-                Some(MacroInputStatus::Matcher(_)) => TypedSyntaxOwnership::OpaqueMacroInput,
+                Some(MacroInputParseResult::Matcher(_)) => TypedSyntaxOwnership::OpaqueMacroInput,
                 None => TypedSyntaxOwnership::UnresolvedMacroInput,
             };
         }

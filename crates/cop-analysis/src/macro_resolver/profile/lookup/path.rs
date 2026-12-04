@@ -98,7 +98,7 @@ impl PathResolver {
                     .as_ref()
                     .is_some_and(|candidate| candidate.identity() == resolved.identity())
             }) {
-                ImportedProfile::Resolved(resolved.clone())
+                ImportedProfile::Resolved(Box::new(resolved.clone()))
             } else {
                 ImportedProfile::Blocked
             };
@@ -157,7 +157,7 @@ impl PathResolver {
             }
         }
         match Self::imported_module_profile_inner(context, scopes, path, depth, visited) {
-            ImportedProfile::Resolved(profile) => return Some(profile),
+            ImportedProfile::Resolved(profile) => return Some(*profile),
             ImportedProfile::Blocked => return None,
             ImportedProfile::Absent => {}
         }

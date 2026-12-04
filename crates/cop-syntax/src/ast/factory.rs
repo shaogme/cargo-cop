@@ -5,7 +5,7 @@ use cop_i18n::RenderError;
 use super::{
     AstNodeId, Attribute, AttributeInput, CoverageStatus, ExternBlockItem, ExternCrateItem,
     FunctionItem, ImplItem, ImplSyntaxData, Item, ItemKind, ItemSyntaxData, MacroDefinition,
-    MacroDefinitionArm, MacroDefinitionState, MacroInput, MacroInputStatus, MacroInvocation,
+    MacroDefinitionArm, MacroDefinitionState, MacroInput, MacroInputParseResult, MacroInvocation,
     ModuleItem, NamedDeclaration, Parameter, ParseIssue, ParseIssueCode, ParseIssueKind,
     PathSyntax, SyntaxNode, SyntaxNodeData, SyntaxNodeKind, Token, TraitItem, TypeSyntax,
     UnsupportedConstructKind, Visibility, VisibilityKind,
@@ -80,7 +80,7 @@ impl AstFactory {
         bounds: Range<usize>,
         tokens: &[Token],
         input_bounds: Range<usize>,
-        status: MacroInputStatus,
+        status: MacroInputParseResult,
     ) -> MacroInvocation {
         MacroInvocation::new(
             path,

@@ -10,7 +10,7 @@ use crate::{
         ParseIssueKind, StatementSyntaxKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
     },
     recovery::Recovery,
-    Delimiter, MacroInputBinding, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 use super::{
@@ -37,7 +37,7 @@ pub(super) struct LocalItemInput<'a> {
     pub(super) attributes: Vec<Attribute>,
     pub(super) ast_nodes: &'a mut Vec<SyntaxNode>,
     pub(super) issues: &'a mut Vec<ParseIssue>,
-    pub(super) macro_profiles: &'a [MacroInputBinding],
+    pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -48,7 +48,7 @@ pub(super) struct BlockInput<'a> {
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) parent: AstNodeId,
-    pub(super) macro_profiles: &'a [MacroInputBinding],
+    pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 
@@ -58,7 +58,7 @@ struct BlockParseContext<'a> {
     edition: RustEdition,
     issues: &'a mut Vec<ParseIssue>,
     ast_nodes: &'a mut Vec<SyntaxNode>,
-    macro_profiles: &'a [MacroInputBinding],
+    macro_profiles: &'a [MacroProfileBinding],
     defer_opaque_macro_diagnostics: bool,
 }
 

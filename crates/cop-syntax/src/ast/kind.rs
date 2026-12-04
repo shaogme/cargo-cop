@@ -2,8 +2,8 @@ use std::{ops::Range, sync::Arc};
 
 use crate::{
     ast::{
-        AstNodeId, Attribute, MacroDefinitionArm, MacroDefinitionState, MacroInput,
-        MacroInputStatus, PathSyntax, TypeSyntax,
+        AstNodeId, Attribute, MacroAnalysisCoverage, MacroDefinitionArm, MacroDefinitionState,
+        MacroInput, MacroInputParseResult, PathSyntax, TypeSyntax,
     },
     Token,
 };
@@ -29,6 +29,7 @@ pub struct MacroInvocation {
     start: usize,
     end: usize,
     input: MacroInput,
+    analysis_coverage: MacroAnalysisCoverage,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -243,6 +244,7 @@ impl MacroInvocation {
             start: bounds.start,
             end: bounds.end,
             input,
+            analysis_coverage: MacroAnalysisCoverage::Complete,
         }
     }
 
@@ -262,12 +264,31 @@ impl MacroInvocation {
         &self.input
     }
 
-    pub(crate) fn with_input_status(&self, tokens: &[Token], status: MacroInputStatus) -> Self {
+    pub fn analysis_coverage(&self) -> &MacroAnalysisCoverage {
+        &self.analysis_coverage
+    }
+
+    pub(crate) fn with_input_status(
+        &self,
+        tokens: &[Token],
+        status: MacroInputParseResult,
+    ) -> Self {
         Self {
             path: self.path.clone(),
             start: self.start,
             end: self.end,
             input: MacroInput::from_tokens(tokens, self.input.bounds(), status),
+            analysis_coverage: self.analysis_coverage.clone(),
+        }
+    }
+
+    pub(crate) fn with_analysis_coverage(&self, coverage: MacroAnalysisCoverage) -> Self {
+        Self {
+            path: self.path.clone(),
+            start: self.start,
+            end: self.end,
+            input: self.input.clone(),
+            analysis_coverage: coverage,
         }
     }
 }

@@ -169,6 +169,7 @@ Options:
   --features <LIST>         Enable comma-separated features
   --cfg <CFG>               Add a custom cfg flag or key/value; may be repeated
   --all-features            Enable all features
+  --offline                 Resolve dependency identities without network access
   --no-default-features     Disable default features
   --all-targets             Scan all targets
   --config <PATH>           Configuration file path

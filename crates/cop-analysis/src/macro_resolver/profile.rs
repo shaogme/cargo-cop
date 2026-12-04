@@ -110,6 +110,19 @@ impl MacroProfileResolver {
                         )
                         .map(|external| {
                             let call = invocation.start()..invocation.end();
+                            if let Some(dependency) =
+                                MacroPathResolver::third_party_identity_unknown_dependency(
+                                    context.lookup,
+                                    &external.dependency_alias,
+                                    &external.requested_path,
+                                )
+                            {
+                                return MacroPathResolver::bind_third_party_identity_unknown(
+                                    dependency,
+                                    external.canonical_path,
+                                    call,
+                                );
+                            }
                             let lookup = if external.identity_uncertain {
                                 WorkspaceMacroLookup::Unknown
                             } else {
@@ -234,7 +247,7 @@ impl MacroProfileResolver {
             })
             .clone();
         match imported {
-            ImportedProfile::Resolved(profile) => return Some(profile),
+            ImportedProfile::Resolved(profile) => return Some(*profile),
             ImportedProfile::Blocked => return None,
             ImportedProfile::Absent => {}
         }

@@ -56,6 +56,8 @@ struct CliOptions {
     #[arg(long)]
     all_features: bool,
     #[arg(long)]
+    offline: bool,
+    #[arg(long)]
     no_default_features: bool,
     #[arg(long)]
     all_targets: bool,
@@ -76,6 +78,7 @@ struct CliOptions {
             "features",
             "cfg_values",
             "all_features",
+            "offline",
             "no_default_features",
             "all_targets",
             "config",
@@ -96,6 +99,7 @@ struct CliOptions {
             "features",
             "cfg_values",
             "all_features",
+            "offline",
             "no_default_features",
             "all_targets",
             "config",
@@ -420,10 +424,19 @@ impl Application {
             .manifest_path
             .clone()
             .unwrap_or_else(|| current_directory.join("Cargo.toml"));
+        let cli_feature_selection = FeatureSelection::new(
+            options.features.clone(),
+            options.all_features,
+            !options.no_default_features,
+        );
         let discovery = match discovery {
             Some(discovery) => discovery,
-            None => CargoProjectLoader::discover(CargoDiscoveryRequest::new(manifest_path))
-                .map_err(ApplicationFailure::from_cargo)?,
+            None => CargoProjectLoader::discover(
+                CargoDiscoveryRequest::new(manifest_path)
+                    .with_offline(options.offline)
+                    .with_feature_selection(cli_feature_selection),
+            )
+            .map_err(ApplicationFailure::from_cargo)?,
         };
         let loaded_config = ConfigLoader::load(ConfigRequest::new(
             options.config.clone(),
@@ -459,6 +472,16 @@ impl Application {
             configuration.all_features(),
             scan.default_features(),
         );
+        let discovery = if discovery.has_feature_selection(&feature_selection) {
+            discovery
+        } else {
+            CargoProjectLoader::discover(
+                CargoDiscoveryRequest::new(discovery.manifest_path().to_path_buf())
+                    .with_offline(options.offline)
+                    .with_feature_selection(feature_selection.clone()),
+            )
+            .map_err(ApplicationFailure::from_cargo)?
+        };
         let selection = CargoSelection::new(feature_selection)
             .with_workspace(options.workspace)
             .with_packages(options.packages.clone())
@@ -626,6 +649,43 @@ fn option_value(arguments: &[OsString], option: &str) -> Option<String> {
     None
 }
 
+fn option_values(arguments: &[OsString], option: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut index = 1;
+    while let Some(argument) = arguments.get(index).and_then(|argument| argument.to_str()) {
+        if argument == "--" {
+            break;
+        }
+        if let Some(value) = argument.strip_prefix(&format!("{option}=")) {
+            values.extend(
+                value
+                    .split(',')
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
+            );
+            index += 1;
+            continue;
+        }
+        if argument == option {
+            if let Some(value) = arguments
+                .get(index + 1)
+                .and_then(|argument| argument.to_str())
+            {
+                values.extend(
+                    value
+                        .split(',')
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned),
+                );
+                index += 2;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    values
+}
+
 fn rule_query_requested(arguments: &[OsString]) -> bool {
     ["--list-rules", "--explain-rule"].iter().any(|option| {
         arguments
@@ -715,7 +775,17 @@ fn config_request(
         .unwrap_or_else(|| current_directory.clone());
     let explicit_config = option_value(arguments, "--config").map(PathBuf::from);
     let discovery = if explicit_config.is_none() {
-        CargoProjectLoader::discover(CargoDiscoveryRequest::new(manifest_path)).ok()
+        let feature_selection = FeatureSelection::new(
+            option_values(arguments, "--features"),
+            contains_option(arguments, "--all-features", ""),
+            !contains_option(arguments, "--no-default-features", ""),
+        );
+        CargoProjectLoader::discover(
+            CargoDiscoveryRequest::new(manifest_path)
+                .with_offline(contains_option(arguments, "--offline", ""))
+                .with_feature_selection(feature_selection),
+        )
+        .ok()
     } else {
         None
     };

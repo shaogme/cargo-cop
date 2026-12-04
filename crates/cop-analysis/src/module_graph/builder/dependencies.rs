@@ -1,14 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use cop_cargo::{
-    CargoDependency, DependencyKind, SelectedPackage, TargetContext, WorkspaceCompilationPlan,
+    CargoDependency, DependencyKind, ResolvedPackageIdentity, SelectedPackage, TargetContext,
+    WorkspaceCompilationPlan,
 };
 use cop_cfg::CfgDecision;
 
 use crate::{cfg_eval::CfgEvaluator, macro_resolver::WorkspaceMacroDependency};
 
 pub(super) struct DependencyContext {
-    macro_dependency_packages: BTreeMap<String, String>,
+    macro_dependency_identities: BTreeMap<String, ResolvedPackageIdentity>,
     workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
 }
 
@@ -20,7 +21,6 @@ impl DependencyContext {
     ) -> Self {
         let evaluator = CfgEvaluator::new(target);
         let build_script = target.kind().iter().any(|kind| kind == "custom-build");
-        let mut dependency_packages = BTreeMap::<String, BTreeSet<String>>::new();
         let mut workspace_macro_dependencies = BTreeMap::new();
         for dependency in package.dependencies().dependencies() {
             let planned_edge = compilation_plan.and_then(|plan| {
@@ -64,10 +64,6 @@ impl DependencyContext {
             if target_condition == CfgDecision::False {
                 continue;
             }
-            dependency_packages
-                .entry(dependency.rust_name().to_owned())
-                .or_default()
-                .insert(dependency.package_name().to_owned());
             workspace_macro_dependencies
                 .entry(dependency.rust_name().to_owned())
                 .or_insert_with(Vec::new)
@@ -101,10 +97,6 @@ impl DependencyContext {
                     package.name(),
                     edge.rust_name(),
                 );
-                dependency_packages
-                    .entry(edge.rust_name().to_owned())
-                    .or_default()
-                    .insert(package.name().to_owned());
                 workspace_macro_dependencies
                     .entry(edge.rust_name().to_owned())
                     .or_insert_with(Vec::new)
@@ -119,21 +111,31 @@ impl DependencyContext {
                     });
             }
         }
-        let macro_dependency_packages = dependency_packages
-            .into_iter()
-            .filter_map(|(alias, packages)| {
-                let mut packages = packages.into_iter().collect::<Vec<_>>();
-                (packages.len() == 1).then(|| (alias, packages.remove(0)))
+        let macro_dependency_identities = workspace_macro_dependencies
+            .iter()
+            .filter_map(|(alias, dependencies)| {
+                let first = dependencies.first()?;
+                if first.target_condition != CfgDecision::True {
+                    return None;
+                }
+                let identity = first.dependency.resolved_package()?;
+                dependencies
+                    .iter()
+                    .all(|dependency| {
+                        dependency.target_condition == CfgDecision::True
+                            && dependency.dependency.resolved_package() == Some(identity)
+                    })
+                    .then(|| (alias.clone(), identity.clone()))
             })
             .collect();
         Self {
-            macro_dependency_packages,
+            macro_dependency_identities,
             workspace_macro_dependencies,
         }
     }
 
-    pub(super) fn macro_dependency_packages(&self) -> &BTreeMap<String, String> {
-        &self.macro_dependency_packages
+    pub(super) fn macro_dependency_identities(&self) -> &BTreeMap<String, ResolvedPackageIdentity> {
+        &self.macro_dependency_identities
     }
 
     pub(super) fn workspace_macro_dependencies(

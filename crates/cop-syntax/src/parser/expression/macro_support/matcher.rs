@@ -5,7 +5,7 @@ use cop_i18n::t;
 use crate::{
     ast::{
         AstFactory, AstNodeId, CoverageStatus, MacroCaptureCoverage, MacroDefinitionState,
-        MacroInputStatus, MacroInvocation, MacroMatcherBinding, MacroMatcherOutcome,
+        MacroInputParseResult, MacroInvocation, MacroMatcherBinding, MacroMatcherOutcome,
         ParseIssueCode, SyntaxNodeKind,
     },
     parser::expression::tree::EmitContext,
@@ -101,7 +101,7 @@ impl MacroMatcherEmitter {
         AstFactory::set_macro_invocation(
             context.ast_nodes,
             parent,
-            invocation.with_input_status(context.tokens, MacroInputStatus::Matcher(outcome)),
+            invocation.with_input_status(context.tokens, MacroInputParseResult::Matcher(outcome)),
         );
     }
 

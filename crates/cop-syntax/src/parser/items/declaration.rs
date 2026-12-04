@@ -24,7 +24,7 @@ use crate::{
         where_clause::{WhereClauseInput, WhereClauseParser},
     },
     recovery::Recovery,
-    Delimiter, MacroInputBinding, RustEdition, SourceFile, Token, TokenKind,
+    Delimiter, MacroProfileBinding, RustEdition, SourceFile, Token, TokenKind,
 };
 
 use super::super::token_cursor::{AngleScanContext, CursorRange, TokenCursor};
@@ -36,7 +36,7 @@ pub(crate) struct ParserContext<'source, 'state> {
     pub(super) cursor: &'state mut usize,
     pub(super) issues: &'state mut Vec<ParseIssue>,
     pub(super) ast_nodes: &'state mut Vec<SyntaxNode>,
-    pub(super) macro_profiles: &'source [MacroInputBinding],
+    pub(super) macro_profiles: &'source [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
 }
 

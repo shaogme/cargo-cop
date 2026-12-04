@@ -15,7 +15,7 @@ The project provides 23 configurable rules, human-readable and JSON reports, and
 - Source conventions represented by the rule catalog below.
 - Human-readable or JSON diagnostics, with stable rule IDs and source locations.
 
-`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves macro identities before reparsing input with explicit bindings. Call-visible textual definitions in the same crate take precedence over same-named standard macros; local definitions made visible through `macro_export`, `use` aliases/re-exports, and `macro_use` are also bound by source-definition identity. For selected workspace packages, exported declarative macros and resolvable public re-exports can provide matcher definitions to dependent packages. Unselected workspace packages and registry or git dependencies do not provide source definitions. The scanner matches the declared input but does not expand the transcriber or add generated items to analysis. The matcher recognizes the Rust Reference fragment specifiers and supports exact tokens, delimiter groups, and repetitions; captures retain their occurrence structure and original source ranges. When the parser cannot determine a fragment boundary safely, it reports limited coverage instead of falling back to a same-named standard macro. The standard-library catalog gates paths by the active `rustc` release and target architecture, and keeps known but unavailable paths distinct from unknown macros. Standard macros can resolve through explicit paths, crate or module aliases, renamed imports, and visible in-crate re-exports. Standalone `cop-syntax` callers provide identity-resolved `MacroInputBinding` values, including a `MacroMatcherBinding` and definition edition for a matcher; the syntax crate does not resolve names, scopes, or imports. Status distinguishes known-but-limited definitions, no matching arm, local ambiguity, budget exhaustion, invalid or limited captures, and successful matches.
+`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves macro identities before reparsing input with explicit bindings. Call-visible textual definitions in the same crate take precedence over same-named standard macros; local definitions made visible through `macro_export`, `use` aliases/re-exports, and `macro_use` are also bound by source-definition identity. For selected workspace packages, exported declarative macros and resolvable public re-exports can provide matcher definitions to dependent packages. Unselected workspace packages and registry or git dependencies do not provide source definitions. The scanner matches the declared input but does not expand the transcriber or add generated items to analysis. The matcher recognizes the Rust Reference fragment specifiers and supports exact tokens, delimiter groups, and repetitions; captures retain their occurrence structure and original source ranges. When the parser cannot determine a fragment boundary safely, it reports limited coverage instead of falling back to a same-named standard macro. The standard-library catalog gates paths by the active `rustc` release and target architecture, and keeps known but unavailable paths distinct from unknown macros. Standard macros can resolve through explicit paths, crate or module aliases, renamed imports, and visible in-crate re-exports. Standalone `cop-syntax` callers provide identity-resolved `MacroProfileBinding` values, including a `MacroMatcherBinding` and definition edition for a matcher; the syntax crate does not resolve names, scopes, or imports. Status distinguishes known-but-limited definitions, no matching arm, local ambiguity, budget exhaustion, invalid or limited captures, and successful matches.
 
 Parsing macro input grammar does not mean macro expansion, compilation, or type checking succeeds. A local matcher match records source captures only; the transcriber stays opaque, and captured items do not contribute modules, macro definitions, or crate-level symbols. Supported captures are parsed at their original source ranges. Invalid capture grammar and unsupported capture syntax are reported separately and do not erase a successful arm match. No-arm, unsupported definition, locally ambiguous call, and budget-exhausted outcomes are also distinct. `env!` and `option_env!` validate string-literal inputs without reading environment variables. `include_str!` and `include_bytes!` parse their documented path expressions without reading files. `include!` reports its source-expansion limitation. `thread_local!` analyzes the written declarations without synthesizing generated wrappers or methods. `cfg!` records a bare predicate result without removing code; `cfg_select!` analyzes reachable expression or item payloads in target-specific branch order after removing an outer payload brace group as rustc does. Assembly parsing covers supported Rust input fragments but does not validate instructions, registers, target architectures, safety, or rustc-specific restrictions. The tool does not expand or execute macros and does not replace `rustc` or Clippy.
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.22
+      version: 0.3.23
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.22
+      version: 0.3.23
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -133,6 +133,7 @@ By default the tool scans `lib`, `bin`, and `proc-macro` targets. `--all-targets
 | `--features <LIST>` | Enable comma-separated package features; the option may be repeated. `PACKAGE/FEATURE` may qualify a feature. |
 | `--cfg <CFG>` | Provide a custom cfg flag (for example `custom_mode`) or key/value (for example `custom_mode="fast"`); repeat the option as needed. |
 | `--all-features` | Enable all features for selected root packages. |
+| `--offline` | Resolve third-party macro identities without network access. Missing cached metadata leaves those identities unresolved. |
 | `--no-default-features` | Disable default features for selected root packages. |
 | `--all-targets` | Include every Cargo target declared by selected packages. |
 | `--config <PATH>` | Read this TOML configuration instead of automatically discovered configuration. Relative paths are based on the current directory. |
@@ -143,7 +144,10 @@ By default the tool scans `lib`, `bin`, and `proc-macro` targets. `--all-targets
 | `--disable-rule <ID>` | Disable a rule; may be repeated. |
 | `--severity <ID=warning\|error>` | Override a rule's severity; may be repeated. |
 | `-h, --help` | Print command help. |
+
 | `-V, --version` | Print the tool version. |
+
+Third-party macro profiles use an additional full Cargo metadata resolution query. It can access the registry index; the query uses `--locked` so it cannot update `Cargo.lock`, but `--locked` does not prevent network access. Use `--offline` to keep this query offline. If resolution fails, source analysis continues without applying third-party profiles that need the missing identity.
 
 `--list-rules` and `--explain-rule` are mutually exclusive and cannot be combined with scan-selection or configuration-override options. They can be combined with `--format` and `--locale`. Rule queries use the CLI or environment locale and do not read project configuration, discover a workspace, or query Cargo metadata. Their default values describe the built-in defaults. Rule-catalog JSON uses schema version `1`, separate from diagnostic JSON schema version `5`.
 

@@ -1,9 +1,10 @@
 use cop_syntax::{
-    AssemblyMacroKind, CoverageStatus, ExpressionBlockKind, ExpressionSyntax, ExpressionSyntaxKind,
-    ExpressionUnsupportedKind, FieldPathSegmentKind, FieldPathSegmentSyntax, MacroGrammar,
-    MacroInputBinding, MacroInputLimit, MacroInputStatus, ParseIssueCode, ParseIssueKind,
-    ParseOptions, ParseOutput, RustParser, SourceFile, StatementSyntaxKind, SyntaxNodeKind,
-    TypeSyntaxKind, UnaryOperator,
+    AnyhowMacroProfile, AssemblyMacroKind, CoverageStatus, ExpressionBlockKind, ExpressionSyntax,
+    ExpressionSyntaxKind, ExpressionUnsupportedKind, FieldPathSegmentKind, FieldPathSegmentSyntax,
+    LogMacroProfile, MacroAnalysisCoverage, MacroInputLimit, MacroInputParseResult,
+    MacroParserProfile, MacroProfileBinding, ParseIssueCode, ParseIssueKind, ParseOptions,
+    ParseOutput, RustParser, SourceFile, StatementSyntaxKind, SyntaxNodeData, SyntaxNodeKind,
+    TokioMacroProfile, TracingMacroProfile, TypeSyntaxKind, UnaryOperator,
 };
 
 fn parse(source: SourceFile) -> ParseOutput {
@@ -13,7 +14,7 @@ fn parse(source: SourceFile) -> ParseOutput {
 fn parse_with_macro_grammars(
     text: &str,
     edition: &str,
-    grammars: &[(&str, MacroGrammar)],
+    grammars: &[(&str, MacroParserProfile)],
 ) -> ParseOutput {
     let source = SourceFile::new("src/macro_grammars.rs", text);
     let structural = RustParser::parse_structure(source.clone(), ParseOptions::new(edition))
@@ -28,7 +29,7 @@ fn parse_with_macro_grammars(
             let grammar = grammars
                 .iter()
                 .find_map(|(candidate, grammar)| (*candidate == name).then_some(*grammar))?;
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
                 grammar,
             ))
@@ -53,7 +54,7 @@ fn expression_with_text<'a>(parsed: &'a ParseOutput, expected: &str) -> &'a Expr
         .expect("源码范围对应的表达式语法节点")
 }
 
-fn macro_profile_statuses(parsed: &ParseOutput) -> Vec<(String, MacroInputStatus)> {
+fn macro_profile_statuses(parsed: &ParseOutput) -> Vec<(String, MacroInputParseResult)> {
     parsed
         .syntax_nodes()
         .iter()
@@ -65,7 +66,7 @@ fn macro_profile_statuses(parsed: &ParseOutput) -> Vec<(String, MacroInputStatus
         .collect()
 }
 
-fn assembly_macro_bindings(parsed: &ParseOutput) -> Vec<MacroInputBinding> {
+fn assembly_macro_bindings(parsed: &ParseOutput) -> Vec<MacroProfileBinding> {
     parsed
         .syntax_nodes()
         .iter()
@@ -86,9 +87,9 @@ fn assembly_macro_bindings(parsed: &ParseOutput) -> Vec<MacroInputBinding> {
                 "naked_asm" => AssemblyMacroKind::Naked,
                 _ => return None,
             };
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
-                MacroGrammar::Assembly(kind),
+                MacroParserProfile::Assembly(kind),
             ))
         })
         .collect()
@@ -279,8 +280,11 @@ fn cfg_macro_candidates_keep_structured_predicates_and_absolute_ranges() {
     let start = text.find("cfg!").unwrap();
     let end = text.rfind(';').unwrap();
     let source = SourceFile::new("src/cfg_macro.rs", text);
-    let options = ParseOptions::default()
-        .with_macro_input_bindings(vec![MacroInputBinding::new(start..end, MacroGrammar::Cfg)]);
+    let options =
+        ParseOptions::default().with_macro_input_bindings(vec![MacroProfileBinding::new(
+            start..end,
+            MacroParserProfile::Cfg,
+        )]);
     let parsed = RustParser::parse(source, options).unwrap();
     let invocation = parsed
         .syntax_nodes()
@@ -294,7 +298,7 @@ fn cfg_macro_candidates_keep_structured_predicates_and_absolute_ranges() {
                 .is_some_and(|segment| segment.name() == "cfg")
         })
         .expect("cfg! 调用");
-    let MacroInputStatus::CfgCandidate(candidate) = invocation.input().status() else {
+    let MacroInputParseResult::CfgCandidate(candidate) = invocation.input().status() else {
         panic!("预期 cfg candidate");
     };
     let predicate = candidate.predicate().expect("解析 predicate");
@@ -312,8 +316,11 @@ fn cfg_macro_candidate_retains_malformed_predicate_offset() {
     let start = text.find("cfg!").unwrap();
     let end = text.rfind(';').unwrap();
     let source = SourceFile::new("src/cfg_macro.rs", text);
-    let options = ParseOptions::default()
-        .with_macro_input_bindings(vec![MacroInputBinding::new(start..end, MacroGrammar::Cfg)]);
+    let options =
+        ParseOptions::default().with_macro_input_bindings(vec![MacroProfileBinding::new(
+            start..end,
+            MacroParserProfile::Cfg,
+        )]);
     let parsed = RustParser::parse(source, options).unwrap();
     let invocation = parsed
         .syntax_nodes()
@@ -327,7 +334,7 @@ fn cfg_macro_candidate_retains_malformed_predicate_offset() {
                 .is_some_and(|segment| segment.name() == "cfg")
         })
         .expect("cfg! 调用");
-    let MacroInputStatus::CfgCandidate(candidate) = invocation.input().status() else {
+    let MacroInputParseResult::CfgCandidate(candidate) = invocation.input().status() else {
         panic!("预期 cfg candidate");
     };
 
@@ -346,6 +353,7 @@ static_loader! {
         fallback_language: "en-US",
     }
 }
+
 fn inspect(value: Value) {
     assert!(matches!(value, Some(item) if item > 0));
     assert_eq!(value, 1, "value: {}", value);
@@ -366,17 +374,17 @@ fn inspect(value: Value) {
         .filter_map(|invocation| {
             let name = invocation.path().segments().last()?.name();
             let profile = match name {
-                "assert" => MacroGrammar::Assert,
-                "assert_eq" => MacroGrammar::AssertEq,
-                "matches" => MacroGrammar::Matches,
-                "format" => MacroGrammar::Format,
-                "vec" => MacroGrammar::Vec,
-                "env" => MacroGrammar::Env,
-                "json" => MacroGrammar::Json,
-                "static_loader" => MacroGrammar::StaticLoader,
+                "assert" => MacroParserProfile::Assert,
+                "assert_eq" => MacroParserProfile::AssertEq,
+                "matches" => MacroParserProfile::Matches,
+                "format" => MacroParserProfile::Format,
+                "vec" => MacroParserProfile::Vec,
+                "env" => MacroParserProfile::Env,
+                "json" => MacroParserProfile::Json,
+                "static_loader" => MacroParserProfile::StaticLoader,
                 _ => return None,
             };
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
                 profile,
             ))
@@ -395,7 +403,12 @@ fn inspect(value: Value) {
     let parsed_invocations = macro_nodes
         .iter()
         .filter_map(|node| node.macro_invocation())
-        .filter(|invocation| matches!(invocation.input().status(), MacroInputStatus::Parsed(_)))
+        .filter(|invocation| {
+            matches!(
+                invocation.input().status(),
+                MacroInputParseResult::Parsed(_)
+            )
+        })
         .count();
 
     assert_eq!(
@@ -442,6 +455,288 @@ fn inspect(value: Value) {
 }
 
 #[test]
+fn parses_audited_third_party_bang_macro_profiles_atomically() {
+    let text = r#"
+fn inspect(value: Value) {
+    let _ = json!({features[0]: features[1], "fixed": value,});
+    log::error!(target: "app", "value {}", value);
+    log::log!(Level::Info, make_key(value):? = value; "value {}", value);
+    log::trace!(logger: logger, target: "app", key = value; "value {}", value);
+    let _ = log::log_enabled!(logger: logger, target: "app", Level::Info);
+    tracing::info!(target: "app", parent: parent, field = value, ?value, "value {}", value);
+    tracing::event!(name: "custom_event", target: "app", parent: parent, Level::INFO, {field = value, ?value}, "value {}", value);
+    let _ = tracing::span!(Level::INFO, "span", {field = value, ?value,});
+    let _ = anyhow::anyhow!(make_error(value));
+    anyhow::bail!("bad {}", value);
+    anyhow::ensure!(value > 0, "bad {}", value);
+    let _ = tokio::join!(biased; first(value), second(value));
+    tokio::select! {
+        biased;
+        Some(item) = next(), if enabled(item) => { consume(item) },
+        else => {},
+    }
+    tokio::pin! { let pinned = make_future(value); }
+    tokio::task_local! { #[cfg(unix)] pub(crate) static TASK: Value; }
+}
+"#;
+    let parsed = parse_with_macro_grammars(
+        text,
+        "2021",
+        &[
+            ("json", MacroParserProfile::Json),
+            ("error", MacroParserProfile::Log(LogMacroProfile::Error)),
+            ("log", MacroParserProfile::Log(LogMacroProfile::Log)),
+            ("trace", MacroParserProfile::Log(LogMacroProfile::Trace)),
+            (
+                "log_enabled",
+                MacroParserProfile::Log(LogMacroProfile::LogEnabled),
+            ),
+            (
+                "info",
+                MacroParserProfile::Tracing(TracingMacroProfile::Info),
+            ),
+            (
+                "event",
+                MacroParserProfile::Tracing(TracingMacroProfile::Event),
+            ),
+            (
+                "span",
+                MacroParserProfile::Tracing(TracingMacroProfile::Span),
+            ),
+            (
+                "anyhow",
+                MacroParserProfile::Anyhow(AnyhowMacroProfile::Anyhow),
+            ),
+            ("bail", MacroParserProfile::Anyhow(AnyhowMacroProfile::Bail)),
+            (
+                "ensure",
+                MacroParserProfile::Anyhow(AnyhowMacroProfile::Ensure),
+            ),
+            ("join", MacroParserProfile::Tokio(TokioMacroProfile::Join)),
+            (
+                "select",
+                MacroParserProfile::Tokio(TokioMacroProfile::Select),
+            ),
+            ("pin", MacroParserProfile::Tokio(TokioMacroProfile::Pin)),
+            (
+                "task_local",
+                MacroParserProfile::Tokio(TokioMacroProfile::TaskLocal),
+            ),
+        ],
+    );
+
+    let statuses = macro_profile_statuses(&parsed);
+    assert_eq!(statuses.len(), 15);
+    assert!(
+        statuses
+            .iter()
+            .all(|(_, status)| matches!(status, MacroInputParseResult::Parsed(_))),
+        "{statuses:?}"
+    );
+    assert!(expression_with_text(&parsed, "features[0]").bounds().start < text.len());
+    assert!(expression_with_text(&parsed, "features[1]").bounds().start < text.len());
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.kind() == SyntaxNodeKind::MacroLiteral
+            && parsed.source().slice(node.start(), node.end()) == Some("\"custom_event\"")
+    }));
+    assert!(expression_with_text(&parsed, "parent").bounds().start < text.len());
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.kind() == SyntaxNodeKind::TaskLocalDeclaration
+            && node.attributes().len() == 1
+            && matches!(
+                node.data(),
+                Some(SyntaxNodeData::TaskLocalDeclaration { visibility, name })
+                    if name == "TASK"
+                        && parsed.source().slice(visibility.start(), visibility.end())
+                            == Some("pub(crate)")
+            )
+    }));
+    let dynamic_key = expression_with_text(&parsed, "make_key(value)");
+    assert!(matches!(
+        dynamic_key.kind(),
+        ExpressionSyntaxKind::Call { .. }
+    ));
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.kind() == SyntaxNodeKind::Macro
+            && node.macro_invocation().is_some_and(|invocation| {
+                matches!(
+                    invocation.analysis_coverage(),
+                    MacroAnalysisCoverage::Limited(_)
+                )
+            })
+    }));
+}
+
+#[test]
+fn tokio_select_keeps_closure_handler_parameters_inside_the_branch() {
+    let text = "fn inspect(future: (), left: i32, right: i32) { tokio::select! { _ = future => |left, right| left + right, } }";
+    let parsed = parse_with_macro_grammars(
+        text,
+        "2021",
+        &[(
+            "select",
+            MacroParserProfile::Tokio(TokioMacroProfile::Select),
+        )],
+    );
+
+    assert_eq!(
+        macro_profile_statuses(&parsed),
+        [(
+            "select".to_owned(),
+            MacroInputParseResult::Parsed(MacroParserProfile::Tokio(TokioMacroProfile::Select)),
+        )]
+    );
+    let handler = expression_with_text(&parsed, "|left, right| left + right");
+    assert!(matches!(
+        handler.kind(),
+        ExpressionSyntaxKind::Closure { .. }
+    ));
+}
+
+#[test]
+fn tokio_pin_profile_matches_the_audited_input_shapes() {
+    let text = r#"
+fn inspect() {
+    tokio::pin!();
+    tokio::pin!(first, second);
+    tokio::pin!(first,);
+    tokio::pin! { let first = make_future(); }
+    tokio::pin! { let first = make_future() }
+    tokio::pin! { let first = make_future();; }
+    tokio::pin! { let (left, right) = make_future(); }
+    tokio::pin! { let mut future = make_future(); }
+}
+"#;
+    let parsed = parse_with_macro_grammars(
+        text,
+        "2021",
+        &[("pin", MacroParserProfile::Tokio(TokioMacroProfile::Pin))],
+    );
+
+    assert_eq!(
+        macro_profile_statuses(&parsed),
+        [
+            (
+                "pin".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Tokio(TokioMacroProfile::Pin)),
+            ),
+            (
+                "pin".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Tokio(TokioMacroProfile::Pin)),
+            ),
+            ("pin".to_owned(), MacroInputParseResult::InvalidGrammar),
+            (
+                "pin".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Tokio(TokioMacroProfile::Pin)),
+            ),
+            ("pin".to_owned(), MacroInputParseResult::InvalidGrammar),
+            ("pin".to_owned(), MacroInputParseResult::InvalidGrammar),
+            ("pin".to_owned(), MacroInputParseResult::InvalidGrammar),
+            ("pin".to_owned(), MacroInputParseResult::InvalidGrammar),
+        ]
+    );
+}
+
+#[test]
+fn log_key_value_captures_only_computed_keys_as_expressions() {
+    let text = r#"
+fn inspect() {
+    log::info!(bare_key = bare_value; "");
+    log::info!(debug_key:debug = debug_value; "");
+    log::info!(make_key(argument) = computed_value; "");
+}
+"#;
+    let parsed = parse_with_macro_grammars(
+        text,
+        "2021",
+        &[("info", MacroParserProfile::Log(LogMacroProfile::Info))],
+    );
+
+    assert_eq!(
+        macro_profile_statuses(&parsed),
+        [
+            (
+                "info".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Log(LogMacroProfile::Info)),
+            ),
+            (
+                "info".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Log(LogMacroProfile::Info)),
+            ),
+            (
+                "info".to_owned(),
+                MacroInputParseResult::Parsed(MacroParserProfile::Log(LogMacroProfile::Info)),
+            ),
+        ]
+    );
+    assert!(!parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.expression_syntax())
+        .any(|expression| {
+            let bounds = expression.bounds();
+            matches!(
+                parsed.source().slice(bounds.start, bounds.end),
+                Some("bare_key" | "debug_key")
+            )
+        }));
+    assert!(matches!(
+        expression_with_text(&parsed, "make_key(argument)").kind(),
+        ExpressionSyntaxKind::Call { .. }
+    ));
+}
+
+#[test]
+fn rejects_third_party_macro_forms_outside_the_audited_matchers() {
+    let text = r#"
+fn inspect() {
+    log::log_enabled!(Level::Info, "extra argument");
+    log::log!(target: "app", logger: logger, Level::Info, "wrong option order");
+    tracing::span!(parent: parent, target: target, Level::INFO, "wrong option order");
+    tracing::info!(target: target, name: name, "wrong option order");
+    log::error!(key:unknown = value; "unknown modifier");
+}
+"#;
+    let parsed = parse_with_macro_grammars(
+        text,
+        "2021",
+        &[
+            (
+                "log_enabled",
+                MacroParserProfile::Log(LogMacroProfile::LogEnabled),
+            ),
+            ("log", MacroParserProfile::Log(LogMacroProfile::Log)),
+            ("error", MacroParserProfile::Log(LogMacroProfile::Error)),
+            (
+                "span",
+                MacroParserProfile::Tracing(TracingMacroProfile::Span),
+            ),
+            (
+                "info",
+                MacroParserProfile::Tracing(TracingMacroProfile::Info),
+            ),
+        ],
+    );
+
+    assert_eq!(
+        macro_profile_statuses(&parsed),
+        [
+            (
+                "log_enabled".to_owned(),
+                MacroInputParseResult::InvalidGrammar
+            ),
+            ("log".to_owned(), MacroInputParseResult::InvalidGrammar),
+            ("span".to_owned(), MacroInputParseResult::InvalidGrammar),
+            ("info".to_owned(), MacroInputParseResult::InvalidGrammar),
+            (
+                "error".to_owned(),
+                MacroInputParseResult::Limited(MacroInputLimit::UnsupportedFragment)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn covers_literal_debug_write_line_and_assertion_macro_forms() {
     let text = r#"
 fn inspect(condition: bool, value: usize, output: &mut Vec<u8>) {
@@ -462,57 +757,57 @@ fn inspect(condition: bool, value: usize, output: &mut Vec<u8>) {
         text,
         "2021",
         &[
-            ("assert", MacroGrammar::Assert),
-            ("assert_eq", MacroGrammar::AssertEq),
-            ("concat", MacroGrammar::Literals),
-            ("dbg", MacroGrammar::Expressions),
-            ("writeln", MacroGrammar::WriteLine),
+            ("assert", MacroParserProfile::Assert),
+            ("assert_eq", MacroParserProfile::AssertEq),
+            ("concat", MacroParserProfile::Literals),
+            ("dbg", MacroParserProfile::Expressions),
+            ("writeln", MacroParserProfile::WriteLine),
         ],
     );
     let cases = [
         (
             "concat!()",
-            MacroInputStatus::Parsed(MacroGrammar::Literals),
+            MacroInputParseResult::Parsed(MacroParserProfile::Literals),
         ),
         (
             "concat!(true, 4, 'c', \"value\",)",
-            MacroInputStatus::Parsed(MacroGrammar::Literals),
+            MacroInputParseResult::Parsed(MacroParserProfile::Literals),
         ),
         (
             "concat!(unknown_identifier)",
-            MacroInputStatus::InvalidGrammar,
+            MacroInputParseResult::InvalidGrammar,
         ),
         (
             "dbg!()",
-            MacroInputStatus::Parsed(MacroGrammar::Expressions),
+            MacroInputParseResult::Parsed(MacroParserProfile::Expressions),
         ),
         (
             "dbg!(value)",
-            MacroInputStatus::Parsed(MacroGrammar::Expressions),
+            MacroInputParseResult::Parsed(MacroParserProfile::Expressions),
         ),
         (
             "dbg!(value, condition,)",
-            MacroInputStatus::Parsed(MacroGrammar::Expressions),
+            MacroInputParseResult::Parsed(MacroParserProfile::Expressions),
         ),
         (
             "writeln!(output)",
-            MacroInputStatus::Parsed(MacroGrammar::WriteLine),
+            MacroInputParseResult::Parsed(MacroParserProfile::WriteLine),
         ),
         (
             "writeln!(output,)",
-            MacroInputStatus::Parsed(MacroGrammar::WriteLine),
+            MacroInputParseResult::Parsed(MacroParserProfile::WriteLine),
         ),
         (
             "writeln!(output, \"{}\", value,)",
-            MacroInputStatus::Parsed(MacroGrammar::WriteLine),
+            MacroInputParseResult::Parsed(MacroParserProfile::WriteLine),
         ),
         (
             "assert!(condition, \"condition: {}\", value,)",
-            MacroInputStatus::Parsed(MacroGrammar::Assert),
+            MacroInputParseResult::Parsed(MacroParserProfile::Assert),
         ),
         (
             "assert_eq!(value, 4, \"value: {}\", value,)",
-            MacroInputStatus::Parsed(MacroGrammar::AssertEq),
+            MacroInputParseResult::Parsed(MacroParserProfile::AssertEq),
         ),
     ];
     for (call, expected) in cases {
@@ -543,29 +838,32 @@ fn inspect(value: Result<u8, u8>, condition: bool) {
         text,
         "2021",
         &[
-            ("matches", MacroGrammar::Matches),
-            ("assert_matches", MacroGrammar::AssertMatches),
-            ("debug_assert_matches", MacroGrammar::AssertMatches),
+            ("matches", MacroParserProfile::Matches),
+            ("assert_matches", MacroParserProfile::AssertMatches),
+            ("debug_assert_matches", MacroParserProfile::AssertMatches),
         ],
     );
     let cases = [
         (
             "matches!(value, Ok(1) | Err(2) if condition)",
-            MacroInputStatus::Parsed(MacroGrammar::Matches),
+            MacroInputParseResult::Parsed(MacroParserProfile::Matches),
         ),
         (
             "assert_matches!(value, | Ok(1) | Err(2) if condition, \"value: {}\", value,)",
-            MacroInputStatus::Parsed(MacroGrammar::AssertMatches),
+            MacroInputParseResult::Parsed(MacroParserProfile::AssertMatches),
         ),
         (
             "debug_assert_matches!(value, Ok(_),)",
-            MacroInputStatus::Parsed(MacroGrammar::AssertMatches),
+            MacroInputParseResult::Parsed(MacroParserProfile::AssertMatches),
         ),
         (
             "matches!(value, Ok(_), \"unsupported message\")",
-            MacroInputStatus::InvalidGrammar,
+            MacroInputParseResult::InvalidGrammar,
         ),
-        ("assert_matches!(value,)", MacroInputStatus::InvalidGrammar),
+        (
+            "assert_matches!(value,)",
+            MacroInputParseResult::InvalidGrammar,
+        ),
     ];
     for (call, expected) in cases {
         let invocation = parsed
@@ -584,8 +882,11 @@ fn inspect(value: Result<u8, u8>, condition: bool) {
 fn parses_raw_try_macro_paths_in_2018_and_2021_editions() {
     let text = "fn inspect(value: Result<(), ()>) { r#try!(value); core::r#try!(value,); }";
     for edition in ["2018", "2021"] {
-        let parsed =
-            parse_with_macro_grammars(text, edition, &[("try", MacroGrammar::SingleTrailing)]);
+        let parsed = parse_with_macro_grammars(
+            text,
+            edition,
+            &[("try", MacroParserProfile::SingleTrailing)],
+        );
         let statuses = parsed
             .syntax_nodes()
             .iter()
@@ -595,8 +896,8 @@ fn parses_raw_try_macro_paths_in_2018_and_2021_editions() {
         assert_eq!(
             statuses,
             [
-                MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-                MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
+                MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+                MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
             ],
             "edition {edition}"
         );
@@ -621,8 +922,8 @@ fn inspect() {
         text,
         "2021",
         &[
-            ("cfg_select", MacroGrammar::CfgSelect),
-            ("thread_local", MacroGrammar::ThreadLocal),
+            ("cfg_select", MacroParserProfile::CfgSelect),
+            ("thread_local", MacroParserProfile::ThreadLocal),
         ],
     );
     let statuses = parsed
@@ -634,11 +935,11 @@ fn inspect() {
     assert_eq!(
         statuses,
         [
-            MacroInputStatus::Parsed(MacroGrammar::CfgSelect),
-            MacroInputStatus::Parsed(MacroGrammar::ThreadLocal),
-            MacroInputStatus::InvalidGrammar,
-            MacroInputStatus::Parsed(MacroGrammar::CfgSelect),
-            MacroInputStatus::InvalidGrammar,
+            MacroInputParseResult::Parsed(MacroParserProfile::CfgSelect),
+            MacroInputParseResult::Parsed(MacroParserProfile::ThreadLocal),
+            MacroInputParseResult::InvalidGrammar,
+            MacroInputParseResult::Parsed(MacroParserProfile::CfgSelect),
+            MacroInputParseResult::InvalidGrammar,
         ]
     );
     assert_eq!(
@@ -665,8 +966,8 @@ fn rejects_cfg_attribute_wrappers_in_cfg_macro_predicates() {
         "fn inspect() { let _ = cfg!(cfg(unix)); let _ = cfg_select! { cfg(unix) => { 1 } }; }",
         "2021",
         &[
-            ("cfg", MacroGrammar::Cfg),
-            ("cfg_select", MacroGrammar::CfgSelect),
+            ("cfg", MacroParserProfile::Cfg),
+            ("cfg_select", MacroParserProfile::CfgSelect),
         ],
     );
     let statuses = macro_profile_statuses(&parsed);
@@ -674,12 +975,15 @@ fn rejects_cfg_attribute_wrappers_in_cfg_macro_predicates() {
     assert_eq!(statuses[0].0, "cfg");
     assert!(matches!(
         &statuses[0].1,
-        MacroInputStatus::CfgCandidate(candidate)
+        MacroInputParseResult::CfgCandidate(candidate)
             if candidate.predicate().is_none() && candidate.error_offset().is_some()
     ));
     assert_eq!(
         statuses[1],
-        ("cfg_select".to_owned(), MacroInputStatus::InvalidGrammar)
+        (
+            "cfg_select".to_owned(),
+            MacroInputParseResult::InvalidGrammar
+        )
     );
 }
 
@@ -691,9 +995,9 @@ fn parses_legacy_assertion_message_expressions_by_edition() {
             text,
             edition,
             &[
-                ("assert", MacroGrammar::Assert),
-                ("assert_eq", MacroGrammar::AssertEq),
-                ("assert_ne", MacroGrammar::AssertNe),
+                ("assert", MacroParserProfile::Assert),
+                ("assert_eq", MacroParserProfile::AssertEq),
+                ("assert_ne", MacroParserProfile::AssertNe),
             ],
         );
         assert_eq!(
@@ -701,15 +1005,15 @@ fn parses_legacy_assertion_message_expressions_by_edition() {
             [
                 (
                     "assert".to_owned(),
-                    MacroInputStatus::Parsed(MacroGrammar::Assert)
+                    MacroInputParseResult::Parsed(MacroParserProfile::Assert)
                 ),
                 (
                     "assert_eq".to_owned(),
-                    MacroInputStatus::Parsed(MacroGrammar::AssertEq)
+                    MacroInputParseResult::Parsed(MacroParserProfile::AssertEq)
                 ),
                 (
                     "assert_ne".to_owned(),
-                    MacroInputStatus::Parsed(MacroGrammar::AssertNe)
+                    MacroInputParseResult::Parsed(MacroParserProfile::AssertNe)
                 ),
             ],
             "edition {edition}"
@@ -733,17 +1037,23 @@ fn parses_legacy_assertion_message_expressions_by_edition() {
         text,
         "2021",
         &[
-            ("assert", MacroGrammar::Assert),
-            ("assert_eq", MacroGrammar::AssertEq),
-            ("assert_ne", MacroGrammar::AssertNe),
+            ("assert", MacroParserProfile::Assert),
+            ("assert_eq", MacroParserProfile::AssertEq),
+            ("assert_ne", MacroParserProfile::AssertNe),
         ],
     );
     assert_eq!(
         macro_profile_statuses(&modern),
         [
-            ("assert".to_owned(), MacroInputStatus::InvalidGrammar),
-            ("assert_eq".to_owned(), MacroInputStatus::InvalidGrammar),
-            ("assert_ne".to_owned(), MacroInputStatus::InvalidGrammar),
+            ("assert".to_owned(), MacroInputParseResult::InvalidGrammar),
+            (
+                "assert_eq".to_owned(),
+                MacroInputParseResult::InvalidGrammar
+            ),
+            (
+                "assert_ne".to_owned(),
+                MacroInputParseResult::InvalidGrammar
+            ),
         ]
     );
 }
@@ -762,8 +1072,8 @@ fn inspect(value: Option<i32>) {
     assert_eq!(
         macro_profile_statuses(&parsed),
         vec![
-            ("matches".to_owned(), MacroInputStatus::Unbound),
-            ("matches".to_owned(), MacroInputStatus::Unbound),
+            ("matches".to_owned(), MacroInputParseResult::Unbound),
+            ("matches".to_owned(), MacroInputParseResult::Unbound),
         ],
         "同名的本地宏和非标准路径不能仅凭末段名称套用标准宏 profile"
     );
@@ -812,19 +1122,27 @@ fn inspect(value: usize, target: &mut usize, macro_template_operand: usize) {
         vec![
             (
                 "asm".to_owned(),
-                MacroInputStatus::Parsed(MacroGrammar::Assembly(AssemblyMacroKind::Inline)),
+                MacroInputParseResult::Parsed(MacroParserProfile::Assembly(
+                    AssemblyMacroKind::Inline
+                )),
             ),
             (
                 "global_asm".to_owned(),
-                MacroInputStatus::Parsed(MacroGrammar::Assembly(AssemblyMacroKind::Global)),
+                MacroInputParseResult::Parsed(MacroParserProfile::Assembly(
+                    AssemblyMacroKind::Global
+                )),
             ),
             (
                 "naked_asm".to_owned(),
-                MacroInputStatus::Parsed(MacroGrammar::Assembly(AssemblyMacroKind::Naked)),
+                MacroInputParseResult::Parsed(MacroParserProfile::Assembly(
+                    AssemblyMacroKind::Naked
+                )),
             ),
             (
                 "asm".to_owned(),
-                MacroInputStatus::Parsed(MacroGrammar::Assembly(AssemblyMacroKind::Inline)),
+                MacroInputParseResult::Parsed(MacroParserProfile::Assembly(
+                    AssemblyMacroKind::Inline
+                )),
             ),
         ]
     );
@@ -901,15 +1219,15 @@ fn inspect(value: usize) {
         vec![
             (
                 "asm".to_owned(),
-                MacroInputStatus::Limited(MacroInputLimit::AssemblyOperand)
+                MacroInputParseResult::Limited(MacroInputLimit::AssemblyOperand)
             ),
             (
                 "asm".to_owned(),
-                MacroInputStatus::Limited(MacroInputLimit::AssemblyOperand)
+                MacroInputParseResult::Limited(MacroInputLimit::AssemblyOperand)
             ),
             (
                 "asm".to_owned(),
-                MacroInputStatus::Limited(MacroInputLimit::AssemblyOperand)
+                MacroInputParseResult::Limited(MacroInputLimit::AssemblyOperand)
             ),
         ]
     );
@@ -922,8 +1240,8 @@ fn standalone_parser_requires_explicit_macro_profile_bindings() {
     assert_eq!(
         macro_profile_statuses(&std_parsed),
         vec![
-            ("format".to_owned(), MacroInputStatus::Unbound),
-            ("vec".to_owned(), MacroInputStatus::Unbound),
+            ("format".to_owned(), MacroInputParseResult::Unbound),
+            ("vec".to_owned(), MacroInputParseResult::Unbound),
         ]
     );
 
@@ -942,9 +1260,9 @@ fn inspect(value: Option<i32>) {
     assert_eq!(
         macro_profile_statuses(&no_std_parsed),
         vec![
-            ("matches".to_owned(), MacroInputStatus::Unbound),
-            ("format".to_owned(), MacroInputStatus::Unbound),
-            ("vec".to_owned(), MacroInputStatus::Unbound),
+            ("matches".to_owned(), MacroInputParseResult::Unbound),
+            ("format".to_owned(), MacroInputParseResult::Unbound),
+            ("vec".to_owned(), MacroInputParseResult::Unbound),
         ],
         "no_std 使用 core 宏 prelude，不会默认导入 format! 或 vec!"
     );
@@ -968,11 +1286,11 @@ fn inspect<T>(object: T, index: usize) {
         .filter_map(|node| node.macro_invocation())
         .filter_map(|invocation| {
             let profile = match invocation.path().segments().last()?.name() {
-                "addr_of" | "addr_of_mut" => MacroGrammar::SingleExpression,
-                "offset_of" => MacroGrammar::OffsetOf,
+                "addr_of" | "addr_of_mut" => MacroParserProfile::SingleExpression,
+                "offset_of" => MacroParserProfile::OffsetOf,
                 _ => return None,
             };
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
                 profile,
             ))
@@ -992,9 +1310,10 @@ fn inspect<T>(object: T, index: usize) {
         .filter_map(|node| node.macro_invocation())
         .collect::<Vec<_>>();
     assert_eq!(invocations.len(), 3);
-    assert!(invocations
-        .iter()
-        .all(|invocation| matches!(invocation.input().status(), MacroInputStatus::Parsed(_))));
+    assert!(invocations.iter().all(|invocation| matches!(
+        invocation.input().status(),
+        MacroInputParseResult::Parsed(_)
+    )));
     let type_node = parsed
         .syntax_nodes()
         .iter()
@@ -1064,12 +1383,12 @@ fn inspect() {
         .filter_map(|node| node.macro_invocation())
         .filter_map(|invocation| {
             let profile = match invocation.path().segments().last()?.name() {
-                "addr_of" => MacroGrammar::SingleExpression,
-                "offset_of" => MacroGrammar::OffsetOf,
-                "format" => MacroGrammar::Format,
+                "addr_of" => MacroParserProfile::SingleExpression,
+                "offset_of" => MacroParserProfile::OffsetOf,
+                "format" => MacroParserProfile::Format,
                 _ => return None,
             };
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
                 profile,
             ))
@@ -1086,7 +1405,9 @@ fn inspect() {
             .syntax_nodes()
             .iter()
             .filter_map(|node| node.macro_invocation())
-            .filter(|invocation| invocation.input().status() == &MacroInputStatus::InvalidGrammar)
+            .filter(
+                |invocation| invocation.input().status() == &MacroInputParseResult::InvalidGrammar
+            )
             .count(),
         8
     );
@@ -1119,12 +1440,12 @@ fn inspect(payload: i32) {
             .filter_map(|node| node.macro_invocation())
             .filter_map(|invocation| {
                 let profile = match invocation.path().segments().last()?.name() {
-                    "println" | "eprintln" => MacroGrammar::FormatLine,
-                    "panic" => MacroGrammar::Panic,
-                    "format" | "format_args" => MacroGrammar::Format,
+                    "println" | "eprintln" => MacroParserProfile::FormatLine,
+                    "panic" => MacroParserProfile::Panic,
+                    "format" | "format_args" => MacroParserProfile::Format,
                     _ => return None,
                 };
-                Some(MacroInputBinding::new(
+                Some(MacroProfileBinding::new(
                     invocation.start()..invocation.end(),
                     profile,
                 ))
@@ -1153,21 +1474,21 @@ fn inspect(payload: i32) {
         })
         .collect::<Vec<_>>();
     for (call, profile) in [
-        ("println!()", MacroGrammar::FormatLine),
-        ("eprintln!()", MacroGrammar::FormatLine),
-        ("panic!()", MacroGrammar::Panic),
-        ("panic!(payload)", MacroGrammar::Panic),
-        ("panic!(\"message\")", MacroGrammar::Panic),
+        ("println!()", MacroParserProfile::FormatLine),
+        ("eprintln!()", MacroParserProfile::FormatLine),
+        ("panic!()", MacroParserProfile::Panic),
+        ("panic!(payload)", MacroParserProfile::Panic),
+        ("panic!(\"message\")", MacroParserProfile::Panic),
     ] {
         assert!(legacy_statuses.iter().any(|(text, status)| {
-            text.starts_with(call) && *status == &MacroInputStatus::Parsed(profile)
+            text.starts_with(call) && *status == &MacroInputParseResult::Parsed(profile)
         }));
     }
     assert!(legacy_statuses.iter().any(|(text, status)| {
-        text.starts_with("format!()") && *status == &MacroInputStatus::InvalidGrammar
+        text.starts_with("format!()") && *status == &MacroInputParseResult::InvalidGrammar
     }));
     assert!(legacy_statuses.iter().any(|(text, status)| {
-        text.starts_with("format_args!()") && *status == &MacroInputStatus::InvalidGrammar
+        text.starts_with("format_args!()") && *status == &MacroInputParseResult::InvalidGrammar
     }));
     assert!(legacy.syntax_nodes().iter().any(|node| {
         node.expression_syntax().is_some_and(|expression| {
@@ -1194,10 +1515,11 @@ fn inspect(payload: i32) {
         })
         .collect::<Vec<_>>();
     assert!(modern_statuses.iter().any(|(text, status)| {
-        text.starts_with("panic!()") && *status == &MacroInputStatus::Parsed(MacroGrammar::Panic)
+        text.starts_with("panic!()")
+            && *status == &MacroInputParseResult::Parsed(MacroParserProfile::Panic)
     }));
     assert!(modern_statuses.iter().any(|(text, status)| {
-        text.starts_with("panic!(payload)") && *status == &MacroInputStatus::InvalidGrammar
+        text.starts_with("panic!(payload)") && *status == &MacroInputParseResult::InvalidGrammar
     }));
 }
 
@@ -1218,11 +1540,11 @@ fn inspect(value: bool) {
         .filter_map(|node| node.macro_invocation())
         .filter_map(|invocation| {
             let profile = match invocation.path().segments().last()?.name() {
-                "assert" => MacroGrammar::Assert,
-                "vec" => MacroGrammar::Vec,
+                "assert" => MacroParserProfile::Assert,
+                "vec" => MacroParserProfile::Vec,
                 _ => return None,
             };
-            Some(MacroInputBinding::new(
+            Some(MacroProfileBinding::new(
                 invocation.start()..invocation.end(),
                 profile,
             ))
@@ -1240,7 +1562,10 @@ fn inspect(value: bool) {
             .syntax_nodes()
             .iter()
             .filter_map(|node| node.macro_invocation())
-            .filter(|invocation| matches!(invocation.input().status(), MacroInputStatus::Parsed(_)))
+            .filter(|invocation| matches!(
+                invocation.input().status(),
+                MacroInputParseResult::Parsed(_)
+            ))
             .count(),
         2
     );

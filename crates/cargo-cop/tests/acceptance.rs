@@ -14,14 +14,15 @@ use cop_analysis::{
     ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind, WorkspaceMacroCatalog,
 };
 use cop_cargo::{
-    CargoDiscoveryRequest, CargoProjectLoader, CargoResolverSource, CargoResolverVersion,
-    CargoSelection, FeatureSelection, TargetSelector,
+    CargoDiscovery, CargoDiscoveryRequest, CargoProjectLoader, CargoResolverSource,
+    CargoResolverVersion, CargoSelection, FeatureSelection, TargetSelector,
 };
 use cop_config::{ConfigLoader, ConfigRequest};
 use cop_model::{AnalysisIssueKind, DiagnosticKind};
 use cop_syntax::{
-    AssemblyMacroKind, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState, MacroGrammar,
-    MacroInputLimit, MacroInputStatus, MacroMatcherOutcome,
+    AssemblyMacroKind, ItemSyntaxKind, MacroAnalysisCoverage, MacroCaptureCoverage,
+    MacroDefinitionState, MacroInputLimit, MacroInputParseResult, MacroMatcherOutcome,
+    MacroParserProfile,
 };
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -132,6 +133,18 @@ fn analyze_fixture(fixture: &Fixture) -> AnalysisSnapshot {
     let discovery =
         CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
             .expect("Cargo metadata");
+    analyze_discovery(discovery, fixture)
+}
+
+fn analyze_fixture_offline(fixture: &Fixture) -> AnalysisSnapshot {
+    let discovery = CargoProjectLoader::discover(
+        CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")).with_offline(true),
+    )
+    .expect("Cargo metadata");
+    analyze_discovery(discovery, fixture)
+}
+
+fn analyze_discovery(discovery: CargoDiscovery, fixture: &Fixture) -> AnalysisSnapshot {
     let project = TargetSelector::select(
         discovery,
         CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
@@ -140,6 +153,21 @@ fn analyze_fixture(fixture: &Fixture) -> AnalysisSnapshot {
     .expect("select package and target");
     let package = project.packages().first().expect("selected package");
     ProjectAnalyzer::analyze(AnalysisRequest::new(package)).expect("analyze selected package")
+}
+
+fn generate_offline_lockfile(fixture: &Fixture) {
+    let output = Command::new("cargo")
+        .arg("generate-lockfile")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(fixture.root.join("Cargo.toml"))
+        .output()
+        .expect("生成离线 fixture lockfile");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn code_lines_for_count(line_count: usize) -> String {
@@ -3370,30 +3398,31 @@ mod glob_blocked {
 
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("assert!(true)")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Assert)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Assert)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("compare!") && status == &MacroInputStatus::Parsed(MacroGrammar::AssertEq)
+        text.starts_with("compare!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::AssertEq)
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("matches!(value")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("custom::matches!") && status == &MacroInputStatus::Unbound
+        text.starts_with("custom::matches!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("json!") && status == &MacroInputStatus::Unbound
+        text.starts_with("json!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("error!") && status == &MacroInputStatus::Unbound
+        text.starts_with("error!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(
         statuses.iter().any(|(text, status)| {
             text.starts_with("matches!(value")
                 && matches!(
                     status,
-                    MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                    MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                         capture_coverage: MacroCaptureCoverage::Complete,
                         ..
                     })
@@ -3405,7 +3434,7 @@ mod glob_blocked {
         text.starts_with("local_tokens!(answer)")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     arm_index: 0,
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
@@ -3414,16 +3443,16 @@ mod glob_blocked {
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("std::matches!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("crate::exported::imported_match!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
     assert!(
         statuses.iter().any(|(text, status)| {
             text.starts_with("wrapper::check!")
-                && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
         }),
         "{statuses:?}"
     );
@@ -3431,7 +3460,7 @@ mod glob_blocked {
         text.starts_with("format!(\"value\")")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3441,7 +3470,7 @@ mod glob_blocked {
         text.starts_with("format!(\"{}\"")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3451,7 +3480,7 @@ mod glob_blocked {
         text.starts_with("crate::exported_matches!")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3518,7 +3547,7 @@ fn local_macro_export_aliases_and_reexports_keep_the_source_definition_identity(
                 text.starts_with(prefix)
                     && matches!(
                         status,
-                        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                             arm_index: 0,
                             capture_coverage: MacroCaptureCoverage::Complete,
                             ..
@@ -3529,7 +3558,8 @@ fn local_macro_export_aliases_and_reexports_keep_the_source_definition_identity(
         );
     }
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("crate::private_macros::hidden!") && status == &MacroInputStatus::Unbound
+        text.starts_with("crate::private_macros::hidden!")
+            && status == &MacroInputParseResult::Unbound
     }));
 }
 
@@ -3566,7 +3596,7 @@ fn cfg_disabled_inner_macro_use_does_not_hide_outer_local_import() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 0,
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
@@ -3614,14 +3644,14 @@ fn captured_nested_calls_resolve_without_registering_captured_macro_definitions(
         text.starts_with("nested!(1)")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
             )
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("captured!(2)") && status == &MacroInputStatus::Unbound
+        text.starts_with("captured!(2)") && status == &MacroInputParseResult::Unbound
     }));
 }
 
@@ -3658,7 +3688,7 @@ fn invalid_macro_capture_does_not_hide_paths_from_other_complete_captures() {
 
     assert!(matches!(
         status,
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Invalid,
             ..
         })
@@ -3702,7 +3732,7 @@ fn unknown_cfg_local_macro_keeps_an_uncertain_identity_status() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::Matcher(MacroMatcherOutcome::IdentityUncertain)
+        &MacroInputParseResult::Matcher(MacroMatcherOutcome::IdentityUncertain)
     );
     assert!(snapshot.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherLimited)
@@ -3742,7 +3772,7 @@ fn malformed_local_cfg_macro_shadows_the_standard_cfg_grammar() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
+        &MacroInputParseResult::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
             MacroDefinitionState::Invalid
         ))
     );
@@ -3823,14 +3853,14 @@ fn external_modules_inherit_macro_use_context_from_their_parent_modules() {
         if import_kind == "extern" {
             assert_eq!(
                 format_status,
-                MacroInputStatus::ExternalDefinitionUnavailable {
+                MacroInputParseResult::ExternalDefinitionUnavailable {
                     dependency: "macro_owner".to_owned(),
                 }
             );
         } else {
             assert!(matches!(
                 format_status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3886,10 +3916,10 @@ fn dependency_macro_calls_keep_an_external_definition_unavailable_identity() {
     assert_eq!(
         statuses,
         vec![
-            MacroInputStatus::ExternalDefinitionUnavailable {
+            MacroInputParseResult::ExternalDefinitionUnavailable {
                 dependency: "macro_owner".to_owned(),
             },
-            MacroInputStatus::ExternalDefinitionUnavailable {
+            MacroInputParseResult::ExternalDefinitionUnavailable {
                 dependency: "macro_owner".to_owned(),
             },
         ]
@@ -3953,7 +3983,7 @@ fn external_and_local_glob_imports_keep_the_macro_identity_uncertain() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::Matcher(MacroMatcherOutcome::IdentityUncertain)
+        &MacroInputParseResult::Matcher(MacroMatcherOutcome::IdentityUncertain)
     );
 }
 
@@ -4003,7 +4033,7 @@ fn external_modules_inherit_prior_textual_macro_definitions() {
         text.starts_with("format!")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -4013,7 +4043,7 @@ fn external_modules_inherit_prior_textual_macro_definitions() {
         text.starts_with("cfg!")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -4065,7 +4095,10 @@ fn external_modules_do_not_inherit_textual_macros_declared_after_them() {
         .map(|invocation| invocation.input().status().clone())
         .expect("format invocation");
 
-    assert_eq!(status, MacroInputStatus::Parsed(MacroGrammar::Format));
+    assert_eq!(
+        status,
+        MacroInputParseResult::Parsed(MacroParserProfile::Format)
+    );
 }
 
 #[test]
@@ -4075,7 +4108,7 @@ fn resolves_external_macro_profiles_through_crate_root_aliases() {
         fixture.write(
             "Cargo.toml",
             &format!(
-                "{}\n[dependencies]\nserde_json = \"1\"\n",
+                "{}\n[dependencies]\nserde_json = \"=1.0.154\"\n",
                 package_manifest("macro_alias_sample")
             ),
         );
@@ -4084,7 +4117,8 @@ fn resolves_external_macro_profiles_through_crate_root_aliases() {
             &format!("{declaration}\npub fn inspect() {{ let _ = sj::json!({{\"key\": 1}}); }}\n"),
         );
 
-        let snapshot = analyze_fixture(&fixture);
+        generate_offline_lockfile(&fixture);
+        let snapshot = analyze_fixture_offline(&fixture);
         let module = snapshot
             .modules()
             .iter()
@@ -4107,7 +4141,7 @@ fn resolves_external_macro_profiles_through_crate_root_aliases() {
 
         assert_eq!(
             status,
-            MacroInputStatus::Parsed(MacroGrammar::Json),
+            MacroInputParseResult::Parsed(MacroParserProfile::Json),
             "{declaration}"
         );
     }
@@ -4162,7 +4196,7 @@ pub fn inspect() {
 
     assert!(matches!(
         status,
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -4196,7 +4230,7 @@ pub fn inspect() {
         .map(|invocation| invocation.input().status().clone())
         .expect("ambiguous macro invocation");
 
-    assert_eq!(status, MacroInputStatus::Unbound);
+    assert_eq!(status, MacroInputParseResult::Unbound);
 }
 
 #[test]
@@ -4259,7 +4293,7 @@ mod alias_shadow {
     assert_eq!(statuses.len(), 5);
     assert!(statuses
         .iter()
-        .all(|status| status == &MacroInputStatus::Unbound));
+        .all(|status| status == &MacroInputParseResult::Unbound));
 }
 
 #[test]
@@ -4313,19 +4347,22 @@ pub fn inspect(value: Option<u8>) {
         .collect::<Vec<_>>();
 
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("format!") && status == &MacroInputStatus::Parsed(MacroGrammar::Format)
+        text.starts_with("format!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Format)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("maybe_matches!") && status == &MacroInputStatus::Unbound
+        text.starts_with("maybe_matches!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("a::matches!") && status == &MacroInputStatus::Unbound
+        text.starts_with("a::matches!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("matches!") && status == &MacroInputStatus::Parsed(MacroGrammar::AssertEq)
+        text.starts_with("matches!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::AssertEq)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("matches!") && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+        text.starts_with("matches!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
 }
 
@@ -4378,7 +4415,7 @@ pub mod std_context {
         .collect::<Vec<_>>();
 
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("std::matches!") && status == &MacroInputStatus::Unbound
+        text.starts_with("std::matches!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(snapshot.facts().cfg_macros().iter().any(|cfg_macro| {
         module
@@ -4407,7 +4444,8 @@ pub mod std_context {
         .iter()
         .filter_map(|node| node.macro_invocation())
         .any(|invocation| {
-            invocation.input().status() == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            invocation.input().status()
+                == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
                 && restricted
                     .parse_output()
                     .source()
@@ -4446,7 +4484,10 @@ fn no_std_accepts_explicitly_renamed_std_crate_for_macro_profiles() {
         .map(|invocation| invocation.input().status().clone())
         .expect("renamed std macro invocation");
 
-    assert_eq!(status, MacroInputStatus::Parsed(MacroGrammar::Matches));
+    assert_eq!(
+        status,
+        MacroInputParseResult::Parsed(MacroParserProfile::Matches)
+    );
     let unaliased_status = module
         .parse_output()
         .syntax_nodes()
@@ -4461,7 +4502,7 @@ fn no_std_accepts_explicitly_renamed_std_crate_for_macro_profiles() {
         })
         .map(|invocation| invocation.input().status().clone())
         .expect("unavailable std macro invocation");
-    assert_eq!(unaliased_status, MacroInputStatus::Unbound);
+    assert_eq!(unaliased_status, MacroInputParseResult::Unbound);
 }
 
 #[test]
@@ -4470,7 +4511,7 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
     fixture.write(
         "Cargo.toml",
         &format!(
-            "{}\n[dependencies]\nserde_json = \"1\"\nlog = \"0.4\"\n",
+            "{}\n[dependencies]\nserde_json = \"=1.0.154\"\nlog = \"=0.4.34\"\n\n[target.'cfg(unix)'.dependencies]\nserde_json = \"=1.0.154\"\n",
             package_manifest("macro_dependency_sample")
         ),
     );
@@ -4478,7 +4519,8 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
         "src/lib.rs",
         "use serde_json::json as make_json;\nuse log::error as report_error;\n\npub fn inspect() {\n    let _ = serde_json::json!({\"key\": 1});\n    let _ = make_json!({\"key\": 2});\n    log::error!(\"value {}\", 3);\n    report_error!(\"value {}\", 4);\n}\n",
     );
-    let snapshot = analyze_fixture(&fixture);
+    generate_offline_lockfile(&fixture);
+    let snapshot = analyze_fixture_offline(&fixture);
     let module = snapshot
         .modules()
         .iter()
@@ -4499,20 +4541,130 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
         })
         .collect::<Vec<_>>();
 
+    assert!(
+        statuses.iter().any(|(text, status)| {
+            text.starts_with("serde_json::json!")
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Json)
+        }),
+        "{statuses:?}"
+    );
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("serde_json::json!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Json)
+        text.starts_with("make_json!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Json)
     }));
-    assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("make_json!") && status == &MacroInputStatus::Parsed(MacroGrammar::Json)
+    assert!(
+        statuses.iter().any(|(text, status)| {
+            text.starts_with("log::error!")
+                && status == &MacroInputParseResult::Limited(MacroInputLimit::UnsupportedVersion)
+        }),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.iter().any(|(text, status)| {
+            text.starts_with("report_error!")
+                && status == &MacroInputParseResult::Limited(MacroInputLimit::UnsupportedVersion)
+        }),
+        "{statuses:?}"
+    );
+}
+
+#[test]
+fn same_named_path_dependency_does_not_receive_a_crates_io_macro_profile() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[dependencies]\nserde_json = {{ path = \"serde_json\" }}\n",
+            package_manifest("macro_path_fork_sample")
+        ),
+    );
+    fixture.write(
+        "serde_json/Cargo.toml",
+        "[package]\nname = \"serde_json\"\nversion = \"1.0.154\"\nedition = \"2021\"\n",
+    );
+    fixture.write("serde_json/src/lib.rs", "");
+    fixture.write(
+        "src/lib.rs",
+        "pub fn inspect() { let _ = serde_json::json!({\"key\": 1}); }\n",
+    );
+
+    generate_offline_lockfile(&fixture);
+    let snapshot = analyze_fixture_offline(&fixture);
+    let status = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module")
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "json")
+        })
+        .map(|invocation| invocation.input().status().clone())
+        .expect("json invocation");
+
+    assert_eq!(
+        status,
+        MacroInputParseResult::ExternalDefinitionUnavailable {
+            dependency: "serde_json".to_owned()
+        }
+    );
+}
+
+#[test]
+fn missing_lockfile_keeps_macro_identity_unresolved_without_creating_a_lockfile() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[dependencies]\nserde_json = \"=1.0.154\"\n",
+            package_manifest("macro_identity_without_lock")
+        ),
+    );
+    fixture.write(
+        "src/lib.rs",
+        "pub fn inspect() { let _ = serde_json::json!({\"key\": 1}); let _ = format!(\"{}\", 1); }\n",
+    );
+
+    let snapshot = analyze_fixture_offline(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module");
+    let statuses = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| {
+            let call = root
+                .parse_output()
+                .source()
+                .slice(invocation.start(), invocation.end())
+                .expect("macro source range");
+            (call, invocation.input().status().clone())
+        })
+        .collect::<Vec<_>>();
+
+    assert!(statuses.iter().any(|(call, status)| {
+        call.starts_with("serde_json::json!")
+            && status
+                == &MacroInputParseResult::ThirdPartyIdentityUnknown {
+                    dependency: "serde_json".to_owned(),
+                }
     }));
-    assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("log::error!") && status == &MacroInputStatus::Parsed(MacroGrammar::Error)
+    assert!(statuses.iter().any(|(call, status)| {
+        call.starts_with("format!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Format)
     }));
-    assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("report_error!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Error)
-    }));
+    assert!(!fixture.root.join("Cargo.lock").exists());
 }
 
 #[test]
@@ -4564,7 +4716,7 @@ fn macro_use_extern_crate_imports_dependency_macros_before_its_declaration() {
 
         assert_eq!(
             status,
-            MacroInputStatus::ExternalDefinitionUnavailable {
+            MacroInputParseResult::ExternalDefinitionUnavailable {
                 dependency: "macro_owner".to_owned(),
             },
             "{attribute}"
@@ -4624,13 +4776,13 @@ fn named_macro_use_imports_do_not_claim_other_dependency_macro_names() {
     assert!(statuses.iter().any(|(name, status)| {
         name == "format"
             && status
-                == &MacroInputStatus::ExternalDefinitionUnavailable {
+                == &MacroInputParseResult::ExternalDefinitionUnavailable {
                     dependency: "macro_owner".to_owned(),
                 }
     }));
     assert!(statuses
         .iter()
-        .any(|(name, status)| name == "json" && status == &MacroInputStatus::Unbound));
+        .any(|(name, status)| name == "json" && status == &MacroInputParseResult::Unbound));
 }
 
 #[test]
@@ -4664,10 +4816,12 @@ fn standard_env_macro_profiles_resolve_explicit_paths_and_aliases() {
         .collect::<Vec<_>>();
 
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("std::env!") && status == &MacroInputStatus::Parsed(MacroGrammar::Env)
+        text.starts_with("std::env!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Env)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("build_env!") && status == &MacroInputStatus::Parsed(MacroGrammar::Env)
+        text.starts_with("build_env!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Env)
     }));
 }
 
@@ -4717,14 +4871,14 @@ pub fn inspect() {
     assert_eq!(
         statuses,
         [
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-            MacroInputStatus::Parsed(MacroGrammar::StringLiteral),
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-            MacroInputStatus::Parsed(MacroGrammar::StringLiteral),
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
-            MacroInputStatus::Parsed(MacroGrammar::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::StringLiteral),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::StringLiteral),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
+            MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing),
         ]
     );
     assert!(module.parse_output().syntax_nodes().iter().any(|node| {
@@ -4734,10 +4888,38 @@ pub fn inspect() {
                 .source()
                 .slice(invocation.start(), invocation.end())
                 .is_some_and(|call| call.contains("concat!(\"unused\""))
-                && invocation.input().status() == &MacroInputStatus::Parsed(MacroGrammar::Literals)
+                && invocation.input().status()
+                    == &MacroInputParseResult::Parsed(MacroParserProfile::Literals)
         })
     }));
-    assert!(module.parse_output().issues().is_empty());
+    let coverage_limits = module
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .filter_map(|invocation| match invocation.analysis_coverage() {
+            MacroAnalysisCoverage::Complete => None,
+            MacroAnalysisCoverage::Limited(limits) => Some(limits.as_slice()),
+        })
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(coverage_limits.len(), 8);
+    assert_eq!(
+        coverage_limits
+            .iter()
+            .filter(|limit| **limit == MacroInputLimit::FileRead)
+            .count(),
+        6
+    );
+    assert_eq!(
+        coverage_limits
+            .iter()
+            .filter(|limit| **limit == MacroInputLimit::EnvironmentRead)
+            .count(),
+        2
+    );
+    assert_eq!(module.parse_output().issues().len(), 8);
 }
 
 #[test]
@@ -4775,11 +4957,11 @@ pub fn inspect(value: bool) {
     assert_eq!(std_profiles.len(), 6);
     assert!(std_profiles.iter().all(|status| matches!(
         status,
-        MacroInputStatus::Parsed(
-            MacroGrammar::Assert
-                | MacroGrammar::AssertEq
-                | MacroGrammar::AssertNe
-                | MacroGrammar::Format
+        MacroInputParseResult::Parsed(
+            MacroParserProfile::Assert
+                | MacroParserProfile::AssertEq
+                | MacroParserProfile::AssertNe
+                | MacroParserProfile::Format
         )
     )));
 
@@ -4817,13 +4999,13 @@ pub fn inspect(value: bool) {
     assert_eq!(core_profiles.len(), 7);
     assert!(core_profiles.iter().all(|status| matches!(
         status,
-        MacroInputStatus::Parsed(
-            MacroGrammar::Assert
-                | MacroGrammar::AssertEq
-                | MacroGrammar::AssertNe
-                | MacroGrammar::Format
-                | MacroGrammar::SingleTrailing
-                | MacroGrammar::StringLiteral
+        MacroInputParseResult::Parsed(
+            MacroParserProfile::Assert
+                | MacroParserProfile::AssertEq
+                | MacroParserProfile::AssertNe
+                | MacroParserProfile::Format
+                | MacroParserProfile::SingleTrailing
+                | MacroParserProfile::StringLiteral
         )
     )));
 }
@@ -4852,7 +5034,7 @@ fn alloc_macro_profiles_require_an_explicit_alloc_crate_import() {
         .expect("alloc::vec invocation")
         .input()
         .status();
-    assert_eq!(missing_status, &MacroInputStatus::Unbound);
+    assert_eq!(missing_status, &MacroInputParseResult::Unbound);
 
     let imported = Fixture::new();
     imported.write("Cargo.toml", &package_manifest("alloc_with_import"));
@@ -4878,7 +5060,7 @@ fn alloc_macro_profiles_require_an_explicit_alloc_crate_import() {
         .status();
     assert_eq!(
         imported_status,
-        &MacroInputStatus::Parsed(MacroGrammar::Vec)
+        &MacroInputParseResult::Parsed(MacroParserProfile::Vec)
     );
 
     let renamed = Fixture::new();
@@ -4909,9 +5091,9 @@ fn alloc_macro_profiles_require_an_explicit_alloc_crate_import() {
 
     assert!(renamed_statuses
         .iter()
-        .any(|(root, status)| *root == "alloc" && status == &MacroInputStatus::Unbound));
+        .any(|(root, status)| *root == "alloc" && status == &MacroInputParseResult::Unbound));
     assert!(renamed_statuses.iter().any(|(root, status)| {
-        *root == "heap" && status == &MacroInputStatus::Parsed(MacroGrammar::Vec)
+        *root == "heap" && status == &MacroInputParseResult::Parsed(MacroParserProfile::Vec)
     }));
 }
 
@@ -4972,25 +5154,25 @@ pub fn inspect<T>(value: T) {
     assert_eq!(statuses.len(), 15);
     assert!(statuses.iter().all(|(_, status)| matches!(
         status,
-        MacroInputStatus::Parsed(
-            MacroGrammar::SingleExpression
-                | MacroGrammar::OffsetOf
-                | MacroGrammar::Assert
-                | MacroGrammar::FormatLine
-                | MacroGrammar::Panic
-                | MacroGrammar::Format
-                | MacroGrammar::SingleTrailing
-                | MacroGrammar::StringLiteral
+        MacroInputParseResult::Parsed(
+            MacroParserProfile::SingleExpression
+                | MacroParserProfile::OffsetOf
+                | MacroParserProfile::Assert
+                | MacroParserProfile::FormatLine
+                | MacroParserProfile::Panic
+                | MacroParserProfile::Format
+                | MacroParserProfile::SingleTrailing
+                | MacroParserProfile::StringLiteral
         )
     )));
-    assert!(module.parse_output().issues().is_empty());
+    assert_eq!(module.parse_output().issues().len(), 3);
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("std::include_str!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::SingleTrailing)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing)
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("std::include_bytes!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::SingleTrailing)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing)
     }));
 }
 
@@ -5092,7 +5274,7 @@ mod shadowed_core {
         assert!(
             statuses.iter().any(|(call, status)| {
                 call.starts_with(prefix)
-                    && status == &MacroInputStatus::Parsed(MacroGrammar::Assembly(kind))
+                    && status == &MacroInputParseResult::Parsed(MacroParserProfile::Assembly(kind))
             }),
             "{prefix}: {statuses:?}"
         );
@@ -5101,7 +5283,7 @@ mod shadowed_core {
         call.contains("local macro input")
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -5110,7 +5292,7 @@ mod shadowed_core {
     for marker in ["candidate!(", "shadowed root stays opaque"] {
         assert!(
             statuses.iter().any(|(call, status)| {
-                call.contains(marker) && status == &MacroInputStatus::Unbound
+                call.contains(marker) && status == &MacroInputParseResult::Unbound
             }),
             "{marker}: {statuses:?}"
         );
@@ -5172,15 +5354,15 @@ pub fn inspect(value: &i32) {
         .collect::<Vec<_>>();
 
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("outer::hidden::addr_of!") && *status == &MacroInputStatus::Unbound
+        text.starts_with("outer::hidden::addr_of!") && *status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("outer::visible::addr_of!")
-            && *status == &MacroInputStatus::Parsed(MacroGrammar::SingleExpression)
+            && *status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleExpression)
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("addr_of!")
-            && *status == &MacroInputStatus::Parsed(MacroGrammar::SingleExpression)
+            && *status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleExpression)
     }));
 }
 
@@ -5215,10 +5397,15 @@ fn known_target_specific_macro_paths_keep_unavailability_distinct_from_unknown_i
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::Parsed(MacroGrammar::StringLiteral)
-            | MacroInputStatus::Limited(MacroInputLimit::CompilerVersion | MacroInputLimit::Target)
+        MacroInputParseResult::Parsed(MacroParserProfile::StringLiteral)
+            | MacroInputParseResult::Limited(
+                MacroInputLimit::CompilerVersion | MacroInputLimit::Target
+            )
     ));
-    if matches!(invocation.input().status(), MacroInputStatus::Limited(_)) {
+    if matches!(
+        invocation.input().status(),
+        MacroInputParseResult::Limited(_)
+    ) {
         assert!(snapshot.diagnostics().iter().any(|diagnostic| {
             diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::UnsupportedMacroInput)
         }));
@@ -5257,7 +5444,7 @@ fn no_implicit_prelude_blocks_2015_standard_macro_prelude() {
     assert_eq!(legacy_statuses.len(), 2);
     assert!(legacy_statuses
         .iter()
-        .all(|status| **status == MacroInputStatus::Unbound));
+        .all(|status| **status == MacroInputParseResult::Unbound));
 
     let modern_fixture = Fixture::new();
     modern_fixture.write(
@@ -5292,41 +5479,45 @@ fn no_implicit_prelude_blocks_2015_standard_macro_prelude() {
         })
         .collect::<Vec<_>>();
     assert!(statuses.iter().any(|(name, status)| {
-        *name == "assert" && status == &MacroInputStatus::Parsed(MacroGrammar::Assert)
+        *name == "assert" && status == &MacroInputParseResult::Parsed(MacroParserProfile::Assert)
     }));
     assert!(statuses.iter().any(|(name, status)| {
-        *name == "panic" && status == &MacroInputStatus::Parsed(MacroGrammar::Panic)
+        *name == "panic" && status == &MacroInputParseResult::Parsed(MacroParserProfile::Panic)
     }));
     assert!(statuses.iter().any(|(name, status)| {
-        *name == "env" && status == &MacroInputStatus::Parsed(MacroGrammar::Env)
+        *name == "env" && status == &MacroInputParseResult::Parsed(MacroParserProfile::Env)
     }));
     assert!(statuses.iter().any(|(name, status)| {
-        *name == "cfg_select" && status == &MacroInputStatus::Parsed(MacroGrammar::CfgSelect)
+        *name == "cfg_select"
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::CfgSelect)
     }));
     assert!(statuses.iter().any(|(name, status)| {
-        *name == "unreachable" && status == &MacroInputStatus::Parsed(MacroGrammar::Unreachable)
+        *name == "unreachable"
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Unreachable)
     }));
     for name in ["format_args", "include_str", "include_bytes", "option_env"] {
         let expected = if name == "format_args" {
-            MacroGrammar::Format
+            MacroParserProfile::Format
         } else if name == "include_str" || name == "include_bytes" {
-            MacroGrammar::SingleTrailing
+            MacroParserProfile::SingleTrailing
         } else {
-            MacroGrammar::StringLiteral
+            MacroParserProfile::StringLiteral
         };
-        assert!(statuses.iter().any(
-            |(actual, status)| *actual == name && status == &MacroInputStatus::Parsed(expected)
-        ));
+        assert!(statuses.iter().any(|(actual, status)| *actual == name
+            && status == &MacroInputParseResult::Parsed(expected)));
     }
     assert!(statuses
         .iter()
-        .any(|(name, status)| *name == "assert_eq" && status == &MacroInputStatus::Unbound));
+        .any(|(name, status)| *name == "assert_eq" && status == &MacroInputParseResult::Unbound));
+    assert!(
+        statuses
+            .iter()
+            .any(|(name, status)| *name == "debug_assert"
+                && status == &MacroInputParseResult::Unbound)
+    );
     assert!(statuses
         .iter()
-        .any(|(name, status)| *name == "debug_assert" && status == &MacroInputStatus::Unbound));
-    assert!(statuses
-        .iter()
-        .any(|(name, status)| *name == "format" && status == &MacroInputStatus::Unbound));
+        .any(|(name, status)| *name == "format" && status == &MacroInputParseResult::Unbound));
 }
 
 #[test]
@@ -5392,25 +5583,28 @@ pub fn inspect(value: Option<u8>) {
             })
             .collect::<Vec<_>>();
         assert!(statuses.iter().any(|(text, status)| {
-            text.starts_with("assert!") && status == &MacroInputStatus::Parsed(MacroGrammar::Assert)
+            text.starts_with("assert!")
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Assert)
         }));
         assert!(statuses.iter().any(|(text, status)| {
             text.starts_with("matches!")
-                && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
         }));
         assert!(statuses.iter().any(|(text, status)| {
-            text.starts_with("format!") && status == &MacroInputStatus::Parsed(MacroGrammar::Format)
+            text.starts_with("format!")
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Format)
         }));
         assert!(statuses.iter().any(|(text, status)| {
-            text.starts_with("vec!") && status == &MacroInputStatus::Parsed(MacroGrammar::Vec)
+            text.starts_with("vec!")
+                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Vec)
         }));
         for (prefix, profile) in [
-            ("std::println!", MacroGrammar::FormatLine),
-            ("std::eprintln!", MacroGrammar::FormatLine),
-            ("std::panic!", MacroGrammar::Panic),
+            ("std::println!", MacroParserProfile::FormatLine),
+            ("std::eprintln!", MacroParserProfile::FormatLine),
+            ("std::panic!", MacroParserProfile::Panic),
         ] {
             assert!(statuses.iter().any(|(text, status)| {
-                text.starts_with(prefix) && status == &MacroInputStatus::Parsed(profile)
+                text.starts_with(prefix) && status == &MacroInputParseResult::Parsed(profile)
             }));
         }
     }
@@ -5448,9 +5642,9 @@ pub fn inspect(value: Option<u8>) {
             .map(|invocation| invocation.input().status().clone())
             .expect("panic invocation");
         let expected = if edition == "2018" {
-            MacroInputStatus::Parsed(MacroGrammar::Panic)
+            MacroInputParseResult::Parsed(MacroParserProfile::Panic)
         } else {
-            MacroInputStatus::InvalidGrammar
+            MacroInputParseResult::InvalidGrammar
         };
         assert_eq!(status, expected, "edition {edition}");
     }
@@ -5501,23 +5695,24 @@ mod blocked {
         .collect::<Vec<_>>();
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("matches!(value")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("format!") && status == &MacroInputStatus::Unbound
+        text.starts_with("format!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("vec!") && status == &MacroInputStatus::Unbound
+        text.starts_with("vec!") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("matches!(value") && status == &MacroInputStatus::Unbound
+        text.starts_with("matches!(value") && status == &MacroInputParseResult::Unbound
     }));
     assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("env!") && status == &MacroInputStatus::Parsed(MacroGrammar::Env)
+        text.starts_with("env!")
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Env)
     }));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("core::matches!")
-            && status == &MacroInputStatus::Parsed(MacroGrammar::Matches)
+            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Matches)
     }));
 }
 
@@ -5574,9 +5769,12 @@ fn macro_profiles_are_isolated_per_shared_module_instance() {
     assert_eq!(std_module.file_path(), restricted_module.file_path());
     assert_eq!(
         status_for(std_module),
-        MacroInputStatus::Parsed(MacroGrammar::Format)
+        MacroInputParseResult::Parsed(MacroParserProfile::Format)
     );
-    assert_eq!(status_for(restricted_module), MacroInputStatus::Unbound);
+    assert_eq!(
+        status_for(restricted_module),
+        MacroInputParseResult::Unbound
+    );
 }
 
 #[test]
@@ -10241,7 +10439,7 @@ fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers
     assert_eq!(statuses.len(), 2);
     assert!(statuses.iter().all(|status| matches!(
         status,
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -10282,7 +10480,7 @@ fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers
         .filter_map(|node| node.macro_invocation())
         .all(|invocation| matches!(
             invocation.input().status(),
-            MacroInputStatus::ExternalDefinitionUnavailable { dependency } if dependency == "base"
+            MacroInputParseResult::ExternalDefinitionUnavailable { dependency } if dependency == "base"
         )));
 }
 
@@ -10368,14 +10566,14 @@ fn workspace_macro_matchers_use_the_provider_edition() {
     assert_eq!(invocations.len(), 2);
     assert!(matches!(
         invocations[0].input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Invalid,
             ..
         })
     ));
     assert!(matches!(
         invocations[1].input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -10446,7 +10644,7 @@ fn ambiguous_external_macro_imports_keep_their_identity_uncertain() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalIdentityUncertain { .. }
+        MacroInputParseResult::ExternalIdentityUncertain { .. }
     ));
 }
 
@@ -10531,7 +10729,7 @@ fn selected_workspace_macro_use_import_binds_the_provider_matcher() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -10649,7 +10847,7 @@ fn unknown_workspace_target_dependency_keeps_provider_matcher_uncertain() {
         .expect("external macro invocation");
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalIdentityUncertain { dependency } if dependency == "base"
+        MacroInputParseResult::ExternalIdentityUncertain { dependency } if dependency == "base"
     ));
 }
 
@@ -10787,7 +10985,7 @@ fn build_script_macro_dependencies_use_provider_host_units() {
         .expect("external macro invocation");
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -10995,7 +11193,7 @@ fn workspace_macro_reexports_resolve_through_compilation_unit_order() {
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|invocation| matches!(
         invocation.input().status(),
-        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -11088,7 +11286,7 @@ fn workspace_catalog_keeps_direct_and_reexported_macro_collisions_uncertain() {
 
     assert_eq!(
         invocation.input().status(),
-        &MacroInputStatus::ExternalIdentityUncertain {
+        &MacroInputParseResult::ExternalIdentityUncertain {
             dependency: "base".to_owned(),
         }
     );
@@ -11177,7 +11375,7 @@ fn reexport_from_an_unselected_workspace_package_stays_unavailable() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::ExternalDefinitionUnavailable { dependency } if dependency == "relay"
+        MacroInputParseResult::ExternalDefinitionUnavailable { dependency } if dependency == "relay"
     ));
 }
 
@@ -11470,27 +11668,12 @@ fn tracks_api_dependencies_by_definition_identity_with_raw_identifiers() {
 }
 
 #[test]
-fn projects_standard_macro_branches_and_resolves_their_imports_and_modules() {
-    let fixture = Fixture::new();
-    fixture.write("Cargo.toml", &package_manifest("standard_macro_branches"));
-    fixture.write(
-        "src/lib.rs",
-        r#"
-use core::cfg as enabled;
-use std::prelude::rust_2024::cfg as edition_cfg;
-use std::cfg_select as select;
-use std::include as source;
-
-select! {
-    false => { mod absent; }
-    true => { mod selected; }
-    _ => { mod skipped; }
-}
-
-#[test]
 fn cfg_macros_reject_attribute_wrappers_inside_predicate_grammar() {
     let fixture = Fixture::new();
-    fixture.write("Cargo.toml", &package_manifest("invalid_cfg_macro_wrappers"));
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("invalid_cfg_macro_wrappers"),
+    );
     fixture.write(
         "src/lib.rs",
         "pub fn inspect() { let _ = core::cfg!(cfg(unix)); let _ = core::cfg_select! { cfg(unix) => { 1 } }; }\n",
@@ -11513,16 +11696,34 @@ fn cfg_macros_reject_attribute_wrappers_inside_predicate_grammar() {
     assert_eq!(statuses.len(), 2);
     assert!(matches!(
         &statuses[0],
-        MacroInputStatus::CfgCandidate(candidate)
+        MacroInputParseResult::CfgCandidate(candidate)
             if candidate.predicate().is_none() && candidate.error_offset().is_some()
     ));
-    assert_eq!(statuses[1], MacroInputStatus::InvalidGrammar);
+    assert_eq!(statuses[1], MacroInputParseResult::InvalidGrammar);
     assert!(snapshot.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::InvalidMacroGrammar)
     }));
     assert!(snapshot.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::ParserCoverage)
     }));
+}
+
+#[test]
+fn projects_standard_macro_branches_and_resolves_their_imports_and_modules() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("standard_macro_branches"));
+    fixture.write(
+        "src/lib.rs",
+        r#"
+use core::cfg as enabled;
+use std::prelude::rust_2024::cfg as edition_cfg;
+use std::cfg_select as select;
+use std::include as source;
+
+select! {
+    false => { mod absent; }
+    true => { mod selected; }
+    _ => { mod skipped; }
 }
 
 select! {
@@ -11633,8 +11834,8 @@ fn run() {
         snapshot.diagnostics()
     );
     assert!(
-        !issues.contains(&DiagnosticKind::Analysis(AnalysisIssueKind::ParserCoverage)),
-        "{:?}",
+        issues.contains(&DiagnosticKind::Analysis(AnalysisIssueKind::ParserCoverage)),
+        "thread_local! exposes written declarations but does not add generated symbols: {:?}",
         snapshot.diagnostics()
     );
 }
@@ -11679,7 +11880,7 @@ fn stringify_macro_tokens_do_not_become_symbol_references() {
         .expect("stringify! invocation");
     assert_eq!(
         invocation.input().status(),
-        &MacroInputStatus::Parsed(MacroGrammar::Tokens)
+        &MacroInputParseResult::Parsed(MacroParserProfile::Tokens)
     );
 }
 
@@ -11724,14 +11925,15 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
     assert_eq!(calls.len(), 3);
     for call in ["core::r#try!(result)", "r#try!(result,)"] {
         assert!(calls.iter().any(|(actual, status)| {
-            *actual == call && *status == &MacroInputStatus::Parsed(MacroGrammar::SingleTrailing)
+            *actual == call
+                && *status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing)
         }));
     }
     assert!(calls.iter().any(|(call, status)| {
         *call == "r#try!(value)"
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -11790,7 +11992,7 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         name == "emit_module"
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -11800,14 +12002,14 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         name == "item_capture"
             && matches!(
                 status,
-                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
             )
     }));
     assert!(invocations.iter().any(|(name, status)| {
-        name == "no_match" && status == &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
+        name == "no_match" && status == &MacroInputParseResult::Matcher(MacroMatcherOutcome::NoArm)
     }));
     assert_eq!(
         snapshot
@@ -11889,7 +12091,7 @@ fn local_macro_textual_scope_uses_the_latest_prior_definition() {
     };
     assert_eq!(
         status_for("format!(\"before\")"),
-        &MacroInputStatus::Parsed(MacroGrammar::Format)
+        &MacroInputParseResult::Parsed(MacroParserProfile::Format)
     );
     for prefix in [
         "format!(local first)",
@@ -11900,16 +12102,16 @@ fn local_macro_textual_scope_uses_the_latest_prior_definition() {
     ] {
         assert!(matches!(
             status_for(prefix),
-            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
         ));
     }
     assert_eq!(
         status_for("format!(local shadowed)"),
-        &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
+        &MacroInputParseResult::Matcher(MacroMatcherOutcome::NoArm)
     );
     assert_eq!(
         status_for("std::format!(\"qualified\")"),
-        &MacroInputStatus::Parsed(MacroGrammar::Format)
+        &MacroInputParseResult::Parsed(MacroParserProfile::Format)
     );
 }
 
@@ -11952,10 +12154,9 @@ fn macro_use_module_and_textual_macros_follow_source_order() {
         assert!(
             matches!(
                 status,
-                Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
-                    arm_index: 0,
-                    ..
-                }))
+                Some(MacroInputParseResult::Matcher(
+                    MacroMatcherOutcome::Matched { arm_index: 0, .. }
+                ))
             ),
             "{package}: {status:?}"
         );

@@ -14,11 +14,25 @@ use serde::Deserialize;
 use serde_json::from_slice;
 use toml::{from_str, Value as TomlValue};
 
-use crate::DependencyIndex;
+use crate::{dependency_index::ResolvedPackageIdentity, DependencyIndex, FeatureSelection};
+
+#[cfg(test)]
+use serde_json::from_str as json_from_str;
+
+#[cfg(test)]
+use std::{
+    process::id as process_id,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+#[cfg(test)]
+static NEXT_METADATA_FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoDiscoveryRequest {
     manifest_path: PathBuf,
+    offline: bool,
+    feature_selection: FeatureSelection,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +80,7 @@ pub struct CargoDiscovery {
     resolver_source: CargoResolverSource,
     workspace_members: Vec<String>,
     packages: Vec<CargoPackage>,
+    feature_selection: FeatureSelection,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,7 +98,7 @@ pub enum CargoFailure {
 
 pub struct CargoProjectLoader;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct DependencyDto {
     name: String,
     #[serde(default)]
@@ -137,9 +152,67 @@ struct MetadataDto {
     packages: Vec<PackageDto>,
 }
 
+#[derive(Deserialize)]
+struct ResolutionPackageDto {
+    id: String,
+    name: String,
+    version: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<DependencyDto>,
+}
+
+#[derive(Clone, Deserialize)]
+struct ResolveDependencyKindDto {
+    kind: Option<String>,
+    target: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+struct ResolveDependencyDto {
+    name: String,
+    pkg: String,
+    #[serde(default, rename = "dep_kinds")]
+    kinds: Vec<ResolveDependencyKindDto>,
+}
+
+#[derive(Deserialize)]
+struct ResolveNodeDto {
+    id: String,
+    #[serde(default, rename = "deps")]
+    dependencies: Vec<ResolveDependencyDto>,
+}
+
+#[derive(Deserialize)]
+struct ResolveDto {
+    #[serde(default)]
+    nodes: Vec<ResolveNodeDto>,
+}
+
+#[derive(Deserialize)]
+struct ResolutionMetadataDto {
+    packages: Vec<ResolutionPackageDto>,
+    resolve: Option<ResolveDto>,
+}
+
 impl CargoDiscoveryRequest {
     pub fn new(manifest_path: PathBuf) -> Self {
-        Self { manifest_path }
+        Self {
+            manifest_path,
+            offline: false,
+            feature_selection: FeatureSelection::new(Vec::new(), false, true),
+        }
+    }
+
+    pub fn with_offline(mut self, offline: bool) -> Self {
+        self.offline = offline;
+        self
+    }
+
+    pub fn with_feature_selection(mut self, feature_selection: FeatureSelection) -> Self {
+        self.feature_selection = feature_selection;
+        self
     }
 }
 
@@ -162,6 +235,10 @@ impl CargoDiscovery {
 
     pub fn resolver_source(&self) -> CargoResolverSource {
         self.resolver_source
+    }
+
+    pub fn has_feature_selection(&self, feature_selection: &FeatureSelection) -> bool {
+        self.feature_selection == *feature_selection
     }
 
     pub fn is_workspace_root_manifest(&self) -> bool {
@@ -340,6 +417,8 @@ impl From<RenderError> for CargoFailure {
 
 impl CargoProjectLoader {
     pub fn discover(request: CargoDiscoveryRequest) -> Result<CargoDiscovery, CargoFailure> {
+        let offline = request.offline;
+        let feature_selection = request.feature_selection;
         let current_directory = match env::current_dir() {
             Ok(directory) => directory,
             Err(error) => {
@@ -394,11 +473,22 @@ impl CargoProjectLoader {
                     .with_detail(error.to_string()),
                 Err(render_error) => CargoFailure::Render(render_error),
             })?;
+        let resolved_dependencies =
+            Self::resolved_dependencies(&manifest_path, offline, &feature_selection);
         let mut packages = metadata
             .packages
             .into_iter()
             .map(CargoPackage::from)
             .collect::<Vec<_>>();
+        for package in &mut packages {
+            if let Some(resolved) = resolved_dependencies.get(&package.id) {
+                for (declaration, identity) in resolved {
+                    package
+                        .dependencies
+                        .attach_resolved_package(declaration, identity.clone());
+                }
+            }
+        }
         packages.sort_by(|left, right| {
             left.name
                 .cmp(&right.name)
@@ -416,7 +506,136 @@ impl CargoProjectLoader {
             resolver_source,
             workspace_members,
             packages,
+            feature_selection,
         })
+    }
+
+    fn resolved_dependencies(
+        manifest_path: &Path,
+        offline: bool,
+        feature_selection: &FeatureSelection,
+    ) -> BTreeMap<String, Vec<(DependencyDto, ResolvedPackageIdentity)>> {
+        let mut command = Command::new("cargo");
+        command
+            .arg("metadata")
+            .arg("--format-version")
+            .arg("1")
+            .arg("--locked")
+            .arg("--manifest-path")
+            .arg(manifest_path);
+        command.args(Self::resolution_feature_arguments(feature_selection));
+        if offline {
+            command.arg("--offline");
+        }
+        let Ok(output) = command.output() else {
+            return BTreeMap::new();
+        };
+        if !output.status.success() {
+            return BTreeMap::new();
+        }
+        let Ok(metadata) = from_slice::<ResolutionMetadataDto>(&output.stdout) else {
+            return BTreeMap::new();
+        };
+        Self::resolved_dependencies_from_metadata(metadata)
+    }
+
+    fn resolution_feature_arguments(feature_selection: &FeatureSelection) -> Vec<String> {
+        let mut arguments = Vec::new();
+        for feature in feature_selection.requested() {
+            arguments.push("--features".to_owned());
+            arguments.push(feature.clone());
+        }
+        if feature_selection.all_features() {
+            arguments.push("--all-features".to_owned());
+        }
+        if !feature_selection.default_features() {
+            arguments.push("--no-default-features".to_owned());
+        }
+        arguments
+    }
+
+    fn resolved_dependencies_from_metadata(
+        metadata: ResolutionMetadataDto,
+    ) -> BTreeMap<String, Vec<(DependencyDto, ResolvedPackageIdentity)>> {
+        let Some(resolve) = metadata.resolve.as_ref() else {
+            return BTreeMap::new();
+        };
+        let package_identities = metadata
+            .packages
+            .iter()
+            .map(|package| {
+                (
+                    package.id.clone(),
+                    ResolvedPackageIdentity::new(
+                        package.id.clone(),
+                        package.name.clone(),
+                        package.version.clone(),
+                        package.source.clone(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut resolved = BTreeMap::new();
+        for package in &metadata.packages {
+            let node_candidates = resolve
+                .nodes
+                .iter()
+                .filter(|node| node.id == package.id)
+                .collect::<Vec<_>>();
+            let [node] = node_candidates.as_slice() else {
+                continue;
+            };
+            let mut dependencies = Vec::new();
+            for declaration in &package.dependencies {
+                let candidate_edges = node
+                    .dependencies
+                    .iter()
+                    .filter(|edge| Self::edge_matches(declaration, edge))
+                    .collect::<Vec<_>>();
+                let [edge] = candidate_edges.as_slice() else {
+                    continue;
+                };
+                let declaration_matches = package
+                    .dependencies
+                    .iter()
+                    .filter(|candidate| Self::same_resolve_declaration(candidate, declaration))
+                    .count();
+                if declaration_matches != 1 {
+                    continue;
+                }
+                let Some(identity) = package_identities.get(&edge.pkg) else {
+                    continue;
+                };
+                if identity.name() != declaration.name() {
+                    continue;
+                }
+                dependencies.push((declaration.clone(), identity.clone()));
+            }
+            resolved.insert(package.id.clone(), dependencies);
+        }
+        resolved
+    }
+
+    fn edge_matches(declaration: &DependencyDto, edge: &ResolveDependencyDto) -> bool {
+        let dependency_key = declaration.rename().unwrap_or_else(|| declaration.name());
+        let normalized_dependency_key = dependency_key.replace('-', "_");
+        let normalized_package_name = declaration.name().replace('-', "_");
+        (edge.name == dependency_key
+            || edge.name == declaration.name()
+            || edge.name == normalized_dependency_key
+            || edge.name == normalized_package_name)
+            && edge.kinds.iter().any(|kind| {
+                kind.kind.as_deref().unwrap_or("normal") == declaration.kind().unwrap_or("normal")
+                    && kind.target.as_deref() == declaration.target()
+            })
+    }
+
+    fn same_resolve_declaration(left: &DependencyDto, right: &DependencyDto) -> bool {
+        left.name() == right.name()
+            && left.rename().unwrap_or_else(|| left.name())
+                == right.rename().unwrap_or_else(|| right.name())
+            && left.kind().unwrap_or("normal") == right.kind().unwrap_or("normal")
+            && left.target() == right.target()
     }
 
     fn workspace_resolver(
@@ -589,4 +808,297 @@ impl DependencyDto {
     pub(crate) fn features(&self) -> &[String] {
         &self.features
     }
+}
+
+#[cfg(test)]
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+#[cfg(test)]
+#[test]
+fn resolution_metadata_arguments_follow_the_cargo_feature_selection() {
+    let selection = FeatureSelection::new(
+        vec!["workspace/optional_macro".to_owned(), "logging".to_owned()],
+        true,
+        false,
+    );
+
+    assert_eq!(
+        CargoProjectLoader::resolution_feature_arguments(&selection),
+        [
+            "--features",
+            "workspace/optional_macro",
+            "--features",
+            "logging",
+            "--all-features",
+            "--no-default-features",
+        ]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn resolved_metadata_uses_features_to_attach_optional_dependency_identity() {
+    let fixture_id = NEXT_METADATA_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+    let root = env::temp_dir().join(format!(
+        "cargo-cop-metadata-features-{}-{fixture_id}",
+        process_id()
+    ));
+    let optional_root = root.join("optional-macro");
+    fs::create_dir_all(root.join("src")).expect("root source directory");
+    fs::create_dir_all(optional_root.join("src")).expect("optional source directory");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"feature-root\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"optional-macro\"]\nresolver = \"2\"\n\n[dependencies]\noptional-macro = { path = \"optional-macro\", optional = true }\n\n[features]\nactivate-optional = [\"dep:optional-macro\"]\n",
+    )
+    .expect("root manifest");
+    fs::write(root.join("src/lib.rs"), "").expect("root library source");
+    fs::write(
+        optional_root.join("Cargo.toml"),
+        "[package]\nname = \"optional-macro\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("optional manifest");
+    fs::write(optional_root.join("src/lib.rs"), "").expect("optional library source");
+
+    let lock_status = Command::new("cargo")
+        .arg("generate-lockfile")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(root.join("Cargo.toml"))
+        .status()
+        .expect("cargo generate-lockfile runs");
+    assert!(
+        lock_status.success(),
+        "fixture lockfile generation succeeds"
+    );
+
+    let inactive = CargoProjectLoader::discover(
+        CargoDiscoveryRequest::new(root.join("Cargo.toml")).with_offline(true),
+    )
+    .expect("metadata without optional feature resolves");
+    let inactive_dependency = inactive
+        .packages()
+        .iter()
+        .find(|package| package.name() == "feature-root")
+        .expect("root package")
+        .dependencies()
+        .find_rust_name("optional_macro");
+    assert_eq!(inactive_dependency.len(), 1);
+    assert!(inactive_dependency[0].resolved_package().is_none());
+
+    let active = CargoProjectLoader::discover(
+        CargoDiscoveryRequest::new(root.join("Cargo.toml"))
+            .with_offline(true)
+            .with_feature_selection(FeatureSelection::new(
+                vec!["activate-optional".to_owned()],
+                false,
+                true,
+            )),
+    )
+    .expect("metadata with optional feature resolves");
+    let active_dependency = active
+        .packages()
+        .iter()
+        .find(|package| package.name() == "feature-root")
+        .expect("root package")
+        .dependencies()
+        .find_rust_name("optional_macro");
+    assert_eq!(active_dependency.len(), 1);
+    assert_eq!(
+        active_dependency[0]
+            .resolved_package()
+            .expect("optional package identity")
+            .name(),
+        "optional-macro"
+    );
+
+    let all_features = CargoProjectLoader::discover(
+        CargoDiscoveryRequest::new(root.join("Cargo.toml"))
+            .with_offline(true)
+            .with_feature_selection(FeatureSelection::new(Vec::new(), true, true)),
+    )
+    .expect("metadata with all features resolves");
+    let all_features_dependency = all_features
+        .packages()
+        .iter()
+        .find(|package| package.name() == "feature-root")
+        .expect("root package")
+        .dependencies()
+        .find_rust_name("optional_macro");
+    assert_eq!(all_features_dependency.len(), 1);
+    assert_eq!(
+        all_features_dependency[0]
+            .resolved_package()
+            .expect("optional package identity with all features")
+            .name(),
+        "optional-macro"
+    );
+
+    fs::remove_dir_all(root).expect("remove metadata fixture");
+}
+
+#[cfg(test)]
+fn resolved_metadata() -> ResolutionMetadataDto {
+    json_from_str(
+        r#"{
+          "packages": [
+            {
+              "id": "root 0.1.0 (path+file:///workspace)",
+              "name": "root",
+              "version": "0.1.0",
+              "dependencies": [
+                {"name":"serde_json","rename":"json","kind":null,"target":null},
+                {"name":"log","kind":null,"target":"cfg(unix)"},
+                {"name":"log","kind":null,"target":"cfg(windows)"}
+              ]
+            },
+            {
+              "id": "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
+              "name": "serde_json",
+              "version": "1.0.154",
+              "source": "registry+https://github.com/rust-lang/crates.io-index",
+              "dependencies": []
+            },
+            {
+              "id": "log 0.4.35 (registry+https://github.com/rust-lang/crates.io-index)",
+              "name": "log",
+              "version": "0.4.35",
+              "source": "registry+https://github.com/rust-lang/crates.io-index",
+              "dependencies": []
+            },
+            {
+              "id": "log 0.4.35 (git+https://example.invalid/log)",
+              "name": "log",
+              "version": "0.4.35",
+              "source": "git+https://example.invalid/log",
+              "dependencies": []
+            }
+          ],
+          "resolve": {
+            "nodes": [{
+              "id": "root 0.1.0 (path+file:///workspace)",
+              "deps": [
+                {"name":"json","pkg":"serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null,"target":null}]},
+                {"name":"log","pkg":"log 0.4.35 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null,"target":"cfg(unix)"}]},
+                {"name":"log","pkg":"log 0.4.35 (git+https://example.invalid/log)","dep_kinds":[{"kind":null,"target":"cfg(windows)"}]}
+              ]
+            }]
+          }
+        }"#,
+    )
+    .expect("fixture metadata is valid")
+}
+
+#[cfg(test)]
+#[test]
+fn resolved_edges_keep_package_source_and_target_identity() {
+    let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(resolved_metadata());
+    let dependencies = resolved
+        .get("root 0.1.0 (path+file:///workspace)")
+        .expect("root dependency identities");
+    let base = json_from_str::<MetadataDto>(
+        r#"{
+          "workspace_root":"/workspace",
+          "workspace_members":["root 0.1.0 (path+file:///workspace)"],
+          "packages":[{
+            "id":"root 0.1.0 (path+file:///workspace)",
+            "name":"root","version":"0.1.0","manifest_path":"/workspace/Cargo.toml",
+            "targets":[],
+            "dependencies":[
+              {"name":"serde_json","rename":"json"},
+              {"name":"log","target":"cfg(unix)"},
+              {"name":"log","target":"cfg(windows)"}
+            ]
+          }]
+        }"#,
+    )
+    .expect("base metadata is valid");
+    let mut index =
+        DependencyIndex::from_metadata(base.packages.into_iter().next().unwrap().dependencies);
+    for (declaration, identity) in dependencies {
+        index.attach_resolved_package(declaration, identity.clone());
+    }
+
+    let json = index.find_rust_name("json");
+    assert_eq!(json.len(), 1);
+    assert_eq!(json[0].resolved_package().unwrap().name(), "serde_json");
+    assert_eq!(json[0].resolved_package().unwrap().version(), "1.0.154");
+    assert_eq!(json[0].resolved_package().unwrap().source(), Some(REGISTRY));
+    assert_eq!(
+        json[0].resolved_package().unwrap().id(),
+        dependencies[0].1.id()
+    );
+
+    let log = index.find_rust_name("log");
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].resolved_package().unwrap().source(), Some(REGISTRY));
+    assert_eq!(
+        log[1].resolved_package().unwrap().source(),
+        Some("git+https://example.invalid/log")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn aggregated_resolve_edge_kinds_bind_each_declaration_to_the_shared_package() {
+    let mut metadata = resolved_metadata();
+    let root = metadata
+        .packages
+        .iter_mut()
+        .find(|package| package.name == "root")
+        .expect("root package");
+    let mut unix_json = root.dependencies[0].clone();
+    unix_json.target = Some("cfg(unix)".to_owned());
+    root.dependencies.push(unix_json);
+    let root_id = root.id.clone();
+    let root_node = metadata
+        .resolve
+        .as_mut()
+        .expect("resolve graph")
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == root_id)
+        .expect("root resolve node");
+    let json_edge = root_node
+        .dependencies
+        .iter_mut()
+        .find(|edge| edge.name == "json")
+        .expect("serde_json dependency edge");
+    json_edge.kinds.push(ResolveDependencyKindDto {
+        kind: None,
+        target: Some("cfg(unix)".to_owned()),
+    });
+
+    let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
+    let json = resolved[&root_id]
+        .iter()
+        .filter(|(declaration, _)| declaration.name() == "serde_json")
+        .collect::<Vec<_>>();
+
+    assert_eq!(json.len(), 2);
+    assert_eq!(json[0].1, json[1].1);
+    assert_eq!(json[0].1.name(), "serde_json");
+}
+
+#[cfg(test)]
+#[test]
+fn ambiguous_resolve_edges_do_not_guess_a_package() {
+    let mut metadata = resolved_metadata();
+    let root = metadata
+        .packages
+        .iter_mut()
+        .find(|package| package.name == "root")
+        .expect("root package");
+    root.dependencies.truncate(1);
+    let resolve = metadata.resolve.as_mut().expect("resolve graph");
+    let root_node = resolve
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == root.id)
+        .expect("root node");
+    root_node
+        .dependencies
+        .push(root_node.dependencies[0].clone());
+
+    let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
+    assert!(resolved["root 0.1.0 (path+file:///workspace)"].is_empty());
 }

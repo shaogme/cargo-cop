@@ -23,12 +23,21 @@ pub enum WorkspaceDependencyProvider {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPackageIdentity {
+    id: String,
+    name: String,
+    version: String,
+    source: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoDependency {
     declaration_id: String,
     dependency_key: String,
     rust_name: String,
     package_name: String,
     source: Option<String>,
+    resolved_package: Option<ResolvedPackageIdentity>,
     package_path: Option<PathBuf>,
     workspace_provider: WorkspaceDependencyProvider,
     kind: DependencyKind,
@@ -55,6 +64,7 @@ impl CargoDependency {
             rust_name: crate_name.to_owned(),
             package_name: package_name.to_owned(),
             source: None,
+            resolved_package: None,
             package_path: None,
             workspace_provider: WorkspaceDependencyProvider::Selected {
                 package_id: package_id.to_owned(),
@@ -87,6 +97,10 @@ impl CargoDependency {
         self.source.as_deref()
     }
 
+    pub fn resolved_package(&self) -> Option<&ResolvedPackageIdentity> {
+        self.resolved_package.as_ref()
+    }
+
     pub fn workspace_provider(&self) -> &WorkspaceDependencyProvider {
         &self.workspace_provider
     }
@@ -113,6 +127,33 @@ impl CargoDependency {
 
     pub fn features(&self) -> &[String] {
         &self.features
+    }
+}
+
+impl ResolvedPackageIdentity {
+    pub(crate) fn new(id: String, name: String, version: String, source: Option<String>) -> Self {
+        Self {
+            id,
+            name,
+            version,
+            source,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 }
 
@@ -169,6 +210,7 @@ impl DependencyIndex {
                     rust_name,
                     package_name: dependency.name().to_owned(),
                     source: dependency.source().map(str::to_owned),
+                    resolved_package: None,
                     package_path: dependency.path().map(PathBuf::from),
                     workspace_provider: WorkspaceDependencyProvider::Unknown,
                     kind,
@@ -181,6 +223,36 @@ impl DependencyIndex {
             .collect::<Vec<_>>();
         dependencies.sort_by(compare_dependencies);
         Self { dependencies }
+    }
+
+    pub(crate) fn attach_resolved_package(
+        &mut self,
+        declaration: &DependencyDto,
+        identity: ResolvedPackageIdentity,
+    ) {
+        let dependency_key = declaration.rename().unwrap_or_else(|| declaration.name());
+        let kind = match declaration.kind().unwrap_or("normal") {
+            "normal" => DependencyKind::Normal,
+            "build" => DependencyKind::Build,
+            "dev" => DependencyKind::Development,
+            other => DependencyKind::Other(other.to_owned()),
+        };
+        let declaration_id = dependency_declaration_id(
+            dependency_key,
+            &kind,
+            declaration.target(),
+            declaration.name(),
+        );
+        let matches = self
+            .dependencies
+            .iter_mut()
+            .filter(|dependency| dependency.declaration_id == declaration_id)
+            .collect::<Vec<_>>();
+        if matches.len() == 1 {
+            if let Some(dependency) = matches.into_iter().next() {
+                dependency.resolved_package = Some(identity);
+            }
+        }
     }
 
     pub(crate) fn resolve_workspace_providers(

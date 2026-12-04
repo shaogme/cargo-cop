@@ -20,7 +20,7 @@ use crate::{
         ParseIssueKind, ParseOutput, ParseOutputParts, SyntaxNode, SyntaxNodeKind,
     },
     recovery::Recovery,
-    MacroInputBinding, RustEdition, RustLexer, SourceFile,
+    MacroProfileBinding, RustEdition, RustLexer, SourceFile,
 };
 
 use self::items::{Parser, ParserInput};
@@ -31,7 +31,7 @@ use self::items::{Parser, ParserInput};
 /// Without bindings, macro inputs are retained as opaque token trees.
 pub struct ParseOptions {
     edition: String,
-    macro_profiles: Vec<MacroInputBinding>,
+    macro_profiles: Vec<MacroProfileBinding>,
 }
 
 impl ParseOptions {
@@ -44,7 +44,7 @@ impl ParseOptions {
     }
 
     /// Attach identity-resolved macro profiles to the calls at these source ranges.
-    pub fn with_macro_input_bindings(mut self, bindings: Vec<MacroInputBinding>) -> Self {
+    pub fn with_macro_input_bindings(mut self, bindings: Vec<MacroProfileBinding>) -> Self {
         self.macro_profiles = bindings;
         self
     }
