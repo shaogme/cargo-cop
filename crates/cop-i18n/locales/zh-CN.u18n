@@ -136,6 +136,7 @@ message cargo.operation_error = "处理 Cargo 配置 {path} 失败";
 message cargo.workspace_conflict = "--workspace 不能与 --package 同时使用";
 message cargo.target_cfg_missing = "缺少 target {target} 的 cfg 信息";
 message cargo.feature_context_missing = "缺少 package {package} 的 feature 上下文";
+message cargo.compilation_plan_cycle = "workspace 编译单元计划中存在依赖环";
 message cargo.no_scan_packages = "manifest 未匹配到可扫描的 workspace package";
 message cargo.package_not_found = "workspace 中不存在 package {name}";
 message cargo.package_ambiguous = "package 名称 {name} 不唯一，请拆分 workspace 或明确 package 名";

@@ -91,7 +91,12 @@ impl MacroAvailability {
                                 alias.as_deref().or(name.as_deref()) == Some(root)
                                     && !name.as_deref().is_some_and(|name| {
                                         name == root
-                                            || module.macro_dependency_package(root) == Some(name)
+                                            || module
+                                                .workspace_macro_dependencies_for_alias(root)
+                                                .iter()
+                                                .any(|dependency| {
+                                                    dependency.dependency.package_name() == name
+                                                })
                                     })
                             }
                             Some(ItemSyntaxKind::Use) => true,

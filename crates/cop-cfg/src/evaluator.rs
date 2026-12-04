@@ -6,6 +6,7 @@ use crate::{CfgCondition, CfgExpression};
 pub struct CfgValue {
     name: String,
     value: Option<String>,
+    known: bool,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -38,6 +39,15 @@ impl CfgValue {
         Self {
             name: name.into(),
             value,
+            known: true,
+        }
+    }
+
+    pub fn unknown(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: None,
+            known: false,
         }
     }
 
@@ -240,9 +250,16 @@ impl<'context, 'values> CfgEvaluator<'context, 'values> {
             .context
             .values()
             .iter()
-            .any(|value| value.name() == name && value.value() == expected)
+            .any(|value| value.known && value.name() == name && value.value() == expected)
         {
             CfgDecision::True
+        } else if self
+            .context
+            .values()
+            .iter()
+            .any(|value| !value.known && value.name() == name)
+        {
+            CfgDecision::Unknown
         } else {
             CfgDecision::False
         }

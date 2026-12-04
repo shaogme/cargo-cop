@@ -7,9 +7,9 @@ use self::fragments::{FragmentInput, MacroFragmentParser};
 use super::matcher_definition::{MatcherDefinitionParser, ParsedMatcher};
 use crate::{
     ast::{
-        LocalMacroMatch, MacroCapture, MacroCaptureCoverage, MacroCaptureOccurrence,
-        MacroDefinitionArm, MacroDefinitionId, MacroFragmentSpecifier, MacroMatcherElement,
-        MacroRepetitionOperator, MacroTokenTree,
+        MacroCapture, MacroCaptureCoverage, MacroCaptureOccurrence, MacroDefinitionArm,
+        MacroFragmentSpecifier, MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator,
+        MacroTokenTree,
     },
     Delimiter, RustEdition, SourceFile, Token, TokenKind,
 };
@@ -58,7 +58,6 @@ struct MatchState<'a> {
 }
 
 pub(super) struct MatcherInvocation<'a> {
-    pub(super) definition: MacroDefinitionId,
     pub(super) arms: &'a [MacroDefinitionArm],
     pub(super) trees: &'a [MacroTokenTree],
     pub(super) source: &'a SourceFile,
@@ -79,9 +78,8 @@ impl LocalMatcher {
         MatcherDefinitionParser::parse(tokens, start, end, edition)
     }
 
-    pub(super) fn match_arms(invocation: MatcherInvocation<'_>) -> LocalMacroMatch {
+    pub(super) fn match_arms(invocation: MatcherInvocation<'_>) -> MacroMatcherOutcome {
         let MatcherInvocation {
-            definition,
             arms,
             trees,
             source,
@@ -113,30 +111,29 @@ impl LocalMatcher {
                             MacroCapture::new(name, capture.fragment, capture.occurrences)
                         })
                         .collect();
-                    return LocalMacroMatch::Matched {
-                        definition,
+                    return MacroMatcherOutcome::Matched {
                         arm_index,
                         captures,
                         capture_coverage: MacroCaptureCoverage::Complete,
                     };
                 }
                 SequenceResult::Matched(_) | SequenceResult::Mismatch => {}
-                SequenceResult::Ambiguous => return LocalMacroMatch::Ambiguous,
+                SequenceResult::Ambiguous => return MacroMatcherOutcome::Ambiguous,
                 SequenceResult::Unsupported {
                     name,
                     fragment,
                     bounds,
                 } => {
-                    return LocalMacroMatch::MatcherLimited {
+                    return MacroMatcherOutcome::MatcherLimited {
                         name,
                         fragment,
                         bounds,
                     };
                 }
-                SequenceResult::BudgetExceeded => return LocalMacroMatch::BudgetExceeded,
+                SequenceResult::BudgetExceeded => return MacroMatcherOutcome::BudgetExceeded,
             }
         }
-        LocalMacroMatch::NoArm
+        MacroMatcherOutcome::NoArm
     }
 
     fn match_sequence(

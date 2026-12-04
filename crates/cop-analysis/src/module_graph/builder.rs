@@ -1,3 +1,5 @@
+mod dependencies;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -6,13 +8,14 @@ use std::{
     sync::Arc,
 };
 
-use cop_cargo::{DependencyKind, SelectedPackage, TargetContext};
+use cop_cargo::{SelectedPackage, TargetContext, WorkspaceCompilationPlan};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity};
 use cop_syntax::{
     ItemSyntaxKind, ParseOptions, ParseOutput, RustParser, SourceFile, SyntaxNode, SyntaxNodeKind,
 };
 
+use self::dependencies::DependencyContext;
 use super::{
     issue_reporter::GraphIssueReporter,
     lint_attributes::LintAttributeCollector,
@@ -23,18 +26,20 @@ use super::{
     },
 };
 use crate::{
-    cfg_eval::{CfgDecision, CfgEvaluator},
-    macro_resolver::{MacroResolver, MacroResolverCatalog},
-    ConfiguredAst, ResolvedMacroInput,
+    cfg_eval::CfgDecision,
+    macro_resolver::{MacroResolver, MacroResolverCatalog, WorkspaceMacroDependency},
+    ConfiguredAst, ResolvedMacroInput, WorkspaceMacroCatalog,
 };
 
 pub(super) struct GraphBuilder<'a> {
     package: &'a SelectedPackage,
     target: &'a TargetContext,
+    workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
     context_index: usize,
     nodes: Vec<ModuleNode>,
     issues: GraphIssueReporter<'a>,
     macro_dependency_packages: BTreeMap<String, String>,
+    workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
     parsed: BTreeMap<PathBuf, Arc<ParseOutput>>,
     configured: BTreeMap<usize, ConfiguredAst>,
     active_files: BTreeSet<PathBuf>,
@@ -42,55 +47,24 @@ pub(super) struct GraphBuilder<'a> {
     source_instances: BTreeMap<(usize, usize), usize>,
 }
 
-fn macro_dependency_packages(
-    package: &SelectedPackage,
-    target: &TargetContext,
-) -> BTreeMap<String, String> {
-    let evaluator = CfgEvaluator::new(target);
-    let build_script = target.kind().iter().any(|kind| kind == "custom-build");
-    package
-        .dependencies()
-        .dependencies()
-        .iter()
-        .filter(|dependency| {
-            let active_kind = match dependency.kind() {
-                DependencyKind::Normal => !build_script,
-                DependencyKind::Development => target.cfg_test(),
-                DependencyKind::Build => build_script,
-                DependencyKind::Other(_) => false,
-            };
-            active_kind
-                && (!dependency.is_optional()
-                    || target
-                        .features()
-                        .activated_dependencies()
-                        .contains(dependency.dependency_key()))
-                && dependency.target_condition().is_none_or(|condition| {
-                    evaluator.dependency_condition(condition) == CfgDecision::True
-                })
-        })
-        .map(|dependency| {
-            (
-                dependency.rust_name().to_owned(),
-                dependency.package_name().to_owned(),
-            )
-        })
-        .collect()
-}
-
 impl<'a> GraphBuilder<'a> {
     pub(super) fn build_graph(
         package: &'a SelectedPackage,
         target: &'a TargetContext,
         context_index: usize,
+        workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
+        compilation_plan: Option<&'a WorkspaceCompilationPlan>,
     ) -> Result<(Vec<ModuleNode>, Vec<Diagnostic>), RenderError> {
+        let dependency_context = DependencyContext::new(package, target, compilation_plan);
         Self {
             package,
             target,
+            workspace_macro_catalog,
             context_index,
             nodes: Vec::new(),
             issues: GraphIssueReporter::new(package, target),
-            macro_dependency_packages: macro_dependency_packages(package, target),
+            macro_dependency_packages: dependency_context.macro_dependency_packages().clone(),
+            workspace_macro_dependencies: dependency_context.workspace_macro_dependencies().clone(),
             parsed: BTreeMap::new(),
             configured: BTreeMap::new(),
             active_files: BTreeSet::new(),
@@ -253,6 +227,7 @@ impl<'a> GraphBuilder<'a> {
             source_instance: scope.source_instance,
             parent_source_instance: scope.parent_source_instance,
             macro_dependency_packages: self.macro_dependency_packages.clone(),
+            workspace_macro_dependencies: self.workspace_macro_dependencies.clone(),
             module_dir: scope.module_dir,
             crate_root: scope.is_root,
             inline: scope.is_inline,
@@ -573,6 +548,7 @@ impl<'a> GraphBuilder<'a> {
                     &self.nodes,
                     &catalog,
                     self.target,
+                    self.workspace_macro_catalog,
                 );
                 (*instance, bindings)
             })

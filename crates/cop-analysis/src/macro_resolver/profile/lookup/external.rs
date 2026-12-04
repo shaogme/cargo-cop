@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use cop_cargo::{DependencyKind, WorkspaceDependencyProvider};
 use cop_syntax::{
     AstNodeId, AttributeMeta, AttributeMetaArgument, AttributeMetaKind, ItemSyntaxKind,
     MacroInvocation,
@@ -41,13 +42,17 @@ impl ExternalMacroResolver {
         let qualified = segments.len() > 1 || invocation.path().has_leading_colon();
         if qualified {
             let root = segments.first()?;
-            let dependency =
+            let (dependency, dependency_uncertain) =
                 Self::dependency_for_root(context, scope_chain, root, &mut BTreeSet::new())?;
             let canonical_path = Self::canonical_path(&dependency, &segments);
-            return Some(ExternalMacroIdentity {
-                dependency,
+            let mut identity = Self::identity_for_dependency(
+                context,
+                &dependency,
                 canonical_path,
-            });
+                segments.iter().skip(1).cloned().collect(),
+            );
+            identity.identity_uncertain |= dependency_uncertain;
+            return Some(identity);
         }
         let name = segments.first()?;
         let mut candidates = Vec::new();
@@ -84,8 +89,12 @@ impl ExternalMacroResolver {
         scope_chain: &[AstNodeId],
         invocation_name: &str,
     ) -> Option<ExternalMacroIdentity> {
+        let availability = MacroAvailability::availability(context, usage.node_id);
+        if availability == CfgDecision::False {
+            return None;
+        }
         let path = usage.path.as_deref()?;
-        let dependency =
+        let (dependency, dependency_uncertain) =
             Self::dependency_for_path(context, scope_chain, path, &mut BTreeSet::new())?;
         let path = path
             .iter()
@@ -95,15 +104,24 @@ impl ExternalMacroResolver {
         let canonical_path = if usage.is_glob {
             Self::canonical_path(
                 &dependency,
-                &[path, vec![invocation_name.to_owned()]].concat(),
+                &[path.clone(), vec![invocation_name.to_owned()]].concat(),
             )
         } else {
             Self::canonical_path(&dependency, &path)
         };
-        Some(ExternalMacroIdentity {
-            dependency,
-            canonical_path,
-        })
+        let requested_path = if usage.is_glob {
+            [
+                path.iter().skip(1).cloned().collect::<Vec<_>>(),
+                vec![invocation_name.to_owned()],
+            ]
+            .concat()
+        } else {
+            path.into_iter().skip(1).collect()
+        };
+        let mut identity =
+            Self::identity_for_dependency(context, &dependency, canonical_path, requested_path);
+        identity.identity_uncertain |= availability != CfgDecision::True || dependency_uncertain;
+        Some(identity)
     }
 
     fn macro_use_identity(
@@ -163,18 +181,16 @@ impl ExternalMacroResolver {
                 .iter()
                 .filter(|item| item.kind == IndexedMacroUseKind::ExternCrate)
             {
-                if MacroAvailability::availability(context, imported.node_id) == CfgDecision::False
-                {
+                let availability = MacroAvailability::availability(context, imported.node_id);
+                if availability == CfgDecision::False {
                     continue;
                 }
                 let Some(configured) = context.configured_ast.node(imported.node_id) else {
                     continue;
                 };
-                if !configured
-                    .attribute_evaluation()
-                    .has_active_attribute("macro_use")
-                    || !Self::macro_use_attribute_selects(context, configured, name)
-                {
+                let macro_use_decision =
+                    Self::macro_use_attribute_decision(context, configured, name);
+                if macro_use_decision == CfgDecision::False {
                     continue;
                 }
                 let Some(node) = context.output.node(imported.node_id) else {
@@ -182,28 +198,38 @@ impl ExternalMacroResolver {
                 };
                 let Some(ItemSyntaxKind::ExternCrate {
                     name: Some(crate_name),
-                    ..
+                    alias,
                 }) = node.item_syntax().map(|item| item.kind())
                 else {
                     continue;
                 };
-                let Some(dependency) = context.module.macro_dependency_package(crate_name) else {
+                let crate_root = alias.as_deref().unwrap_or(crate_name);
+                if context
+                    .module
+                    .workspace_macro_dependencies_for_alias(crate_root)
+                    .is_empty()
+                {
                     continue;
-                };
-                candidates.push(ExternalMacroIdentity {
-                    dependency: dependency.to_owned(),
-                    canonical_path: format!("external::{dependency}::{name}"),
-                });
+                }
+                let mut identity = Self::identity_for_dependency(
+                    context,
+                    crate_root,
+                    format!("external::{crate_root}::{name}"),
+                    vec![name.to_owned()],
+                );
+                identity.identity_uncertain |=
+                    availability != CfgDecision::True || macro_use_decision != CfgDecision::True;
+                candidates.push(identity);
             }
         }
         Self::unique_identity(candidates)
     }
 
-    fn macro_use_attribute_selects(
+    fn macro_use_attribute_decision(
         context: MacroLookupContext<'_>,
         configured: &ConfiguredNode,
         name: &str,
-    ) -> bool {
+    ) -> CfgDecision {
         let evaluator = CfgEvaluator::new(context.target);
         configured
             .attributes()
@@ -212,7 +238,6 @@ impl ExternalMacroResolver {
                 Self::macro_use_meta_decision(attribute.meta(), name, &evaluator, 0)
             })
             .fold(CfgDecision::False, CfgDecision::or)
-            != CfgDecision::False
     }
 
     fn macro_use_meta_decision(
@@ -278,7 +303,7 @@ impl ExternalMacroResolver {
         scope_chain: &[AstNodeId],
         path: &[String],
         visited: &mut BTreeSet<String>,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let root = path.iter().find(|segment| segment.as_str() != "::")?;
         Self::dependency_for_root(context, scope_chain, root, visited)
     }
@@ -288,7 +313,7 @@ impl ExternalMacroResolver {
         scope_chain: &[AstNodeId],
         root: &str,
         visited: &mut BTreeSet<String>,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         if !visited.insert(root.to_owned()) {
             return None;
         }
@@ -301,7 +326,8 @@ impl ExternalMacroResolver {
             };
             let mut candidates = Vec::new();
             for shadow in shadows {
-                if MacroAvailability::availability(context, *shadow) == CfgDecision::False {
+                let availability = MacroAvailability::availability(context, *shadow);
+                if availability == CfgDecision::False {
                     continue;
                 }
                 let node = context.output.node(*shadow)?;
@@ -310,11 +336,15 @@ impl ExternalMacroResolver {
                         name: Some(crate_name),
                         alias,
                     }) if alias.as_deref().unwrap_or(crate_name) == root => {
-                        let dependency = context
+                        let alias = alias.as_deref().unwrap_or(crate_name);
+                        if context
                             .module
-                            .macro_dependency_package(crate_name)?
-                            .to_owned();
-                        candidates.push(dependency);
+                            .workspace_macro_dependencies_for_alias(alias)
+                            .is_empty()
+                        {
+                            return None;
+                        }
+                        candidates.push((alias.to_owned(), availability != CfgDecision::True));
                     }
                     Some(ItemSyntaxKind::Use) => {
                         let usage = entries
@@ -323,44 +353,119 @@ impl ExternalMacroResolver {
                             .iter()
                             .find(|usage| usage.node_id == *shadow)?;
                         let mut candidate_visited = visited.clone();
-                        candidates.push(Self::dependency_for_path(
+                        let (dependency, dependency_uncertain) = Self::dependency_for_path(
                             context,
                             scope_chain,
                             usage.path.as_deref()?,
                             &mut candidate_visited,
-                        )?);
+                        )?;
+                        candidates.push((
+                            dependency,
+                            availability != CfgDecision::True || dependency_uncertain,
+                        ));
                     }
                     _ => return None,
                 }
             }
             return Self::unique_dependency(candidates);
         }
-        context
+        (!context
             .module
-            .macro_dependency_package(root)
-            .map(str::to_owned)
+            .workspace_macro_dependencies_for_alias(root)
+            .is_empty())
+        .then(|| (root.to_owned(), false))
     }
 
-    fn unique_dependency(candidates: Vec<String>) -> Option<String> {
-        let first = candidates.first()?.clone();
+    fn unique_dependency(candidates: Vec<(String, bool)>) -> Option<(String, bool)> {
+        let (first, _) = candidates.first()?;
         candidates
             .iter()
-            .all(|candidate| candidate == &first)
-            .then_some(first)
+            .all(|(candidate, _)| candidate == first)
+            .then(|| {
+                (
+                    first.clone(),
+                    candidates.iter().any(|(_, uncertain)| *uncertain),
+                )
+            })
     }
 
     fn unique_identity(candidates: Vec<ExternalMacroIdentity>) -> Option<ExternalMacroIdentity> {
-        let first = candidates.first()?;
-        candidates
-            .iter()
-            .all(|candidate| {
-                candidate.dependency == first.dependency
-                    && candidate.canonical_path == first.canonical_path
+        let first = candidates.first()?.clone();
+        let candidates_are_equal = candidates.iter().all(|candidate| candidate == &first);
+        Some(ExternalMacroIdentity {
+            identity_uncertain: first.identity_uncertain || !candidates_are_equal,
+            ..first
+        })
+    }
+
+    fn identity_for_dependency(
+        context: MacroLookupContext<'_>,
+        dependency_name: &str,
+        canonical_path: String,
+        requested_path: Vec<String>,
+    ) -> ExternalMacroIdentity {
+        let candidates = context
+            .module
+            .workspace_macro_dependency_entries()
+            .filter(|candidate| candidate.dependency.rust_name() == dependency_name)
+            .collect::<Vec<_>>();
+        let first = candidates.first().copied();
+        let package_name = first.map_or_else(
+            || dependency_name.to_owned(),
+            |candidate| candidate.dependency.package_name().to_owned(),
+        );
+        let provider = first.map_or(WorkspaceDependencyProvider::Unknown, |candidate| {
+            candidate.provider.clone()
+        });
+        let dependency_declaration_id = if candidates.len() == 1 {
+            first.map(|candidate| candidate.dependency.declaration_id().to_owned())
+        } else {
+            None
+        };
+        let dependency_key = if candidates.len() == 1 {
+            first.map(|candidate| candidate.dependency.dependency_key().to_owned())
+        } else {
+            None
+        };
+        let dependency_kind = first.map_or_else(
+            || DependencyKind::Other("unknown".to_owned()),
+            |candidate| candidate.dependency.kind().clone(),
+        );
+        let target_condition =
+            first.map_or(CfgDecision::Unknown, |candidate| candidate.target_condition);
+        let provider_compilation_unit_id =
+            first.and_then(|candidate| candidate.provider_compilation_unit_id.clone());
+        let candidates_have_one_provider = first.is_some_and(|first| {
+            candidates.iter().all(|candidate| {
+                candidate.provider == first.provider
+                    && candidate.target_condition == CfgDecision::True
+                    && candidate.provider_compilation_unit_id == first.provider_compilation_unit_id
+                    && candidate.dependency.package_name() == first.dependency.package_name()
+                    && candidate.dependency.source() == first.dependency.source()
+                    && candidate.dependency.package_path() == first.dependency.package_path()
             })
-            .then(|| ExternalMacroIdentity {
-                dependency: first.dependency.clone(),
-                canonical_path: first.canonical_path.clone(),
-            })
+        });
+        let identity_uncertain = !candidates_have_one_provider
+            || target_condition == CfgDecision::Unknown
+            || provider == WorkspaceDependencyProvider::Unknown
+            || first.is_some_and(|candidate| {
+                candidate.has_compilation_plan
+                    && matches!(&provider, WorkspaceDependencyProvider::Selected { .. })
+                    && provider_compilation_unit_id.is_none()
+            });
+        ExternalMacroIdentity {
+            dependency: package_name,
+            dependency_alias: dependency_name.to_owned(),
+            dependency_declaration_id,
+            dependency_key,
+            canonical_path,
+            provider,
+            target_condition,
+            dependency_kind,
+            identity_uncertain,
+            requested_path,
+            provider_compilation_unit_id,
+        }
     }
 
     fn canonical_path(dependency: &str, path: &[String]) -> String {
@@ -369,5 +474,43 @@ impl ExternalMacroResolver {
 
     fn normalize(name: &str) -> &str {
         name.strip_prefix("r#").unwrap_or(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cop_cargo::{DependencyKind, WorkspaceDependencyProvider};
+
+    use crate::cfg_eval::CfgDecision;
+
+    use super::{ExternalMacroIdentity, ExternalMacroResolver};
+
+    #[test]
+    fn keeps_different_external_import_candidates_uncertain() {
+        let identity = ExternalMacroResolver::unique_identity(vec![
+            external_identity("base", "base-package"),
+            external_identity("relay", "relay-package"),
+        ])
+        .expect("external candidates");
+
+        assert!(identity.identity_uncertain);
+    }
+
+    fn external_identity(alias: &str, package_id: &str) -> ExternalMacroIdentity {
+        ExternalMacroIdentity {
+            dependency: package_id.to_owned(),
+            dependency_alias: alias.to_owned(),
+            dependency_declaration_id: Some(format!("{alias}-declaration")),
+            dependency_key: Some(alias.to_owned()),
+            canonical_path: format!("external::{alias}::check"),
+            provider: WorkspaceDependencyProvider::Selected {
+                package_id: package_id.to_owned(),
+            },
+            target_condition: CfgDecision::True,
+            dependency_kind: DependencyKind::Normal,
+            identity_uncertain: false,
+            requested_path: vec!["check".to_owned()],
+            provider_compilation_unit_id: Some(format!("{package_id}-unit")),
+        }
     }
 }

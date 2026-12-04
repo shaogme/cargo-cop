@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::{id, Command, Output},
@@ -11,16 +11,17 @@ use serde_json::{from_str, json, Value};
 use cop_analysis::{
     AnalysisRequest, AnalysisSnapshot, CfgDecision, ConfiguredAstIssueKind, ExternalItemKind,
     ExternalItemSource, ModuleNode, PathNamespace, PathResolutionKind, PathRootKind,
-    ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind,
+    ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind, WorkspaceMacroCatalog,
 };
 use cop_cargo::{
-    CargoDiscoveryRequest, CargoProjectLoader, CargoSelection, FeatureSelection, TargetSelector,
+    CargoDiscoveryRequest, CargoProjectLoader, CargoResolverSource, CargoResolverVersion,
+    CargoSelection, FeatureSelection, TargetSelector,
 };
 use cop_config::{ConfigLoader, ConfigRequest};
 use cop_model::{AnalysisIssueKind, DiagnosticKind};
 use cop_syntax::{
-    AssemblyMacroKind, ItemSyntaxKind, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionState,
-    MacroGrammar, MacroInputLimit, MacroInputStatus,
+    AssemblyMacroKind, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState, MacroGrammar,
+    MacroInputLimit, MacroInputStatus, MacroMatcherOutcome,
 };
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -3392,7 +3393,7 @@ mod glob_blocked {
             text.starts_with("matches!(value")
                 && matches!(
                     status,
-                    MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                         capture_coverage: MacroCaptureCoverage::Complete,
                         ..
                     })
@@ -3404,7 +3405,7 @@ mod glob_blocked {
         text.starts_with("local_tokens!(answer)")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     arm_index: 0,
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
@@ -3430,7 +3431,7 @@ mod glob_blocked {
         text.starts_with("format!(\"value\")")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3440,7 +3441,7 @@ mod glob_blocked {
         text.starts_with("format!(\"{}\"")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3450,7 +3451,7 @@ mod glob_blocked {
         text.starts_with("crate::exported_matches!")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3517,7 +3518,7 @@ fn local_macro_export_aliases_and_reexports_keep_the_source_definition_identity(
                 text.starts_with(prefix)
                     && matches!(
                         status,
-                        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                             arm_index: 0,
                             capture_coverage: MacroCaptureCoverage::Complete,
                             ..
@@ -3565,7 +3566,7 @@ fn cfg_disabled_inner_macro_use_does_not_hide_outer_local_import() {
 
     assert!(matches!(
         invocation.input().status(),
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 0,
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
@@ -3613,7 +3614,7 @@ fn captured_nested_calls_resolve_without_registering_captured_macro_definitions(
         text.starts_with("nested!(1)")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3657,7 +3658,7 @@ fn invalid_macro_capture_does_not_hide_paths_from_other_complete_captures() {
 
     assert!(matches!(
         status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Invalid,
             ..
         })
@@ -3701,7 +3702,7 @@ fn unknown_cfg_local_macro_keeps_an_uncertain_identity_status() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::IdentityUncertain)
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::IdentityUncertain)
     );
     assert!(snapshot.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherLimited)
@@ -3741,7 +3742,7 @@ fn malformed_local_cfg_macro_shadows_the_standard_cfg_grammar() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::DefinitionUnavailable(
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
             MacroDefinitionState::Invalid
         ))
     );
@@ -3829,7 +3830,7 @@ fn external_modules_inherit_macro_use_context_from_their_parent_modules() {
         } else {
             assert!(matches!(
                 format_status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -3952,7 +3953,7 @@ fn external_and_local_glob_imports_keep_the_macro_identity_uncertain() {
 
     assert_eq!(
         status,
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::IdentityUncertain)
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::IdentityUncertain)
     );
 }
 
@@ -4002,7 +4003,7 @@ fn external_modules_inherit_prior_textual_macro_definitions() {
         text.starts_with("format!")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -4012,7 +4013,7 @@ fn external_modules_inherit_prior_textual_macro_definitions() {
         text.starts_with("cfg!")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -4161,7 +4162,7 @@ pub fn inspect() {
 
     assert!(matches!(
         status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -5100,7 +5101,7 @@ mod shadowed_core {
         call.contains("local macro input")
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -10125,6 +10126,1062 @@ fn qualified_local_type_paths_do_not_resolve_to_the_first_segment() {
 }
 
 #[test]
+fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nrenamed = { package = \"base\", path = \"../base\" }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "use renamed::check as imported;\npub fn call() { renamed::check!(fn direct() {}); imported!(fn aliased() {}); }\n",
+    );
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($item:item) => { struct Generated; }; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    assert_eq!(project.resolver_version(), CargoResolverVersion::V2);
+    assert_eq!(
+        project.resolver_source(),
+        CargoResolverSource::WorkspaceManifest
+    );
+    let plan = project.compilation_plan();
+    let base_package_id = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "base")
+        .expect("base package")
+        .id();
+    let app_package_id = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("app package")
+        .id();
+    let base_library = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == base_package_id
+                && unit.target_kind().iter().any(|kind| kind == "lib")
+        })
+        .expect("base library unit");
+    let app_library = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == app_package_id
+                && unit.target_kind().iter().any(|kind| kind == "lib")
+        })
+        .expect("app library unit");
+    assert!(base_library.is_provider_required());
+    let topological_order = plan.topological_order().expect("acyclic unit graph");
+    assert!(
+        topological_order
+            .iter()
+            .position(|id| id == base_library.id())
+            < topological_order
+                .iter()
+                .position(|id| id == app_library.id())
+    );
+    assert!(plan
+        .dependency_edges()
+        .iter()
+        .any(|edge| edge.dependency_key() == "renamed" && edge.to().is_some()));
+
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    for package in project.packages() {
+        let provider =
+            ProjectAnalyzer::analyze(AnalysisRequest::new(package).with_compilation_plan(plan))
+                .expect("analyze workspace package");
+        macro_catalog.merge(provider.workspace_macro_catalog());
+    }
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("app package");
+    let snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(app)
+            .with_workspace_macro_catalog(&macro_catalog)
+            .with_compilation_plan(plan),
+    )
+    .expect("analyze app with workspace macro provider");
+    let app_root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("app crate root");
+    let statuses = app_root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(statuses.len(), 2);
+    assert!(statuses.iter().all(|status| matches!(
+        status,
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    )));
+    assert!(!app_root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .any(|node| matches!(
+            node.item_syntax().map(|item| item.kind()),
+            Some(ItemSyntaxKind::Struct(Some(name))) if name == "Generated"
+        )));
+
+    let unselected_discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata for package selection");
+    let app_only = TargetSelector::select(
+        unselected_discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_packages(vec!["app".to_owned()])
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select app package only");
+    let app_snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(app_only.packages().first().expect("selected app"))
+            .with_compilation_plan(app_only.compilation_plan()),
+    )
+    .expect("analyze app without selecting its provider");
+    let app_root = app_snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("app crate root without provider");
+    assert!(app_root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .all(|invocation| matches!(
+            invocation.input().status(),
+            MacroInputStatus::ExternalDefinitionUnavailable { dependency } if dependency == "base"
+        )));
+}
+
+#[test]
+fn workspace_macro_matchers_use_the_provider_edition() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base-2021\", \"base-2024\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase_2021 = { package = \"base-2021\", path = \"../base-2021\" }\nbase_2024 = { package = \"base-2024\", path = \"../base-2024\" }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "pub fn call() { base_2021::check!(_); base_2024::check!(_); }\n",
+    );
+    fixture.write(
+        "base-2021/Cargo.toml",
+        "[package]\nname = \"base-2021\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base-2021/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($value:expr) => {}; }\n",
+    );
+    fixture.write(
+        "base-2024/Cargo.toml",
+        "[package]\nname = \"base-2024\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    fixture.write(
+        "base-2024/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($value:expr) => {}; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut app_snapshot = None;
+    for unit_id in plan.topological_order().expect("acyclic compilation plan") {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        if !unit.is_scan_required() && !unit.is_provider_required() {
+            continue;
+        }
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze compilation unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if package.name() == "app" && unit.is_scan_required() {
+            app_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot = app_snapshot.expect("scan app unit");
+    let invocations = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .collect::<Vec<_>>();
+    assert_eq!(invocations.len(), 2);
+    assert!(matches!(
+        invocations[0].input().status(),
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Invalid,
+            ..
+        })
+    ));
+    assert!(matches!(
+        invocations[1].input().status(),
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn ambiguous_external_macro_imports_keep_their_identity_uncertain() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\", \"relay\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\nrelay = { path = \"../relay\" }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "use base::check as format;\nuse relay::other as format;\npub fn call() { format!(_); }\n",
+    );
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($value:expr) => {}; }\n",
+    );
+    fixture.write(
+        "relay/Cargo.toml",
+        "[package]\nname = \"relay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "relay/src/lib.rs",
+        "#[macro_export]\nmacro_rules! other { ($value:expr) => {}; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, true))
+            .with_packages(vec!["app".to_owned()])
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select app package only");
+    let package = project.packages().first().expect("selected app package");
+    let snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(package).with_compilation_plan(project.compilation_plan()),
+    )
+    .expect("analyze app with ambiguous macro imports");
+    let invocation = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "format")
+        })
+        .expect("ambiguous imported macro invocation");
+
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::ExternalIdentityUncertain { .. }
+    ));
+}
+
+#[test]
+fn selected_workspace_macro_use_import_binds_the_provider_matcher() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "#[macro_use]\nextern crate base;\npub fn call() { check!(fn captured() {}); }\n",
+    );
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($item:item) => {}; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut app_snapshot = None;
+    for unit_id in plan.topological_order().expect("acyclic compilation plan") {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        if !unit.is_scan_required() && !unit.is_provider_required() {
+            continue;
+        }
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze compilation unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if package.name() == "app" && unit.is_scan_required() {
+            app_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot = app_snapshot.expect("scan app unit");
+    let invocation = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "check")
+        })
+        .expect("macro_use invocation");
+
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn unknown_workspace_target_dependency_keeps_provider_matcher_uncertain() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\n\n[target.'cfg(cop_unknown_target)'.dependencies]\nbase_with_macro = { package = \"base\", path = \"../base\", features = [\"macro_enabled\"] }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "pub fn call() { base::check!(fn captured() {}); }\n",
+    );
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nmacro_enabled = []\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[cfg(feature = \"macro_enabled\")]\n#[macro_export]\nmacro_rules! check { ($item:item) => { $item }; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, true))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    assert!(
+        plan.dependency_edges().iter().any(|edge| {
+            edge.dependency_key() == "base_with_macro"
+                && edge.target_condition() == CfgDecision::Unknown
+        }),
+        "{:#?}",
+        plan.dependency_edges()
+    );
+    let base = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "base")
+        .expect("base package");
+    let base_unit = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == base.id() && unit.target_kind().iter().any(|kind| kind == "lib")
+        })
+        .expect("base library unit");
+    let base_context = base
+        .targets()
+        .iter()
+        .find(|target| target.compilation_unit_id() == base_unit.id().as_str())
+        .expect("base target context");
+    assert!(!base_context.features().is_certain());
+
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    for unit_id in plan.topological_order().expect("acyclic compilation plan") {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze planned unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+    }
+
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("app package");
+    let snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(app)
+            .with_workspace_macro_catalog(&macro_catalog)
+            .with_compilation_plan(plan),
+    )
+    .expect("analyze app with uncertain provider context");
+    let invocation = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "check")
+        })
+        .expect("external macro invocation");
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::ExternalIdentityUncertain { dependency } if dependency == "base"
+    ));
+}
+
+#[test]
+fn build_script_macro_dependencies_use_provider_host_units() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[build-dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    fixture.write(
+        "app/build.rs",
+        "fn main() { base::check!(const FROM_BUILD: u32 = 1;); }\n",
+    );
+    fixture.write("app/src/lib.rs", "pub fn app() {}\n");
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($item:item) => { $item }; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_all_targets(true)
+            .with_target_triples(Some(vec!["aarch64-unknown-linux-gnu".to_owned()]))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("app package");
+    let base = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "base")
+        .expect("base package");
+    let build_script = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == app.id()
+                && unit.target_kind().iter().any(|kind| kind == "custom-build")
+        })
+        .expect("build script unit");
+    let base_host_library = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == base.id()
+                && unit.target_kind().iter().any(|kind| kind == "lib")
+                && unit.uses_host_target()
+        })
+        .expect("host library provider unit");
+
+    assert_eq!(
+        build_script.target_triple(),
+        base_host_library.target_triple()
+    );
+    assert_ne!(build_script.target_triple(), "aarch64-unknown-linux-gnu");
+    assert!(base_host_library.is_provider_required());
+    assert!(!base_host_library.is_scan_required());
+    let edge = plan
+        .dependency_edges()
+        .iter()
+        .find(|edge| edge.from() == build_script.id() && edge.dependency_key() == "base")
+        .expect("build dependency edge");
+    assert_eq!(edge.to(), Some(base_host_library.id()));
+    let order = plan.topological_order().expect("acyclic compilation plan");
+    assert!(
+        order.iter().position(|unit| unit == base_host_library.id())
+            < order.iter().position(|unit| unit == build_script.id())
+    );
+
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut app_snapshots = Vec::new();
+    for unit_id in order {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        if !unit.is_scan_required() && !unit.is_provider_required() {
+            continue;
+        }
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze planned unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if unit.is_scan_required() && package.id() == app.id() {
+            app_snapshots.push(snapshot);
+        }
+    }
+    let snapshot = ProjectAnalyzer::aggregate(app, app_snapshots);
+    let build_module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.file_path() == fixture.root.join("app/build.rs"))
+        .expect("build script module");
+    let invocation = build_module
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "check")
+        })
+        .expect("external macro invocation");
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn resolver_feature_domains_merge_host_requests_only_for_resolver_one() {
+    for (resolver, target_receives_host_feature) in [("1", true), ("2", false), ("3", false)] {
+        let fixture = Fixture::new();
+        fixture.write(
+            "Cargo.toml",
+            &format!("[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"{resolver}\"\n"),
+        );
+        fixture.write(
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[dependencies]\nbase = { path = \"../base\" }\n\n[build-dependencies]\nhost_base = { package = \"base\", path = \"../base\", features = [\"host_feature\"] }\n",
+        );
+        fixture.write("app/build.rs", "fn main() { host_base::check!(); }\n");
+        fixture.write("app/src/lib.rs", "pub fn app() { base::check!(); }\n");
+        fixture.write(
+            "base/Cargo.toml",
+            "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nhost_feature = []\n",
+        );
+        fixture.write(
+            "base/src/lib.rs",
+            "#[cfg(feature = \"host_feature\")]\n#[macro_export]\nmacro_rules! check { () => {}; }\n",
+        );
+
+        let discovery = CargoProjectLoader::discover(CargoDiscoveryRequest::new(
+            fixture.root.join("Cargo.toml"),
+        ))
+        .expect("Cargo metadata");
+        let project = TargetSelector::select(
+            discovery,
+            CargoSelection::new(FeatureSelection::new(Vec::new(), false, true))
+                .with_workspace(true)
+                .with_all_targets(true)
+                .with_target_triples(Some(vec!["aarch64-unknown-linux-gnu".to_owned()]))
+                .with_current_directory(fixture.root.clone()),
+        )
+        .expect("select workspace packages");
+        let base = project
+            .packages()
+            .iter()
+            .find(|package| package.name() == "base")
+            .expect("base package");
+        let host_unit = base
+            .targets()
+            .iter()
+            .find(|target| {
+                target.kind().iter().any(|kind| kind == "lib")
+                    && target.uses_host_target()
+                    && !target.cfg_test()
+            })
+            .expect("host provider unit");
+        let target_unit = base
+            .targets()
+            .iter()
+            .find(|target| {
+                target.kind().iter().any(|kind| kind == "lib")
+                    && !target.uses_host_target()
+                    && target.target_triple() == "aarch64-unknown-linux-gnu"
+                    && !target.cfg_test()
+            })
+            .expect("target library unit");
+
+        assert!(host_unit.features().contains("host_feature"));
+        assert_eq!(
+            target_unit.features().contains("host_feature"),
+            target_receives_host_feature,
+            "resolver {resolver} feature domain",
+        );
+    }
+}
+
+#[test]
+fn resolver_default_uses_root_package_edition_without_inferencing_virtual_members() {
+    let package_fixture = Fixture::new();
+    package_fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"root_package\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    package_fixture.write("src/lib.rs", "pub fn root() {}\n");
+    let package_discovery = CargoProjectLoader::discover(CargoDiscoveryRequest::new(
+        package_fixture.root.join("Cargo.toml"),
+    ))
+    .expect("root package metadata");
+    assert_eq!(
+        package_discovery.resolver_version(),
+        CargoResolverVersion::V3
+    );
+    assert_eq!(
+        package_discovery.resolver_source(),
+        CargoResolverSource::RootPackageEdition
+    );
+
+    let virtual_fixture = Fixture::new();
+    virtual_fixture.write("Cargo.toml", "[workspace]\nmembers = [\"member\"]\n");
+    virtual_fixture.write(
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    virtual_fixture.write("member/src/lib.rs", "pub fn member() {}\n");
+    let virtual_discovery = CargoProjectLoader::discover(CargoDiscoveryRequest::new(
+        virtual_fixture.root.join("Cargo.toml"),
+    ))
+    .expect("virtual workspace metadata");
+    assert_eq!(
+        virtual_discovery.resolver_version(),
+        CargoResolverVersion::V1
+    );
+    assert_eq!(
+        virtual_discovery.resolver_source(),
+        CargoResolverSource::CargoDefault
+    );
+}
+
+#[test]
+fn workspace_macro_reexports_resolve_through_compilation_unit_order() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"relay\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nrelay = { path = \"../relay\" }\n",
+    );
+    fixture.write(
+        "app/src/lib.rs",
+        "pub fn call() { relay::public_check!(fn generated() {}); }\n",
+    );
+    fixture.write(
+        "relay/Cargo.toml",
+        "[package]\nname = \"relay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    fixture.write("relay/src/lib.rs", "pub use base::check as public_check;\n");
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($item:item) => { struct Generated; }; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_all_targets(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let order = plan
+        .topological_order()
+        .expect("acyclic compilation unit graph");
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut unit_snapshots = BTreeMap::new();
+    for unit_id in order {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze compilation unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if unit.is_scan_required() {
+            unit_snapshots
+                .entry(package.id().to_owned())
+                .or_insert_with(Vec::new)
+                .push(snapshot);
+        }
+    }
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("app package");
+    let snapshot =
+        ProjectAnalyzer::aggregate(app, unit_snapshots.remove(app.id()).unwrap_or_default());
+    let calls = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .collect::<Vec<_>>();
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|invocation| matches!(
+        invocation.input().status(),
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
+            capture_coverage: MacroCaptureCoverage::Complete,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn workspace_catalog_keeps_direct_and_reexported_macro_collisions_uncertain() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\", \"relay\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    fixture.write("app/src/lib.rs", "pub fn call() { base::check!(); }\n");
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nrelay = { path = \"../relay\" }\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { () => {}; }\npub use relay::other as check;\n",
+    );
+    fixture.write(
+        "relay/Cargo.toml",
+        "[package]\nname = \"relay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "relay/src/lib.rs",
+        "#[macro_export]\nmacro_rules! other { () => {}; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut app_snapshot = None;
+    for unit_id in plan.topological_order().expect("acyclic compilation plan") {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        if !unit.is_scan_required() && !unit.is_provider_required() {
+            continue;
+        }
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze compilation unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if package.name() == "app" && unit.is_scan_required() {
+            app_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot = app_snapshot.expect("scan app unit");
+    let invocation = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "check")
+        })
+        .expect("external macro invocation");
+
+    assert_eq!(
+        invocation.input().status(),
+        &MacroInputStatus::ExternalIdentityUncertain {
+            dependency: "base".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn reexport_from_an_unselected_workspace_package_stays_unavailable() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"relay\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nrelay = { path = \"../relay\" }\n",
+    );
+    fixture.write("app/src/lib.rs", "pub fn call() { relay::exposed!(); }\n");
+    fixture.write(
+        "relay/Cargo.toml",
+        "[package]\nname = \"relay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    fixture.write("relay/src/lib.rs", "pub use base::check as exposed;\n");
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { () => {}; }\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), true, true))
+            .with_packages(vec!["app".to_owned(), "relay".to_owned()])
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select consumer and reexport package");
+    let plan = project.compilation_plan();
+    let mut macro_catalog = WorkspaceMacroCatalog::default();
+    let mut app_snapshot = None;
+    for unit_id in plan.topological_order().expect("acyclic compilation plan") {
+        let unit = plan
+            .units()
+            .iter()
+            .find(|unit| unit.id() == unit_id)
+            .expect("planned unit");
+        if !unit.is_scan_required() && !unit.is_provider_required() {
+            continue;
+        }
+        let package = project
+            .packages()
+            .iter()
+            .find(|package| package.id() == unit.package_id())
+            .expect("planned package");
+        let snapshot = ProjectAnalyzer::analyze(
+            AnalysisRequest::new(package)
+                .with_workspace_macro_catalog(&macro_catalog)
+                .with_compilation_plan(plan)
+                .with_compilation_unit_id(unit_id.as_str()),
+        )
+        .expect("analyze compilation unit");
+        macro_catalog.merge(snapshot.workspace_macro_catalog());
+        if package.name() == "app" && unit.is_scan_required() {
+            app_snapshot = Some(snapshot);
+        }
+    }
+    let snapshot = app_snapshot.expect("scan app unit");
+    let invocation = snapshot
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|name| name.name() == "exposed")
+        })
+        .expect("reexported macro invocation");
+
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputStatus::ExternalDefinitionUnavailable { dependency } if dependency == "relay"
+    ));
+}
+
+#[test]
 fn block_macro_import_aliases_resolve_in_the_macro_namespace() {
     let fixture = Fixture::new();
     fixture.write(
@@ -10674,7 +11731,7 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
         *call == "r#try!(value)"
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -10733,7 +11790,7 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         name == "emit_module"
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
@@ -10743,14 +11800,14 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         name == "item_capture"
             && matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage: MacroCaptureCoverage::Complete,
                     ..
                 })
             )
     }));
     assert!(invocations.iter().any(|(name, status)| {
-        name == "no_match" && status == &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        name == "no_match" && status == &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     }));
     assert_eq!(
         snapshot
@@ -10843,12 +11900,12 @@ fn local_macro_textual_scope_uses_the_latest_prior_definition() {
     ] {
         assert!(matches!(
             status_for(prefix),
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
         ));
     }
     assert_eq!(
         status_for("format!(local shadowed)"),
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
     assert_eq!(
         status_for("std::format!(\"qualified\")"),
@@ -10895,7 +11952,7 @@ fn macro_use_module_and_textual_macros_follow_source_order() {
         assert!(
             matches!(
                 status,
-                Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     arm_index: 0,
                     ..
                 }))

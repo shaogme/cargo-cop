@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use cop_cfg::CfgExpression;
 
 use crate::{
-    ast::{LocalMacroMatch, MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState},
+    ast::{MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState, MacroMatcherOutcome},
     Delimiter, RustEdition, Token, TokenKind,
 };
 
@@ -117,6 +117,14 @@ pub struct LocalMacroBinding {
     identity_uncertain: bool,
 }
 
+/// A definition-edition-aware matcher program without source identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroMatcherBinding {
+    state: MacroDefinitionState,
+    edition: RustEdition,
+    arms: Arc<[MacroDefinitionArm]>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum MacroInputBindingKind {
     Fixed {
@@ -124,7 +132,11 @@ enum MacroInputBindingKind {
         limit: Option<MacroInputLimit>,
     },
     LocalMatcher(LocalMacroBinding),
+    MacroMatcher(MacroMatcherBinding),
     ExternalDefinitionUnavailable {
+        dependency: String,
+    },
+    ExternalIdentityUncertain {
         dependency: String,
     },
 }
@@ -147,12 +159,14 @@ pub enum MacroInputStatus {
     Unbound,
     /// The invocation may resolve to a dependency macro whose definition is unavailable.
     ExternalDefinitionUnavailable { dependency: String },
+    /// The dependency macro is known, but its workspace definition context is uncertain.
+    ExternalIdentityUncertain { dependency: String },
     /// A grammar binding was present, but the input did not match it.
     InvalidGrammar,
     /// The input is known but has a specific unsupported effect or fragment.
     Limited(MacroInputLimit),
-    /// The invocation was resolved to a local `macro_rules!` matcher.
-    LocalMatcher(LocalMacroMatch),
+    /// The invocation matched a resolved macro definition.
+    Matcher(MacroMatcherOutcome),
 }
 
 impl MacroInputBinding {
@@ -190,6 +204,14 @@ impl MacroInputBinding {
         }
     }
 
+    /// Create a matcher binding whose source identity belongs to another crate.
+    pub fn macro_matcher(call_bounds: Range<usize>, matcher: MacroMatcherBinding) -> Self {
+        Self {
+            call_bounds,
+            kind: MacroInputBindingKind::MacroMatcher(matcher),
+        }
+    }
+
     /// Retain a dependency macro identity when its source definition is unavailable.
     pub fn external_definition_unavailable(
         call_bounds: Range<usize>,
@@ -198,6 +220,19 @@ impl MacroInputBinding {
         Self {
             call_bounds,
             kind: MacroInputBindingKind::ExternalDefinitionUnavailable {
+                dependency: dependency.into(),
+            },
+        }
+    }
+
+    /// Retain an external macro call whose provider identity cannot be proven.
+    pub fn external_identity_uncertain(
+        call_bounds: Range<usize>,
+        dependency: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_bounds,
+            kind: MacroInputBindingKind::ExternalIdentityUncertain {
                 dependency: dependency.into(),
             },
         }
@@ -213,7 +248,9 @@ impl MacroInputBinding {
         match &self.kind {
             MacroInputBindingKind::Fixed { grammar, .. } => *grammar,
             MacroInputBindingKind::LocalMatcher(_)
-            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => MacroGrammar::Tokens,
+            | MacroInputBindingKind::MacroMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => MacroGrammar::Tokens,
         }
     }
 
@@ -222,7 +259,9 @@ impl MacroInputBinding {
         match &self.kind {
             MacroInputBindingKind::Fixed { limit, .. } => *limit,
             MacroInputBindingKind::LocalMatcher(_)
-            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => None,
+            | MacroInputBindingKind::MacroMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
         }
     }
 
@@ -231,16 +270,45 @@ impl MacroInputBinding {
         match &self.kind {
             MacroInputBindingKind::Fixed { .. } => None,
             MacroInputBindingKind::LocalMatcher(definition) => Some(definition),
-            MacroInputBindingKind::ExternalDefinitionUnavailable { .. } => None,
+            MacroInputBindingKind::MacroMatcher(_) => None,
+            MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
         }
+    }
+
+    /// Return a matcher program without its definition identity, if one is bound.
+    pub fn matcher_definition(&self) -> Option<&MacroMatcherBinding> {
+        match &self.kind {
+            MacroInputBindingKind::MacroMatcher(matcher) => Some(matcher),
+            MacroInputBindingKind::Fixed { .. }
+            | MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::ExternalDefinitionUnavailable { .. }
+            | MacroInputBindingKind::ExternalIdentityUncertain { .. } => None,
+        }
+    }
+
+    /// Return whether a local matcher binding has ambiguous source identity.
+    pub fn matcher_identity_is_uncertain(&self) -> bool {
+        matches!(&self.kind, MacroInputBindingKind::LocalMatcher(binding) if binding.identity_is_uncertain())
     }
 
     /// Return the dependency owning an unresolved external macro, if known.
     pub fn external_dependency(&self) -> Option<&str> {
         match &self.kind {
-            MacroInputBindingKind::ExternalDefinitionUnavailable { dependency } => Some(dependency),
-            MacroInputBindingKind::Fixed { .. } | MacroInputBindingKind::LocalMatcher(_) => None,
+            MacroInputBindingKind::ExternalDefinitionUnavailable { dependency }
+            | MacroInputBindingKind::ExternalIdentityUncertain { dependency } => Some(dependency),
+            MacroInputBindingKind::Fixed { .. }
+            | MacroInputBindingKind::LocalMatcher(_)
+            | MacroInputBindingKind::MacroMatcher(_) => None,
         }
+    }
+
+    /// Return whether the external identity is uncertain instead of unavailable.
+    pub fn external_identity_is_uncertain(&self) -> bool {
+        matches!(
+            &self.kind,
+            MacroInputBindingKind::ExternalIdentityUncertain { .. }
+        )
     }
 }
 
@@ -311,6 +379,11 @@ impl LocalMacroBinding {
         &self.arms
     }
 
+    /// Clone the matcher program without carrying local source identity.
+    pub fn matcher_binding(&self) -> MacroMatcherBinding {
+        MacroMatcherBinding::from_shared(self.state, self.edition, Arc::clone(&self.arms))
+    }
+
     /// Return whether multiple configured candidates prevent a unique binding.
     pub fn identity_is_uncertain(&self) -> bool {
         self.identity_uncertain
@@ -319,6 +392,42 @@ impl LocalMacroBinding {
     /// Return the sorted source identities considered during resolution.
     pub fn identity_candidates(&self) -> &[MacroDefinitionId] {
         &self.identity_candidates
+    }
+}
+
+impl MacroMatcherBinding {
+    /// Create a matcher program for an already parsed macro definition.
+    pub fn new(
+        state: MacroDefinitionState,
+        edition: RustEdition,
+        arms: Vec<MacroDefinitionArm>,
+    ) -> Self {
+        Self::from_shared(state, edition, Arc::from(arms))
+    }
+
+    /// Create a matcher program that shares its immutable arm storage.
+    pub fn from_shared(
+        state: MacroDefinitionState,
+        edition: RustEdition,
+        arms: Arc<[MacroDefinitionArm]>,
+    ) -> Self {
+        Self {
+            state,
+            edition,
+            arms,
+        }
+    }
+
+    pub fn state(&self) -> MacroDefinitionState {
+        self.state
+    }
+
+    pub fn edition(&self) -> RustEdition {
+        self.edition
+    }
+
+    pub fn arms(&self) -> &[MacroDefinitionArm] {
+        &self.arms
     }
 }
 
@@ -498,11 +607,12 @@ impl MacroInput {
         match status {
             MacroInputStatus::Unbound => MacroInputStatus::Unbound,
             unavailable @ MacroInputStatus::ExternalDefinitionUnavailable { .. } => unavailable,
+            uncertain @ MacroInputStatus::ExternalIdentityUncertain { .. } => uncertain,
             limited @ MacroInputStatus::Limited(
                 MacroInputLimit::CompilerVersion | MacroInputLimit::Target,
             ) => limited,
-            MacroInputStatus::LocalMatcher(_) => {
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::InputMalformed)
+            MacroInputStatus::Matcher(_) => {
+                MacroInputStatus::Matcher(MacroMatcherOutcome::InputMalformed)
             }
             _ => MacroInputStatus::InvalidGrammar,
         }

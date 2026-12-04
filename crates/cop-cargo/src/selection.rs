@@ -1,8 +1,9 @@
+mod feature_context;
 mod target_config;
 
 use cop_i18n::t;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     env,
     path::{Path, PathBuf},
 };
@@ -11,8 +12,14 @@ use cop_cfg::{CfgValue, ScopedCfgValue};
 use cop_model::ToolErrorKind;
 
 use crate::{
-    feature_resolver::FeatureResolver, CargoDiscovery, CargoError, CargoFailure, CargoPackage,
-    CargoTarget, DependencyIndex, DependencyKind, FeatureSelection, ResolvedFeatures,
+    compilation_plan::WorkspaceCompilationPlan, CargoDiscovery, CargoError, CargoFailure,
+    CargoPackage, CargoResolverSource, CargoResolverVersion, CargoTarget, DependencyIndex,
+    FeatureSelection, ResolvedFeatures,
+};
+
+use self::feature_context::{
+    FeatureContext, FeatureContextKey, FeatureContextKeyOptions, FeatureContextResolver,
+    FeatureContextRoots,
 };
 
 use target_config::{RustcInfo, TargetConfiguration};
@@ -31,6 +38,8 @@ pub struct CargoSelection {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetContext {
+    compilation_unit_id: String,
+    feature_context_ids: BTreeSet<String>,
     name: String,
     kind: Vec<String>,
     crate_types: Vec<String>,
@@ -40,9 +49,12 @@ pub struct TargetContext {
     crate_root: PathBuf,
     library_crate_name: Option<String>,
     target_triple: String,
+    host_target: bool,
     features: ResolvedFeatures,
     cfg_values: Vec<CfgValue>,
     cfg_test: bool,
+    development_target: bool,
+    scan_required: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,6 +63,7 @@ pub struct SelectedPackage {
     name: String,
     manifest_path: PathBuf,
     package_root: PathBuf,
+    library_crate_name: Option<String>,
     dependencies: DependencyIndex,
     targets: Vec<TargetContext>,
 }
@@ -58,49 +71,27 @@ pub struct SelectedPackage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoProject {
     workspace_root: PathBuf,
+    resolver: CargoResolverVersion,
+    resolver_source: CargoResolverSource,
+    compilation_plan: WorkspaceCompilationPlan,
     packages: Vec<SelectedPackage>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct PackageFeatureState {
-    requested_features: BTreeSet<String>,
-    default_features: bool,
-    all_features: bool,
-    resolved: ResolvedFeatures,
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct FeatureContextKey {
-    target_triple: String,
-    cfg_test: bool,
-    build_script: bool,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct FeatureContextRoots {
-    root_packages: BTreeSet<usize>,
-    target_names: BTreeMap<usize, BTreeSet<String>>,
-}
-
-struct FeatureContext<'a> {
-    target_triple: &'a str,
-    cfg_values: &'a [CfgValue],
-    cfg_overrides: &'a [ScopedCfgValue],
-    cfg_test: bool,
-    build_script: bool,
-    root_packages: &'a BTreeSet<usize>,
-    target_names: &'a BTreeMap<usize, BTreeSet<String>>,
-}
-
 struct TargetContextOptions<'a> {
+    package_id: &'a str,
     package_name: &'a str,
+    resolver: CargoResolverVersion,
     rustc: &'a RustcInfo,
     target: &'a CargoTarget,
     library_crate_name: Option<&'a str>,
     target_triple: &'a str,
+    feature_context_id: &'a str,
+    host_target: bool,
     features: &'a ResolvedFeatures,
     cfg_values: &'a [CfgValue],
     cfg_test: bool,
+    development_target: bool,
+    scan_required: bool,
     cfg_overrides: &'a [ScopedCfgValue],
 }
 
@@ -151,6 +142,18 @@ impl CargoSelection {
 }
 
 impl CargoProject {
+    pub fn resolver_version(&self) -> CargoResolverVersion {
+        self.resolver
+    }
+
+    pub fn resolver_source(&self) -> CargoResolverSource {
+        self.resolver_source
+    }
+
+    pub fn compilation_plan(&self) -> &WorkspaceCompilationPlan {
+        &self.compilation_plan
+    }
+
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
@@ -177,6 +180,10 @@ impl SelectedPackage {
         &self.package_root
     }
 
+    pub fn library_crate_name(&self) -> Option<&str> {
+        self.library_crate_name.as_deref()
+    }
+
     pub fn dependencies(&self) -> &DependencyIndex {
         &self.dependencies
     }
@@ -187,6 +194,14 @@ impl SelectedPackage {
 }
 
 impl TargetContext {
+    pub fn compilation_unit_id(&self) -> &str {
+        &self.compilation_unit_id
+    }
+
+    pub(crate) fn feature_context_ids(&self) -> &BTreeSet<String> {
+        &self.feature_context_ids
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -223,6 +238,10 @@ impl TargetContext {
         &self.target_triple
     }
 
+    pub fn uses_host_target(&self) -> bool {
+        self.host_target
+    }
+
     pub fn features(&self) -> &ResolvedFeatures {
         &self.features
     }
@@ -233,6 +252,14 @@ impl TargetContext {
 
     pub fn cfg_test(&self) -> bool {
         self.cfg_test
+    }
+
+    pub fn is_development_target(&self) -> bool {
+        self.development_target
+    }
+
+    pub fn is_scan_required(&self) -> bool {
+        self.scan_required
     }
 }
 
@@ -249,6 +276,21 @@ impl TargetSelector {
         }
         validate_unique_packages(&selection.packages)?;
         let selected_packages = Self::select_packages(&discovery, &selection)?;
+        let resolver = discovery.resolver_version();
+        let selected_package_ids = selected_packages
+            .iter()
+            .map(|package| package.id().to_owned())
+            .collect::<BTreeSet<_>>();
+        let workspace_member_ids = discovery
+            .workspace_members()
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let workspace_packages = discovery
+            .packages()
+            .iter()
+            .filter(|package| workspace_member_ids.contains(package.id()))
+            .collect::<Vec<_>>();
         let feature_selection = selection
             .features
             .unwrap_or_else(|| FeatureSelection::new(Vec::new(), false, true));
@@ -316,11 +358,19 @@ impl TargetSelector {
             };
             for effective_triple in effective_triples {
                 for cfg_test in target_test_modes(target, selection.all_targets) {
-                    let key = FeatureContextKey {
+                    let key = FeatureContextKey::new(FeatureContextKeyOptions {
                         target_triple: effective_triple.to_owned(),
+                        target_name: target_scoped_override_name(
+                            selected_packages[*package_index].name(),
+                            target.name(),
+                            effective_triple,
+                            &selection.cfg_overrides,
+                        ),
+                        host_target: target_uses_host(target),
                         cfg_test,
+                        development_target: development_target(target, cfg_test),
                         build_script: target.kind().iter().any(|kind| kind == "custom-build"),
-                    };
+                    });
                     let roots = context_roots.entry(key).or_default();
                     roots.root_packages.insert(*package_index);
                     roots
@@ -331,27 +381,51 @@ impl TargetSelector {
                 }
             }
         }
-        let mut feature_contexts = BTreeMap::new();
-        for (key, roots) in context_roots {
-            let cfg_values = cfg_by_target.get(&key.target_triple).ok_or_else(|| {
-                CargoFailure::from_message(
-                    ToolErrorKind::CargoMetadata,
-                    t!("cargo.target_cfg_missing", { target: &key.target_triple }),
-                )
-            })?;
-            let context = FeatureContext {
-                target_triple: &key.target_triple,
-                cfg_values,
-                cfg_overrides: &selection.cfg_overrides,
-                cfg_test: key.cfg_test,
-                build_script: key.build_script,
-                root_packages: &roots.root_packages,
-                target_names: &roots.target_names,
-            };
-            let resolved_features =
-                resolve_workspace_features(&selected_packages, &feature_selection, context)?;
-            feature_contexts.insert(key, resolved_features);
-        }
+        let feature_context_roots = context_roots.into_iter().collect::<Vec<_>>();
+        let mut unified_features = vec![BTreeSet::new(); selected_packages.len()];
+        let mut unified_uncertainty = vec![false; selected_packages.len()];
+        let feature_contexts = loop {
+            let mut resolved_contexts = BTreeMap::new();
+            let mut merged_features = vec![BTreeSet::new(); selected_packages.len()];
+            let mut merged_uncertainty = vec![false; selected_packages.len()];
+            for (key, roots) in &feature_context_roots {
+                let cfg_values = cfg_by_target.get(key.target_triple()).ok_or_else(|| {
+                    CargoFailure::from_message(
+                        ToolErrorKind::CargoMetadata,
+                        t!("cargo.target_cfg_missing", { target: key.target_triple() }),
+                    )
+                })?;
+                let context = FeatureContext {
+                    target_triple: key.target_triple(),
+                    cfg_values,
+                    cfg_overrides: &selection.cfg_overrides,
+                    development_target: key.development_target(),
+                    build_script: key.build_script(),
+                    root_packages: &roots.root_packages,
+                    target_names: &roots.target_names,
+                };
+                let resolved_features = FeatureContextResolver::resolve_workspace_features(
+                    &selected_packages,
+                    &feature_selection,
+                    context,
+                    &unified_features,
+                    &unified_uncertainty,
+                )?;
+                for (package_index, resolved) in resolved_features.iter().enumerate() {
+                    merged_features[package_index].extend(resolved.enabled().iter().cloned());
+                    merged_uncertainty[package_index] |= !resolved.is_certain();
+                }
+                resolved_contexts.insert(key.clone(), resolved_features);
+            }
+            if resolver != CargoResolverVersion::V1
+                || (merged_features == unified_features
+                    && merged_uncertainty == unified_uncertainty)
+            {
+                break resolved_contexts;
+            }
+            unified_features = merged_features;
+            unified_uncertainty = merged_uncertainty;
+        };
         let mut packages = Vec::new();
         for (package_index, package) in selected_packages.into_iter().enumerate() {
             let mut targets = Vec::new();
@@ -380,11 +454,20 @@ impl TargetSelector {
                         )
                     })?;
                     for cfg_test in target_test_modes(target, selection.all_targets) {
-                        let key = FeatureContextKey {
+                        let key = FeatureContextKey::new(FeatureContextKeyOptions {
                             target_triple: effective_triple.to_owned(),
+                            target_name: target_scoped_override_name(
+                                package.name(),
+                                target.name(),
+                                effective_triple,
+                                &selection.cfg_overrides,
+                            ),
+                            host_target: target_uses_host(target),
                             cfg_test,
+                            development_target: development_target(target, cfg_test),
                             build_script,
-                        };
+                        });
+                        let feature_context_id = key.stable_id();
                         let features = feature_contexts
                             .get(&key)
                             .and_then(|features| features.get(package_index))
@@ -396,24 +479,73 @@ impl TargetSelector {
                             })?;
                         if target_required_features_are_enabled(target, features) {
                             targets.push(make_target_context(TargetContextOptions {
+                                package_id: package.id(),
                                 package_name: package.name(),
+                                resolver,
                                 rustc: &rustc,
                                 target,
                                 library_crate_name: package.library_crate_name(),
                                 target_triple: effective_triple,
+                                feature_context_id: &feature_context_id,
+                                host_target: target_uses_host(target),
                                 features,
                                 cfg_values,
                                 cfg_test,
+                                development_target: development_target(target, cfg_test),
+                                scan_required: true,
                                 cfg_overrides: &selection.cfg_overrides,
                             }));
                         }
                     }
                 }
             }
+            for (key, features_by_package) in &feature_contexts {
+                let Some(features) = features_by_package.get(package_index) else {
+                    continue;
+                };
+                let Some(cfg_values) = cfg_by_target.get(key.target_triple()) else {
+                    continue;
+                };
+                let feature_context_id = key.stable_id();
+                for target in package
+                    .targets()
+                    .iter()
+                    .filter(|target| target.kind().iter().any(|kind| kind == "lib"))
+                {
+                    if target_required_features_are_enabled(target, features) {
+                        targets.push(make_target_context(TargetContextOptions {
+                            package_id: package.id(),
+                            package_name: package.name(),
+                            resolver,
+                            rustc: &rustc,
+                            target,
+                            library_crate_name: package.library_crate_name(),
+                            target_triple: key.target_triple(),
+                            feature_context_id: &feature_context_id,
+                            host_target: key.host_target(),
+                            features,
+                            cfg_values,
+                            cfg_test: false,
+                            development_target: false,
+                            scan_required: false,
+                            cfg_overrides: &selection.cfg_overrides,
+                        }));
+                    }
+                }
+            }
+            let targets = merge_target_contexts(targets);
+            let mut package = package;
+            package.resolve_workspace_providers(&workspace_packages, &selected_package_ids);
             packages.push(SelectedPackage::from_package(package, targets));
         }
+        let resolver_source = discovery.resolver_source();
+        let compilation_plan =
+            WorkspaceCompilationPlan::build(&packages, resolver, resolver_source);
         Ok(CargoProject {
             workspace_root: discovery.workspace_root().to_path_buf(),
+            resolver,
+            resolver_source,
+            compilation_plan,
             packages,
         })
     }
@@ -452,152 +584,28 @@ impl TargetSelector {
     }
 }
 
-fn resolve_workspace_features(
-    packages: &[CargoPackage],
-    selection: &FeatureSelection,
-    context: FeatureContext<'_>,
-) -> Result<Vec<ResolvedFeatures>, CargoFailure> {
-    let mut states = packages
-        .iter()
-        .enumerate()
-        .map(|(package_index, package)| {
-            let is_root_package = context.root_packages.contains(&package_index);
-            let mut requested_features = BTreeSet::new();
-            if is_root_package {
-                for requested in selection.requested() {
-                    let feature = if let Some((package_name, feature)) = requested.split_once('/') {
-                        (package_name == package.name()).then_some(feature)
-                    } else if package.features().contains_key(requested) {
-                        Some(requested.as_str())
-                    } else {
-                        None
-                    };
-                    if let Some(feature) = feature {
-                        requested_features.insert(feature.to_owned());
-                    }
-                }
-            }
-            PackageFeatureState {
-                requested_features,
-                default_features: is_root_package && selection.default_features(),
-                all_features: is_root_package && selection.all_features(),
-                resolved: ResolvedFeatures::default(),
-            }
-        })
-        .collect::<Vec<_>>();
-
-    loop {
-        let mut changed = false;
-        for (package, state) in packages.iter().zip(states.iter_mut()) {
-            let features = FeatureSelection::new(
-                state.requested_features.iter().cloned().collect(),
-                state.all_features,
-                state.default_features,
-            );
-            let resolved = FeatureResolver::resolve(package, &features)?;
-            if state.resolved != resolved {
-                state.resolved = resolved;
-                changed = true;
-            }
-        }
-
-        for (parent_index, package) in packages.iter().enumerate() {
-            let dependencies = package.dependencies().dependencies();
-            for dependency in dependencies {
-                let dependency_kind_is_active = match dependency.kind() {
-                    DependencyKind::Normal => !context.build_script,
-                    DependencyKind::Development => context.cfg_test,
-                    DependencyKind::Build => context.build_script,
-                    DependencyKind::Other(_) => false,
-                };
-                if !dependency_kind_is_active
-                    || !states[parent_index]
-                        .resolved
-                        .activated_dependencies()
-                        .contains(dependency.dependency_key())
-                {
-                    continue;
-                }
-                if let Some(condition) = dependency.target_condition() {
-                    let names = context
-                        .target_names
-                        .get(&parent_index)
-                        .cloned()
-                        .unwrap_or_else(|| BTreeSet::from([String::new()]));
-                    let mut condition_matches = false;
-                    for target_name in names {
-                        let cfg_values = TargetConfiguration::cfg_values_for_package(
-                            context.cfg_values,
-                            context.cfg_overrides,
-                            package.name(),
-                            &target_name,
-                            context.target_triple,
-                        );
-                        if TargetConfiguration::target_condition_matches(
-                            condition,
-                            context.target_triple,
-                            &cfg_values,
-                            states[parent_index].resolved.enabled(),
-                        )? {
-                            condition_matches = true;
-                            break;
-                        }
-                    }
-                    if !condition_matches {
-                        continue;
-                    }
-                }
-                let Some(package_path) = dependency.package_path() else {
-                    continue;
-                };
-                let Some(child_index) = packages.iter().position(|candidate| {
-                    candidate.name() == dependency.package_name()
-                        && candidate.package_root() == package_path
-                }) else {
-                    continue;
-                };
-                let requested = states[parent_index]
-                    .resolved
-                    .feature_dependency_features()
-                    .get(dependency.dependency_key())
-                    .cloned()
-                    .unwrap_or_default();
-                let child_state = &mut states[child_index];
-                if dependency.uses_default_features() && !child_state.default_features {
-                    child_state.default_features = true;
-                    changed = true;
-                }
-                for feature in requested
-                    .into_iter()
-                    .chain(dependency.features().iter().cloned())
-                {
-                    if feature == "default" {
-                        if !child_state.default_features {
-                            child_state.default_features = true;
-                            changed = true;
-                        }
-                    } else if child_state.requested_features.insert(feature) {
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            return Ok(states.into_iter().map(|state| state.resolved).collect());
-        }
-    }
-}
-
 impl SelectedPackage {
-    fn from_package(package: CargoPackage, targets: Vec<TargetContext>) -> Self {
+    fn from_package(package: CargoPackage, mut targets: Vec<TargetContext>) -> Self {
         let package_root = package.package_root().to_path_buf();
+        targets.sort_by(|left, right| left.compilation_unit_id().cmp(right.compilation_unit_id()));
+        let mut unique_targets: Vec<TargetContext> = Vec::with_capacity(targets.len());
+        for target in targets {
+            if let Some(previous) = unique_targets.last_mut() {
+                if previous.compilation_unit_id() == target.compilation_unit_id() {
+                    previous.scan_required |= target.scan_required;
+                    continue;
+                }
+            }
+            unique_targets.push(target);
+        }
         Self {
             id: package.id().to_owned(),
             name: package.name().to_owned(),
             manifest_path: package.manifest_path().to_path_buf(),
             package_root,
+            library_crate_name: package.library_crate_name().map(str::to_owned),
             dependencies: package.dependencies().clone(),
-            targets,
+            targets: unique_targets,
         }
     }
 }
@@ -730,6 +738,22 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
         options.target_triple,
     );
     TargetContext {
+        compilation_unit_id: format!(
+            "{}|{}|{}|{}|{}|{}|resolver={:?}|host={}|cfg_test={}|dev={}|features={:?}|cfg={:?}",
+            options.package_id,
+            options.target.name(),
+            options.target.kind().join(","),
+            options.target.edition(),
+            options.target.crate_root().display(),
+            options.target_triple,
+            options.resolver,
+            options.host_target,
+            options.cfg_test,
+            options.development_target,
+            options.features,
+            cfg_values
+        ),
+        feature_context_ids: BTreeSet::from([options.feature_context_id.to_owned()]),
         name: options.target.name().to_owned(),
         kind: options.target.kind().to_vec(),
         crate_types: options.target.crate_types().to_vec(),
@@ -739,8 +763,56 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
         crate_root: options.target.crate_root().to_path_buf(),
         library_crate_name: options.library_crate_name.map(str::to_owned),
         target_triple: options.target_triple.to_owned(),
+        host_target: options.host_target,
         features: options.features.clone(),
         cfg_values,
         cfg_test: options.cfg_test,
+        development_target: options.development_target,
+        scan_required: options.scan_required,
     }
+}
+
+fn merge_target_contexts(targets: Vec<TargetContext>) -> Vec<TargetContext> {
+    let mut contexts = BTreeMap::<String, TargetContext>::new();
+    for target in targets {
+        match contexts.entry(target.compilation_unit_id.clone()) {
+            Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                existing
+                    .feature_context_ids
+                    .extend(target.feature_context_ids);
+                existing.scan_required |= target.scan_required;
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(target);
+            }
+        }
+    }
+    contexts.into_values().collect()
+}
+
+fn development_target(target: &CargoTarget, cfg_test: bool) -> bool {
+    cfg_test
+        || target
+            .kind()
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "test" | "bench" | "example"))
+}
+
+fn target_scoped_override_name(
+    package_name: &str,
+    target_name: &str,
+    target_triple: &str,
+    overrides: &[ScopedCfgValue],
+) -> Option<String> {
+    overrides
+        .iter()
+        .any(|override_| {
+            override_
+                .package()
+                .is_none_or(|package| package == package_name)
+                && override_.target() == Some(target_name)
+                && target_name != target_triple
+        })
+        .then(|| target_name.to_owned())
 }

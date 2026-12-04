@@ -15,7 +15,7 @@
 - 下方规则目录列出的源码规范。
 - 带稳定规则 ID 和源码位置的人类可读或 JSON 诊断。
 
-`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再解析宏身份并用显式 binding 重新解析输入。同 crate 中在调用点可见的文本作用域定义优先于同名标准宏；crate 内通过 `macro_export`、`use` alias/re-export 和 `macro_use` 可见的本地定义也按源定义身份绑定。matcher 识别 Rust Reference 中的 fragment specifier，并支持精确 token、delimiter 分组和重复；捕获会保留 occurrence 结构与原始源码范围。边界不能由当前解析器安全确定时会报告受限覆盖，不会回退到同名标准宏。依赖 crate 的自定义声明宏仍保持未绑定。标准库宏目录按实际 `rustc` release 和 target 架构筛选可用路径，并将已知但当前不可用的路径与未知宏区分；已知标准宏仍可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别。独立使用 `cop-syntax` 时，调用方须提供身份解析后的 `MacroInputBinding`；本地 matcher 还须显式传入包含定义 edition 的 `LocalMacroBinding`，syntax crate 不负责名称、作用域或导入解析。状态会区分已知定义受限、无 arm、局部歧义、预算耗尽、capture 无效/受限和成功匹配。
+`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再解析宏身份并用显式 binding 重新解析输入。同 crate 中在调用点可见的文本作用域定义优先于同名标准宏；crate 内通过 `macro_export`、`use` alias/re-export 和 `macro_use` 可见的本地定义也按源定义身份绑定。对本次选中的 workspace package，导出的声明宏及可解析的公开 re-export 可以向依赖 package 提供 matcher。未选中的 workspace package、registry 或 git 依赖不提供源码定义。扫描器只匹配调用输入，不展开 transcriber，也不把生成的 item 加入分析。matcher 识别 Rust Reference 中的 fragment specifier，并支持精确 token、delimiter 分组和重复；捕获会保留 occurrence 结构与原始源码范围。边界不能由当前解析器安全确定时会报告受限覆盖，不会回退到同名标准宏。标准库宏目录按实际 `rustc` release 和 target 架构筛选可用路径，并将已知但当前不可用的路径与未知宏区分；已知标准宏仍可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别。独立使用 `cop-syntax` 时，调用方须提供身份解析后的 `MacroInputBinding`；matcher binding 及其定义 edition 由调用方显式传入，syntax crate 不负责名称、作用域或导入解析。状态会区分已知定义受限、无 arm、局部歧义、预算耗尽、capture 无效/受限和成功匹配。
 
 输入 grammar 解析不等于宏展开、编译或类型检查成功。本地 matcher 匹配只记录调用源码中的捕获范围；transcriber 保持 opaque，捕获 item 不会贡献模块、宏定义或 crate 级符号。已支持的 capture 会在原始源码范围内解析；capture grammar 无效与工具暂不支持该语法会分别报告，且不会把已匹配的 arm 改报为无匹配。无 arm、定义不受支持、局部歧义和预算耗尽也是不同结果。`env!` 和 `option_env!` 只检查字符串字面量输入，不读取环境变量；`include_str!` 和 `include_bytes!` 按公开 matcher 解析路径表达式，不读取文件。`include!` 会报告源码展开限制；`thread_local!` 只分析用户写下的声明，不合成宏生成的 wrapper 或方法。`cfg!` 只接受裸 predicate 并记录布尔结果，不裁剪代码；`cfg_select!` 按 target 对有序分支做可达性分析，移除整个 payload 外层花括号后分析表达式或 item。汇编宏只解析可支持的 Rust 输入片段，不验证指令、寄存器、目标架构、安全性或 rustc 专属限制。工具不展开或执行宏，也不替代 `rustc` 或 Clippy 编译被检查的项目。
 
@@ -58,7 +58,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.21
+      version: 0.3.22
   - run: cargo cop --workspace
 ```
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.21
+      version: 0.3.22
       from-source: true
   - run: cargo cop --workspace
 ```

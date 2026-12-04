@@ -1,9 +1,9 @@
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     error::Error,
-    fmt,
+    fmt, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -12,6 +12,7 @@ use cop_i18n::{t, RenderError};
 use cop_model::ToolErrorKind;
 use serde::Deserialize;
 use serde_json::from_slice;
+use toml::{from_str, Value as TomlValue};
 
 use crate::DependencyIndex;
 
@@ -43,10 +44,26 @@ pub struct CargoPackage {
     features: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CargoResolverVersion {
+    V1,
+    V2,
+    V3,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CargoResolverSource {
+    WorkspaceManifest,
+    RootPackageEdition,
+    CargoDefault,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoDiscovery {
     manifest_path: PathBuf,
     workspace_root: PathBuf,
+    resolver: CargoResolverVersion,
+    resolver_source: CargoResolverSource,
     workspace_members: Vec<String>,
     packages: Vec<CargoPackage>,
 }
@@ -69,6 +86,8 @@ pub struct CargoProjectLoader;
 #[derive(Deserialize)]
 pub(crate) struct DependencyDto {
     name: String,
+    #[serde(default)]
+    source: Option<String>,
     #[serde(default)]
     rename: Option<String>,
     #[serde(default)]
@@ -137,6 +156,14 @@ impl CargoDiscovery {
         &self.packages
     }
 
+    pub fn resolver_version(&self) -> CargoResolverVersion {
+        self.resolver
+    }
+
+    pub fn resolver_source(&self) -> CargoResolverSource {
+        self.resolver_source
+    }
+
     pub fn is_workspace_root_manifest(&self) -> bool {
         self.manifest_path == self.workspace_root.join("Cargo.toml")
     }
@@ -183,6 +210,16 @@ impl CargoPackage {
 
     pub fn features(&self) -> &BTreeMap<String, Vec<String>> {
         &self.features
+    }
+
+    pub(crate) fn resolve_workspace_providers(
+        &mut self,
+        workspace_packages: &[&CargoPackage],
+        selected_package_ids: &BTreeSet<String>,
+    ) {
+        let mut dependencies = self.dependencies.clone();
+        dependencies.resolve_workspace_providers(workspace_packages, selected_package_ids);
+        self.dependencies = dependencies;
     }
 }
 
@@ -370,13 +407,105 @@ impl CargoProjectLoader {
         });
         let mut workspace_members = metadata.workspace_members;
         workspace_members.sort();
+        let (resolver, resolver_source) = Self::workspace_resolver(&metadata.workspace_root)?;
 
         Ok(CargoDiscovery {
             manifest_path,
             workspace_root: metadata.workspace_root,
+            resolver,
+            resolver_source,
             workspace_members,
             packages,
         })
+    }
+
+    fn workspace_resolver(
+        workspace_root: &Path,
+    ) -> Result<(CargoResolverVersion, CargoResolverSource), CargoFailure> {
+        let manifest_path = workspace_root.join("Cargo.toml");
+        let contents = fs::read_to_string(&manifest_path).map_err(|error| {
+            CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                .with_detail(error.to_string())
+        })?;
+        let manifest = from_str::<TomlValue>(&contents).map_err(|error| {
+            CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                .with_detail(error.to_string())
+        })?;
+        if let Some(resolver) = manifest
+            .get("workspace")
+            .and_then(|workspace| workspace.get("resolver"))
+        {
+            let version = resolver.as_str().ok_or_else(|| {
+                CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                    .with_detail("workspace.resolver must be a string".to_owned())
+            })?;
+            return Self::resolver_version(version)
+                .map(|version| (version, CargoResolverSource::WorkspaceManifest));
+        }
+        if manifest.get("package").is_some() {
+            let edition = Self::root_package_edition(&manifest)?;
+            let resolver = match edition.as_str() {
+                "2015" | "2018" => CargoResolverVersion::V1,
+                "2021" => CargoResolverVersion::V2,
+                "2024" => CargoResolverVersion::V3,
+                _ => {
+                    return Err(CargoFailure::from_message(
+                        ToolErrorKind::CargoMetadata,
+                        t!("cargo.error"),
+                    )
+                    .with_detail(format!(
+                        "unsupported workspace root package edition {edition}"
+                    )));
+                }
+            };
+            return Ok((resolver, CargoResolverSource::RootPackageEdition));
+        }
+        Ok((CargoResolverVersion::V1, CargoResolverSource::CargoDefault))
+    }
+
+    fn root_package_edition(manifest: &TomlValue) -> Result<String, CargoFailure> {
+        let Some(edition) = manifest
+            .get("package")
+            .and_then(|package| package.get("edition"))
+        else {
+            return Ok("2015".to_owned());
+        };
+        if let Some(edition) = edition.as_str() {
+            return Ok(edition.to_owned());
+        }
+        let inherited = edition.as_table().is_some_and(|source| {
+            source.get("workspace").and_then(TomlValue::as_bool) == Some(true)
+        });
+        if inherited {
+            return manifest
+                .get("workspace")
+                .and_then(|workspace| workspace.get("package"))
+                .and_then(|package| package.get("edition"))
+                .and_then(TomlValue::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                        .with_detail("workspace.package.edition is missing".to_owned())
+                });
+        }
+        Err(
+            CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                .with_detail(
+                    "package.edition must be a string or workspace inheritance".to_owned(),
+                ),
+        )
+    }
+
+    fn resolver_version(value: &str) -> Result<CargoResolverVersion, CargoFailure> {
+        match value {
+            "1" => Ok(CargoResolverVersion::V1),
+            "2" => Ok(CargoResolverVersion::V2),
+            "3" => Ok(CargoResolverVersion::V3),
+            _ => Err(
+                CargoFailure::from_message(ToolErrorKind::CargoMetadata, t!("cargo.error"))
+                    .with_detail(format!("unsupported workspace resolver version {value}")),
+            ),
+        }
     }
 }
 
@@ -427,6 +556,10 @@ impl From<TargetDto> for CargoTarget {
 impl DependencyDto {
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 
     pub(crate) fn rename(&self) -> Option<&str> {

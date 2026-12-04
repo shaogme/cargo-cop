@@ -1,9 +1,10 @@
 use std::{
     cmp::Ordering,
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
-use crate::metadata::DependencyDto;
+use crate::{metadata::DependencyDto, CargoPackage};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DependencyKind {
@@ -14,11 +15,22 @@ pub enum DependencyKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkspaceDependencyProvider {
+    Selected { package_id: String },
+    Unselected { package_id: String },
+    NonWorkspace,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoDependency {
+    declaration_id: String,
     dependency_key: String,
     rust_name: String,
     package_name: String,
+    source: Option<String>,
     package_path: Option<PathBuf>,
+    workspace_provider: WorkspaceDependencyProvider,
     kind: DependencyKind,
     target_condition: Option<String>,
     optional: bool,
@@ -32,6 +44,33 @@ pub struct DependencyIndex {
 }
 
 impl CargoDependency {
+    pub fn implicit_library_dependency(
+        package_id: &str,
+        package_name: &str,
+        crate_name: &str,
+    ) -> Self {
+        Self {
+            declaration_id: format!("implicit-library:{package_id}"),
+            dependency_key: crate_name.to_owned(),
+            rust_name: crate_name.to_owned(),
+            package_name: package_name.to_owned(),
+            source: None,
+            package_path: None,
+            workspace_provider: WorkspaceDependencyProvider::Selected {
+                package_id: package_id.to_owned(),
+            },
+            kind: DependencyKind::Normal,
+            target_condition: None,
+            optional: false,
+            uses_default_features: true,
+            features: Vec::new(),
+        }
+    }
+
+    pub fn declaration_id(&self) -> &str {
+        &self.declaration_id
+    }
+
     pub fn dependency_key(&self) -> &str {
         &self.dependency_key
     }
@@ -42,6 +81,14 @@ impl CargoDependency {
 
     pub fn package_name(&self) -> &str {
         &self.package_name
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    pub fn workspace_provider(&self) -> &WorkspaceDependencyProvider {
+        &self.workspace_provider
     }
 
     pub fn package_path(&self) -> Option<&Path> {
@@ -112,10 +159,18 @@ impl DependencyIndex {
                     other => DependencyKind::Other(other.to_owned()),
                 };
                 CargoDependency {
+                    declaration_id: dependency_declaration_id(
+                        dependency_key,
+                        &kind,
+                        dependency.target(),
+                        dependency.name(),
+                    ),
                     dependency_key: dependency_key.to_owned(),
                     rust_name,
                     package_name: dependency.name().to_owned(),
+                    source: dependency.source().map(str::to_owned),
                     package_path: dependency.path().map(PathBuf::from),
+                    workspace_provider: WorkspaceDependencyProvider::Unknown,
                     kind,
                     target_condition: dependency.target().map(|target| target.to_owned()),
                     optional: dependency.optional(),
@@ -127,14 +182,75 @@ impl DependencyIndex {
         dependencies.sort_by(compare_dependencies);
         Self { dependencies }
     }
+
+    pub(crate) fn resolve_workspace_providers(
+        &mut self,
+        workspace_packages: &[&CargoPackage],
+        selected_package_ids: &BTreeSet<String>,
+    ) {
+        for dependency in &mut self.dependencies {
+            dependency.workspace_provider = if dependency.source.is_some() {
+                WorkspaceDependencyProvider::NonWorkspace
+            } else {
+                let candidates = workspace_packages
+                    .iter()
+                    .copied()
+                    .filter(|package| package.name() == dependency.package_name)
+                    .filter(|package| match dependency.package_path.as_deref() {
+                        Some(path) => canonical_path(path)
+                            .zip(canonical_path(package.package_root()))
+                            .is_some_and(|(left, right)| left == right),
+                        None => true,
+                    })
+                    .collect::<Vec<_>>();
+                match candidates.as_slice() {
+                    [package] if selected_package_ids.contains(package.id()) => {
+                        WorkspaceDependencyProvider::Selected {
+                            package_id: package.id().to_owned(),
+                        }
+                    }
+                    [package] => WorkspaceDependencyProvider::Unselected {
+                        package_id: package.id().to_owned(),
+                    },
+                    [] if dependency.package_path.is_some() => {
+                        WorkspaceDependencyProvider::NonWorkspace
+                    }
+                    [] => WorkspaceDependencyProvider::Unknown,
+                    _ => WorkspaceDependencyProvider::Unknown,
+                }
+            };
+        }
+    }
+}
+
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+
+fn dependency_declaration_id(
+    dependency_key: &str,
+    kind: &DependencyKind,
+    target: Option<&str>,
+    package_name: &str,
+) -> String {
+    format!(
+        "{dependency_key}|{}|{}|{}",
+        kind.as_str(),
+        target.unwrap_or(""),
+        package_name
+    )
 }
 
 fn compare_dependencies(left: &CargoDependency, right: &CargoDependency) -> Ordering {
     left.rust_name
         .cmp(&right.rust_name)
-        .then_with(|| left.package_name.cmp(&right.package_name))
-        .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
-        .then_with(|| left.target_condition.cmp(&right.target_condition))
-        .then_with(|| left.package_path.cmp(&right.package_path))
-        .then_with(|| left.optional.cmp(&right.optional))
+        .then_with(|| left.declaration_id.cmp(&right.declaration_id))
+        .then_with(|| {
+            left.package_name
+                .cmp(&right.package_name)
+                .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
+                .then_with(|| left.target_condition.cmp(&right.target_condition))
+                .then_with(|| left.package_path.cmp(&right.package_path))
+                .then_with(|| left.optional.cmp(&right.optional))
+        })
 }

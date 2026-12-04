@@ -4,7 +4,7 @@ pub use self::lookup::ResolvedMacroInput;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cop_cargo::TargetContext;
+use cop_cargo::{TargetContext, WorkspaceDependencyProvider};
 use cop_syntax::{AstNodeId, MacroInvocation, SyntaxNode};
 
 use self::lookup::{
@@ -12,7 +12,12 @@ use self::lookup::{
     ResolvedMacroProfile,
 };
 use super::index::MacroResolverCatalog;
-use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, ConfiguredNode};
+use crate::{
+    analysis::{WorkspaceMacroLookup, WorkspaceMacroLookupRequest},
+    cfg_eval::CfgDecision,
+    module_graph::ModuleNode,
+    ConfiguredNode, WorkspaceMacroCatalog,
+};
 
 #[derive(Clone, Copy)]
 struct MacroProfileContext<'a> {
@@ -27,6 +32,7 @@ impl MacroProfileResolver {
         modules: &[ModuleNode],
         catalog: &MacroResolverCatalog,
         target: &TargetContext,
+        workspace_macro_catalog: Option<&WorkspaceMacroCatalog>,
     ) -> Vec<ResolvedMacroInput> {
         let Some(first_module) = instance_modules.first() else {
             return Vec::new();
@@ -103,11 +109,65 @@ impl MacroProfileResolver {
                             &scope_chain,
                         )
                         .map(|external| {
-                            MacroPathResolver::bind_external_unavailable(
-                                external.dependency,
-                                external.canonical_path,
-                                invocation.start()..invocation.end(),
-                            )
+                            let call = invocation.start()..invocation.end();
+                            let lookup = if external.identity_uncertain {
+                                WorkspaceMacroLookup::Unknown
+                            } else {
+                                match &external.provider {
+                                    WorkspaceDependencyProvider::Selected { package_id }
+                                        if external.target_condition == CfgDecision::True =>
+                                    {
+                                        workspace_macro_catalog.map_or(
+                                            WorkspaceMacroLookup::Unknown,
+                                            |workspace_catalog| {
+                                                workspace_catalog.lookup(
+                                                    WorkspaceMacroLookupRequest {
+                                                        package_id,
+                                                        requested_path: &external.requested_path,
+                                                        target_triple: target.target_triple(),
+                                                        host_target: target.uses_host_target(),
+                                                        compilation_unit_id: external
+                                                            .provider_compilation_unit_id
+                                                            .as_deref(),
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    }
+                                    WorkspaceDependencyProvider::Unselected { .. }
+                                    | WorkspaceDependencyProvider::NonWorkspace => {
+                                        WorkspaceMacroLookup::Absent
+                                    }
+                                    WorkspaceDependencyProvider::Unknown
+                                    | WorkspaceDependencyProvider::Selected { .. } => {
+                                        WorkspaceMacroLookup::Unknown
+                                    }
+                                }
+                            };
+                            match lookup {
+                                WorkspaceMacroLookup::Resolved { binding, stable_id } => {
+                                    MacroPathResolver::bind_workspace(
+                                        external.canonical_path,
+                                        stable_id,
+                                        binding,
+                                        call,
+                                    )
+                                }
+                                WorkspaceMacroLookup::Absent => {
+                                    MacroPathResolver::bind_external_unavailable(
+                                        external.dependency,
+                                        external.canonical_path,
+                                        call,
+                                    )
+                                }
+                                WorkspaceMacroLookup::Ambiguous | WorkspaceMacroLookup::Unknown => {
+                                    MacroPathResolver::bind_external_uncertain(
+                                        external.dependency,
+                                        external.canonical_path,
+                                        call,
+                                    )
+                                }
+                            }
                         })
                     })
             })

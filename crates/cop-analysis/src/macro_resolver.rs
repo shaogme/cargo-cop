@@ -7,17 +7,26 @@ pub(crate) use self::index::{MacroResolverCatalog, MacroResolverIndex};
 
 use std::collections::BTreeSet;
 
-use cop_cargo::TargetContext;
+use cop_cargo::{CargoDependency, TargetContext, WorkspaceDependencyProvider};
 use cop_syntax::AstNodeId;
 
 use crate::{
     cfg_eval::CfgDecision,
     macro_resolver::{index::IndexedMacroUseKind, profile::MacroProfileResolver},
     module_graph::ModuleNode,
-    ConfiguredAst,
+    ConfiguredAst, WorkspaceMacroCatalog,
 };
 
 pub(crate) struct MacroResolver;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkspaceMacroDependency {
+    pub(crate) dependency: CargoDependency,
+    pub(crate) provider: WorkspaceDependencyProvider,
+    pub(crate) target_condition: CfgDecision,
+    pub(crate) provider_compilation_unit_id: Option<String>,
+    pub(crate) has_compilation_plan: bool,
+}
 
 impl MacroResolver {
     pub(crate) fn profile_bindings(
@@ -25,8 +34,15 @@ impl MacroResolver {
         modules: &[ModuleNode],
         catalog: &MacroResolverCatalog,
         target: &TargetContext,
+        workspace_macro_catalog: Option<&WorkspaceMacroCatalog>,
     ) -> Vec<ResolvedMacroInput> {
-        MacroProfileResolver::profile_bindings(instance_modules, modules, catalog, target)
+        MacroProfileResolver::profile_bindings(
+            instance_modules,
+            modules,
+            catalog,
+            target,
+            workspace_macro_catalog,
+        )
     }
 
     pub(crate) fn has_macro_use_import_for_module(

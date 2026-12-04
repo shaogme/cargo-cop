@@ -13,12 +13,12 @@ pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_input::{
     AssemblyMacroKind, CfgCandidate, LocalMacroBinding, MacroGrammar, MacroInput,
-    MacroInputBinding, MacroInputLimit, MacroInputStatus, MacroTokenTree,
+    MacroInputBinding, MacroInputLimit, MacroInputStatus, MacroMatcherBinding, MacroTokenTree,
 };
 pub use macro_matcher::{
-    LocalMacroMatch, MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
+    MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
     MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState, MacroFragmentSpecifier,
-    MacroMatcherElement, MacroRepetitionOperator,
+    MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator,
 };
 pub use syntax::{
     ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,

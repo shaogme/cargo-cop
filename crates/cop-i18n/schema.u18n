@@ -136,6 +136,7 @@ message cargo.operation_error(path: string);
 message cargo.workspace_conflict();
 message cargo.target_cfg_missing(target: string);
 message cargo.feature_context_missing(package: string);
+message cargo.compilation_plan_cycle();
 message cargo.no_scan_packages();
 message cargo.package_not_found(name: string);
 message cargo.package_ambiguous(name: string);

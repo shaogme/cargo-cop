@@ -148,9 +148,9 @@ pub struct MacroCaptureNode {
     repetition_path: Vec<usize>,
 }
 
-/// The matcher result for one local macro invocation.
+/// The result of matching a macro invocation against a definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LocalMacroMatch {
+pub enum MacroMatcherOutcome {
     InputMalformed,
     IdentityUncertain,
     DefinitionUnavailable(MacroDefinitionState),
@@ -163,7 +163,6 @@ pub enum LocalMacroMatch {
     },
     BudgetExceeded,
     Matched {
-        definition: MacroDefinitionId,
         arm_index: usize,
         captures: Vec<MacroCapture>,
         capture_coverage: MacroCaptureCoverage,

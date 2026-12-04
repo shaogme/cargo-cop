@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, ops::Range};
 
 use cop_syntax::{
     AstNodeId, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    LocalMacroMatch, MacroCaptureCoverage, MacroInputLimit, MacroInputStatus, PathSyntax,
+    MacroCaptureCoverage, MacroInputLimit, MacroInputStatus, MacroMatcherOutcome, PathSyntax,
     PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax,
     TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
@@ -226,6 +226,7 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 Some(
                     MacroInputStatus::Unbound
                     | MacroInputStatus::ExternalDefinitionUnavailable { .. }
+                    | MacroInputStatus::ExternalIdentityUncertain { .. }
                     | MacroInputStatus::InvalidGrammar
                     | MacroInputStatus::Limited(
                         MacroInputLimit::AssemblyOperand
@@ -234,7 +235,7 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                     ),
                 ) => TypedSyntaxOwnership::OpaqueMacroInput,
                 Some(MacroInputStatus::CfgCandidate(_)) => TypedSyntaxOwnership::CfgCandidateInput,
-                Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                     capture_coverage,
                     ..
                 })) if *capture_coverage == MacroCaptureCoverage::Complete
@@ -246,7 +247,7 @@ fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntax
                 {
                     TypedSyntaxOwnership::KnownMacroFragment
                 }
-                Some(MacroInputStatus::LocalMatcher(_)) => TypedSyntaxOwnership::OpaqueMacroInput,
+                Some(MacroInputStatus::Matcher(_)) => TypedSyntaxOwnership::OpaqueMacroInput,
                 None => TypedSyntaxOwnership::UnresolvedMacroInput,
             };
         }

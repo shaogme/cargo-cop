@@ -1,34 +1,36 @@
+mod errors;
+
+pub(super) use self::errors::ApplicationFailure;
+
 use std::{
-    borrow::Cow,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
-    error::Error,
     ffi::{OsStr, OsString},
-    fmt,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
+use self::errors::{ApplicationError, STDERR_LOGGER};
 use crate::rule_catalog::{RuleQuery, RuleQueryError};
 use clap::{error::ErrorKind as ClapErrorKind, ArgAction, Parser, ValueEnum};
-use cop_analysis::{AnalysisRequest, ProjectAnalyzer};
+use cop_analysis::{AnalysisRequest, ProjectAnalyzer, WorkspaceMacroCatalog};
 use cop_cargo::{
-    CargoDiscovery, CargoDiscoveryRequest, CargoFailure, CargoProject, CargoProjectLoader,
-    CargoSelection, FeatureSelection, TargetSelector,
+    CargoDiscovery, CargoDiscoveryRequest, CargoProject, CargoProjectLoader, CargoSelection,
+    FeatureSelection, TargetSelector,
 };
 use cop_cfg::{CfgExpression, CfgValue};
 use cop_config::{
-    ConfigFailure, ConfigLoader, ConfigOverrides, ConfigRequest, ConfigResolutionInput,
-    ConfigResolver, ResolvedConfig, ScanTargetScope,
+    ConfigLoader, ConfigOverrides, ConfigRequest, ConfigResolutionInput, ConfigResolver,
+    ResolvedConfig, ScanTargetScope,
 };
-use cop_i18n::{set_current_locale, t, Locale, RenderError};
+use cop_i18n::{set_current_locale, t, Locale};
 use cop_model::{
     Diagnostic, RuleId, ScanResult, ScanStatus, Severity, ToolErrorKind, UnknownRuleId,
 };
 use cop_report::{ReportFormat, Reporter};
 use cop_rules::RuleEngine;
-use log::{set_logger, set_max_level, Level, LevelFilter, Log, Metadata, Record};
+use log::{set_logger, set_max_level, LevelFilter};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum OutputFormat {
@@ -108,21 +110,6 @@ struct CliOptions {
     severities: Vec<String>,
 }
 
-#[derive(Debug)]
-pub(super) struct ApplicationError {
-    kind: ToolErrorKind,
-    message: Cow<'static, str>,
-    detail: Option<String>,
-    locale_override: Option<Locale>,
-}
-
-#[derive(Debug)]
-pub(super) enum ApplicationFailure {
-    Domain(ApplicationError),
-    Render(RenderError),
-    Io(io::Error),
-}
-
 struct ScanOutput {
     result: ScanResult,
     workspace_root: PathBuf,
@@ -140,25 +127,7 @@ struct StartupContext {
     discovery: Option<CargoDiscovery>,
 }
 
-struct StderrLogger;
-
-static STDERR_LOGGER: StderrLogger = StderrLogger;
-
 pub(super) struct Application;
-
-impl Log for StderrLogger {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= Level::Error
-    }
-
-    fn log(&self, record: &Record<'_>) {
-        if self.enabled(record.metadata()) {
-            let _ = writeln!(io::stderr().lock(), "{}: {}", record.level(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
 
 impl OutputFormat {
     fn report_format(self) -> ReportFormat {
@@ -166,109 +135,6 @@ impl OutputFormat {
             Self::Human => ReportFormat::Human,
             Self::Json => ReportFormat::Json,
         }
-    }
-}
-
-impl ApplicationError {
-    fn new(kind: ToolErrorKind, message: Cow<'static, str>) -> Self {
-        Self {
-            kind,
-            message,
-            detail: None,
-            locale_override: None,
-        }
-    }
-
-    fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    fn with_locale(mut self, locale: Locale) -> Self {
-        self.locale_override = Some(locale);
-        self
-    }
-}
-
-impl ApplicationFailure {
-    fn localized(kind: ToolErrorKind, message: Result<Cow<'static, str>, RenderError>) -> Self {
-        match message {
-            Ok(message) => Self::Domain(ApplicationError::new(kind, message)),
-            Err(error) => Self::Render(error),
-        }
-    }
-
-    fn from_cargo(failure: CargoFailure) -> Self {
-        match failure {
-            CargoFailure::Cargo(error) => {
-                let domain_error = ApplicationError::new(error.kind(), error.message_cow());
-                let domain_error = match error.detail() {
-                    Some(detail) => domain_error.with_detail(detail.to_owned()),
-                    None => domain_error,
-                };
-                Self::Domain(domain_error)
-            }
-            CargoFailure::Render(error) => Self::Render(error),
-        }
-    }
-
-    fn from_config(failure: ConfigFailure) -> Self {
-        match failure {
-            ConfigFailure::Config(error) => {
-                let domain_error =
-                    ApplicationError::new(ToolErrorKind::Configuration, error.message_cow());
-                let domain_error = match error.detail() {
-                    Some(detail) => domain_error.with_detail(detail.to_owned()),
-                    None => domain_error,
-                };
-                Self::Domain(domain_error)
-            }
-            ConfigFailure::Render(error) => Self::Render(error),
-        }
-    }
-
-    fn with_locale(self, locale: Locale) -> Self {
-        match self {
-            Self::Domain(error) => Self::Domain(error.with_locale(locale)),
-            failure => failure,
-        }
-    }
-
-    fn with_detail(self, detail: impl Into<String>) -> Self {
-        match self {
-            Self::Domain(error) => Self::Domain(error.with_detail(detail)),
-            failure => failure,
-        }
-    }
-}
-
-impl fmt::Display for ApplicationFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Domain(error) => {
-                formatter.write_str(&error.message)?;
-                if let Some(detail) = &error.detail {
-                    write!(formatter, ": {detail}")?;
-                }
-                Ok(())
-            }
-            Self::Render(error) => error.fmt(formatter),
-            Self::Io(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl Error for ApplicationFailure {}
-
-impl From<RenderError> for ApplicationFailure {
-    fn from(error: RenderError) -> Self {
-        Self::Render(error)
-    }
-}
-
-impl From<io::Error> for ApplicationFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
     }
 }
 
@@ -406,10 +272,10 @@ impl Application {
         workspace_root: &Path,
         fallback_locale: Locale,
     ) -> Result<ExitCode, ApplicationFailure> {
-        let locale = error.locale_override.unwrap_or(fallback_locale);
-        let mut diagnostic = Diagnostic::tool(error.kind, error.message);
-        if let Some(detail) = error.detail {
-            diagnostic = diagnostic.with_detail(detail);
+        let locale = error.locale_override().unwrap_or(fallback_locale);
+        let mut diagnostic = Diagnostic::tool(error.kind(), error.message_cow());
+        if let Some(detail) = error.detail() {
+            diagnostic = diagnostic.with_detail(detail.to_owned());
         }
         let result = ScanResult::new(ScanStatus::Incomplete, vec![diagnostic], 0);
         Self::write_report(&result, workspace_root, format, locale)?;
@@ -466,10 +332,49 @@ impl Application {
         discovery: Option<CargoDiscovery>,
     ) -> Result<ScanOutput, ApplicationFailure> {
         let prepared = Self::prepare(&options, fallback_locale, discovery)?;
+        let mut workspace_macro_catalog = WorkspaceMacroCatalog::default();
+        let plan = prepared.project.compilation_plan();
+        let order = plan.topological_order().ok_or_else(|| {
+            ApplicationFailure::localized(
+                ToolErrorKind::CargoMetadata,
+                t!("cargo.compilation_plan_cycle"),
+            )
+        })?;
+        let mut unit_snapshots = BTreeMap::<String, Vec<_>>::new();
+        for unit_id in order {
+            let Some(unit) = plan.units().iter().find(|unit| unit.id() == unit_id) else {
+                continue;
+            };
+            if !unit.is_scan_required() && !unit.is_provider_required() {
+                continue;
+            }
+            let Some(package) = prepared
+                .project
+                .packages()
+                .iter()
+                .find(|package| package.id() == unit.package_id())
+            else {
+                continue;
+            };
+            let snapshot = ProjectAnalyzer::analyze(
+                AnalysisRequest::new(package)
+                    .with_workspace_macro_catalog(&workspace_macro_catalog)
+                    .with_compilation_plan(plan)
+                    .with_compilation_unit_id(unit_id.as_str()),
+            )?;
+            workspace_macro_catalog.merge(snapshot.workspace_macro_catalog());
+            if unit.is_scan_required() {
+                unit_snapshots
+                    .entry(package.id().to_owned())
+                    .or_default()
+                    .push(snapshot);
+            }
+        }
         let mut diagnostics = Vec::new();
         let mut status = ScanStatus::Complete;
         for package in prepared.project.packages() {
-            let snapshot = ProjectAnalyzer::analyze(AnalysisRequest::new(package))?;
+            let snapshots = unit_snapshots.remove(package.id()).unwrap_or_default();
+            let snapshot = ProjectAnalyzer::aggregate(package, snapshots);
             status = status.combine(snapshot.status());
             diagnostics.extend(snapshot.diagnostics().iter().cloned());
             let rule_diagnostics = RuleEngine::run(&snapshot, &prepared.configuration)?;

@@ -18,6 +18,7 @@ pub struct ResolvedFeatures {
     activated_dependencies: BTreeSet<String>,
     dependency_features: BTreeMap<String, BTreeSet<String>>,
     feature_dependency_features: BTreeMap<String, BTreeSet<String>>,
+    uncertain: bool,
 }
 
 struct FeatureExpansion<'a> {
@@ -72,12 +73,22 @@ impl ResolvedFeatures {
     pub fn contains(&self, feature: &str) -> bool {
         self.enabled.contains(feature)
     }
+
+    pub fn is_certain(&self) -> bool {
+        !self.uncertain
+    }
+
+    pub(crate) fn with_uncertainty(mut self, uncertain: bool) -> Self {
+        self.uncertain = uncertain;
+        self
+    }
 }
 
 impl FeatureResolver {
     pub(crate) fn resolve(
         package: &CargoPackage,
         selection: &FeatureSelection,
+        active_declarations: &BTreeSet<String>,
     ) -> Result<ResolvedFeatures, CargoFailure> {
         let definitions = package.features();
         let mut resolved = ResolvedFeatures::default();
@@ -156,7 +167,7 @@ impl FeatureResolver {
                     .insert(feature);
             }
         }
-        Self::add_declared_dependency_features(package, &mut resolved);
+        Self::add_declared_dependency_features(package, active_declarations, &mut resolved);
         Ok(resolved)
     }
 }
@@ -208,8 +219,15 @@ impl FeatureExpansion<'_> {
 }
 
 impl FeatureResolver {
-    fn add_declared_dependency_features(package: &CargoPackage, resolved: &mut ResolvedFeatures) {
+    fn add_declared_dependency_features(
+        package: &CargoPackage,
+        active_declarations: &BTreeSet<String>,
+        resolved: &mut ResolvedFeatures,
+    ) {
         for dependency in package.dependencies().dependencies() {
+            if !active_declarations.contains(dependency.declaration_id()) {
+                continue;
+            }
             let name = dependency.dependency_key();
             let active =
                 !dependency.is_optional() || resolved.activated_dependencies.contains(name);

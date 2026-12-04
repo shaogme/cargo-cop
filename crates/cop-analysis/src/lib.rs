@@ -9,7 +9,7 @@ mod module_graph;
 mod symbol_index;
 mod syntax_facts;
 
-pub use analysis::{AnalysisRequest, AnalysisSnapshot, ProjectAnalyzer};
+pub use analysis::{AnalysisRequest, AnalysisSnapshot, ProjectAnalyzer, WorkspaceMacroCatalog};
 pub use cfg_eval::CfgDecision;
 pub use configured_ast::{
     ConfiguredAst, ConfiguredAstIssue, ConfiguredAstIssueKind, ConfiguredAttributeEvaluation,

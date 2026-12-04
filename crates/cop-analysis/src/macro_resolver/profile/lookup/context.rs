@@ -1,10 +1,11 @@
 use std::ops::Range;
 
-use cop_cargo::TargetContext;
+use cop_cargo::{DependencyKind, TargetContext, WorkspaceDependencyProvider};
 use cop_syntax::{MacroGrammar, MacroInputBinding, MacroInputLimit, ParseOutput};
 
 use super::catalog::MacroIdentityRecord;
 use crate::{
+    cfg_eval::CfgDecision,
     macro_resolver::index::{MacroResolverCatalog, MacroResolverIndex},
     module_graph::ModuleNode,
     ConfiguredAst,
@@ -58,9 +59,19 @@ pub(crate) struct MacroLookupContext<'a> {
     pub(crate) call_condition: Option<&'a str>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalMacroIdentity {
     pub dependency: String,
+    pub dependency_alias: String,
+    pub dependency_declaration_id: Option<String>,
+    pub dependency_key: Option<String>,
     pub canonical_path: String,
+    pub provider: WorkspaceDependencyProvider,
+    pub target_condition: CfgDecision,
+    pub dependency_kind: DependencyKind,
+    pub identity_uncertain: bool,
+    pub requested_path: Vec<String>,
+    pub provider_compilation_unit_id: Option<String>,
 }
 
 impl ResolvedPublicPath {

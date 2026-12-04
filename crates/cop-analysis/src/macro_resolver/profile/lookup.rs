@@ -16,7 +16,8 @@ pub(super) use self::{
 use std::{collections::BTreeSet, ops::Range};
 
 use cop_syntax::{
-    AstNodeId, LocalMacroBinding, MacroDefinitionId, MacroInputBinding, MacroInvocation, PathSyntax,
+    AstNodeId, LocalMacroBinding, MacroDefinitionId, MacroInputBinding, MacroInvocation,
+    MacroMatcherBinding, PathSyntax,
 };
 
 use self::{
@@ -45,6 +46,14 @@ enum ResolvedMacroIdentity {
         dependency: String,
         canonical_path: String,
     },
+    ExternalUncertain {
+        dependency: String,
+        canonical_path: String,
+    },
+    Workspace {
+        definition_id: String,
+        canonical_path: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,7 +71,9 @@ impl ResolvedMacroInput {
         match &self.identity {
             ResolvedMacroIdentity::Standard { canonical_path, .. }
             | ResolvedMacroIdentity::Local { canonical_path, .. }
-            | ResolvedMacroIdentity::ExternalUnavailable { canonical_path, .. } => canonical_path,
+            | ResolvedMacroIdentity::ExternalUnavailable { canonical_path, .. }
+            | ResolvedMacroIdentity::ExternalUncertain { canonical_path, .. }
+            | ResolvedMacroIdentity::Workspace { canonical_path, .. } => canonical_path,
         }
     }
 
@@ -70,7 +81,9 @@ impl ResolvedMacroInput {
         match &self.identity {
             ResolvedMacroIdentity::Standard { public_path, .. } => public_path.as_deref(),
             ResolvedMacroIdentity::Local { .. }
-            | ResolvedMacroIdentity::ExternalUnavailable { .. } => None,
+            | ResolvedMacroIdentity::ExternalUnavailable { .. }
+            | ResolvedMacroIdentity::ExternalUncertain { .. }
+            | ResolvedMacroIdentity::Workspace { .. } => None,
         }
     }
 
@@ -78,22 +91,40 @@ impl ResolvedMacroInput {
         match &self.identity {
             ResolvedMacroIdentity::Standard { stable_since, .. } => *stable_since,
             ResolvedMacroIdentity::Local { .. }
-            | ResolvedMacroIdentity::ExternalUnavailable { .. } => None,
+            | ResolvedMacroIdentity::ExternalUnavailable { .. }
+            | ResolvedMacroIdentity::ExternalUncertain { .. }
+            | ResolvedMacroIdentity::Workspace { .. } => None,
         }
     }
 
     pub fn local_definition(&self) -> Option<&MacroDefinitionId> {
         match &self.identity {
-            ResolvedMacroIdentity::Standard { .. } => None,
+            ResolvedMacroIdentity::Standard { .. } | ResolvedMacroIdentity::Workspace { .. } => {
+                None
+            }
             ResolvedMacroIdentity::Local { definition, .. } => Some(definition),
-            ResolvedMacroIdentity::ExternalUnavailable { .. } => None,
+            ResolvedMacroIdentity::ExternalUnavailable { .. }
+            | ResolvedMacroIdentity::ExternalUncertain { .. } => None,
         }
     }
 
     pub fn external_dependency(&self) -> Option<&str> {
         match &self.identity {
-            ResolvedMacroIdentity::ExternalUnavailable { dependency, .. } => Some(dependency),
-            ResolvedMacroIdentity::Standard { .. } | ResolvedMacroIdentity::Local { .. } => None,
+            ResolvedMacroIdentity::ExternalUnavailable { dependency, .. }
+            | ResolvedMacroIdentity::ExternalUncertain { dependency, .. } => Some(dependency),
+            ResolvedMacroIdentity::Standard { .. }
+            | ResolvedMacroIdentity::Local { .. }
+            | ResolvedMacroIdentity::Workspace { .. } => None,
+        }
+    }
+
+    pub fn workspace_definition_id(&self) -> Option<&str> {
+        match &self.identity {
+            ResolvedMacroIdentity::Workspace { definition_id, .. } => Some(definition_id),
+            ResolvedMacroIdentity::Standard { .. }
+            | ResolvedMacroIdentity::Local { .. }
+            | ResolvedMacroIdentity::ExternalUnavailable { .. }
+            | ResolvedMacroIdentity::ExternalUncertain { .. } => None,
         }
     }
 }
@@ -139,6 +170,35 @@ impl MacroPathResolver {
             binding: MacroInputBinding::external_definition_unavailable(call, dependency.clone()),
             identity: ResolvedMacroIdentity::ExternalUnavailable {
                 dependency,
+                canonical_path,
+            },
+        }
+    }
+
+    pub(super) fn bind_external_uncertain(
+        dependency: String,
+        canonical_path: String,
+        call: Range<usize>,
+    ) -> ResolvedMacroInput {
+        ResolvedMacroInput {
+            binding: MacroInputBinding::external_identity_uncertain(call, dependency.clone()),
+            identity: ResolvedMacroIdentity::ExternalUncertain {
+                dependency,
+                canonical_path,
+            },
+        }
+    }
+
+    pub(super) fn bind_workspace(
+        canonical_path: String,
+        definition_id: String,
+        binding: MacroMatcherBinding,
+        call: Range<usize>,
+    ) -> ResolvedMacroInput {
+        ResolvedMacroInput {
+            binding: MacroInputBinding::macro_matcher(call, binding),
+            identity: ResolvedMacroIdentity::Workspace {
+                definition_id,
                 canonical_path,
             },
         }

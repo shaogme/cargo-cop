@@ -136,6 +136,7 @@ message cargo.operation_error = "Could not process Cargo configuration at {path}
 message cargo.workspace_conflict = "--workspace cannot be used together with --package";
 message cargo.target_cfg_missing = "cfg information is missing for target {target}";
 message cargo.feature_context_missing = "feature context is missing for package {package}";
+message cargo.compilation_plan_cycle = "The workspace compilation unit plan contains a dependency cycle";
 message cargo.no_scan_packages = "The manifest did not match a scannable workspace package";
 message cargo.package_not_found = "Package {name} does not exist in the workspace";
 message cargo.package_ambiguous = "Package name {name} is ambiguous; split the workspace or specify a unique package name";

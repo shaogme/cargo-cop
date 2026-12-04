@@ -9,7 +9,7 @@ use cop_model::SourceSpan;
 use cop_syntax::{AstNodeId, Attribute, ParseOutput, SyntaxNode};
 
 use super::lint_attributes::ConfiguredAttribute;
-use crate::{cfg_eval::CfgDecision, ConfiguredAst};
+use crate::{cfg_eval::CfgDecision, macro_resolver::WorkspaceMacroDependency, ConfiguredAst};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ModuleNodeData {
@@ -34,6 +34,7 @@ pub(super) struct ModuleNodeData {
     pub(super) source_instance: usize,
     pub(super) parent_source_instance: Option<usize>,
     pub(super) macro_dependency_packages: BTreeMap<String, String>,
+    pub(super) workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
     pub(super) module_dir: Option<PathBuf>,
     pub(super) crate_root: bool,
     pub(super) inline: bool,
@@ -158,6 +159,22 @@ impl ModuleNode {
             .macro_dependency_packages
             .get(crate_name)
             .map(String::as_str)
+    }
+
+    pub(crate) fn workspace_macro_dependency_entries(
+        &self,
+    ) -> impl Iterator<Item = &WorkspaceMacroDependency> {
+        self.data.workspace_macro_dependencies.values().flatten()
+    }
+
+    pub(crate) fn workspace_macro_dependencies_for_alias(
+        &self,
+        alias: &str,
+    ) -> &[WorkspaceMacroDependency] {
+        self.data
+            .workspace_macro_dependencies
+            .get(alias)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn is_crate_root(&self) -> bool {

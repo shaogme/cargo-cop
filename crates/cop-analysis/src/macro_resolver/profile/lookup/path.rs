@@ -256,7 +256,10 @@ impl PathResolver {
             "core" => true,
             "std" => MacroAvailability::std_is_available(context, scopes),
             "alloc" => MacroAvailability::alloc_is_available(context, scopes),
-            _ => context.module.macro_dependency_package(root).is_some(),
+            _ => !context
+                .module
+                .workspace_macro_dependencies_for_alias(root)
+                .is_empty(),
         }
     }
 

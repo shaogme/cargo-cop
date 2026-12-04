@@ -533,6 +533,7 @@ impl ConfiguredAst {
                 }
                 MacroInputStatus::Unbound
                 | MacroInputStatus::ExternalDefinitionUnavailable { .. }
+                | MacroInputStatus::ExternalIdentityUncertain { .. }
                     if invocation
                         .path()
                         .segments()

@@ -1,8 +1,8 @@
 use cop_syntax::{
     AttributeMetaArgument, AttributeMetaValueKind, CoverageStatus, ExpressionSyntax,
     ExpressionSyntaxKind, ForeignItemSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    LiteralKind, LocalMacroBinding, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionId,
-    MacroDefinitionState, MacroInputBinding, MacroInputStatus, ParseIssueCode, ParseIssueKind,
+    LiteralKind, LocalMacroBinding, MacroCaptureCoverage, MacroDefinitionId, MacroDefinitionState,
+    MacroInputBinding, MacroInputStatus, MacroMatcherOutcome, ParseIssueCode, ParseIssueKind,
     ParseOptions, ParseOutput, PatternSyntaxKind, RustEdition, RustParser, SourceFile,
     SyntaxNodeKind, TypeSyntaxKind, UnaryOperator, VisibilityKind,
 };
@@ -127,7 +127,7 @@ fn local_macro_matcher_keeps_arms_captures_and_trailing_separator_semantics() {
 
     assert!(matches!(
         &statuses[0],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 0,
             captures,
             capture_coverage: MacroCaptureCoverage::Complete,
@@ -136,7 +136,7 @@ fn local_macro_matcher_keeps_arms_captures_and_trailing_separator_semantics() {
     ));
     assert!(matches!(
         &statuses[1],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 1,
             captures,
             capture_coverage: MacroCaptureCoverage::Complete,
@@ -148,7 +148,7 @@ fn local_macro_matcher_keeps_arms_captures_and_trailing_separator_semantics() {
     ));
     assert_eq!(
         statuses[2],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
 }
 
@@ -168,7 +168,7 @@ fn failed_tail_fragment_allows_later_matcher_arms() {
 
     assert!(matches!(
         status,
-        Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 1,
             captures,
             ..
@@ -190,8 +190,8 @@ fn local_macro_matcher_stops_at_its_operation_budget() {
 
     assert_eq!(
         status,
-        Some(&MacroInputStatus::LocalMatcher(
-            LocalMacroMatch::BudgetExceeded
+        Some(&MacroInputStatus::Matcher(
+            MacroMatcherOutcome::BudgetExceeded
         ))
     );
 }
@@ -217,11 +217,11 @@ fn local_macro_matcher_accepts_any_outer_delimiter_and_tracks_optional_repetitio
     assert_eq!(delimiter_statuses.len(), 4);
     assert!(delimiter_statuses[..3].iter().all(|status| matches!(
         status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
     )));
     assert_eq!(
         delimiter_statuses[3],
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
 
     let optional = parse_with_local_binding(
@@ -242,19 +242,19 @@ fn local_macro_matcher_accepts_any_outer_delimiter_and_tracks_optional_repetitio
     assert_eq!(optional_statuses.len(), 3);
     assert!(matches!(
         optional_statuses[0],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. })
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. })
             if captures.is_empty()
     ));
     assert!(matches!(
         optional_statuses[1],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. })
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. })
             if captures.len() == 1
                 && captures[0].occurrences().len() == 1
                 && captures[0].occurrences()[0].repetition_path() == [0]
     ));
     assert_eq!(
         optional_statuses[2],
-        &MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        &MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
 }
 
@@ -269,7 +269,7 @@ fn local_macro_expression_capture_stays_inside_its_nested_delimiter_scope() {
         .find_map(|node| node.macro_invocation())
         .map(|invocation| invocation.input().status())
         .expect("nested expression invocation");
-    let MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) = status else {
+    let MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. }) = status else {
         panic!("nested matcher should match: {status:?}");
     };
     let occurrence = captures[0].occurrences()[0].bounds();
@@ -297,7 +297,7 @@ fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() 
         .expect("item fragment invocation");
     assert!(matches!(
         item_status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -318,7 +318,7 @@ fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() 
         .expect("statement fragment invocation");
     assert!(matches!(
         statement_status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Complete,
             ..
         })
@@ -340,7 +340,7 @@ fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() 
         .find_map(|node| node.macro_invocation())
         .is_some_and(|invocation| matches!(
             invocation.input().status(),
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                 capture_coverage: MacroCaptureCoverage::Complete,
                 ..
             })
@@ -360,7 +360,7 @@ fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() 
         .find_map(|node| node.macro_invocation())
         .map(|invocation| invocation.input().status())
         .expect("visibility fragment invocation");
-    let MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) =
+    let MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. }) =
         visibility_status
     else {
         panic!("empty visibility should match: {visibility_status:?}");
@@ -385,7 +385,7 @@ fn local_macro_nested_repetitions_keep_each_occurrence_path() {
         .iter()
         .find_map(|node| node.macro_invocation())
         .and_then(|invocation| match invocation.input().status() {
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => {
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. }) => {
                 captures.first()
             }
             _ => None,
@@ -443,7 +443,7 @@ fn local_literal_fragment_captures_an_optional_negative_sign() {
         .iter()
         .find_map(|node| node.macro_invocation())
         .and_then(|invocation| match invocation.input().status() {
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => captures
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. }) => captures
                 .first()
                 .map(|capture| capture.occurrences()[0].bounds()),
             _ => None,
@@ -524,19 +524,19 @@ fn local_matcher_compares_exact_tokens_and_accepts_keyword_ident_fragments() {
 
     assert_eq!(
         statuses[0],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
     assert!(matches!(
         statuses[1],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
     ));
     assert!(matches!(
         statuses[2],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
     ));
     assert_eq!(
         statuses[3],
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::NoArm)
+        MacroInputStatus::Matcher(MacroMatcherOutcome::NoArm)
     );
 }
 
@@ -553,7 +553,7 @@ fn local_ident_and_literal_fragments_cover_special_and_boolean_tokens() {
         .iter()
         .find_map(|node| node.macro_invocation())
         .and_then(|invocation| match invocation.input().status() {
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { captures, .. }) => captures
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { captures, .. }) => captures
                 .first()?
                 .occurrences()
                 .first()
@@ -580,8 +580,8 @@ fn local_ident_and_literal_fragments_cover_special_and_boolean_tokens() {
             .iter()
             .find_map(|node| node.macro_invocation())
             .map(|invocation| invocation.input().status()),
-        Some(MacroInputStatus::LocalMatcher(
-            LocalMacroMatch::Matched { .. }
+        Some(MacroInputStatus::Matcher(
+            MacroMatcherOutcome::Matched { .. }
         ))
     ));
 }
@@ -626,7 +626,7 @@ fn local_expression_type_and_pattern_captures_build_scoped_syntax_nodes() {
         .iter()
         .find_map(|node| node.macro_invocation())
         .and_then(|invocation| match invocation.input().status() {
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                 captures,
                 capture_coverage: MacroCaptureCoverage::Complete,
                 ..
@@ -729,7 +729,7 @@ fn unseparated_repetition_reports_rust_style_local_ambiguity() {
             .iter()
             .find_map(|node| node.macro_invocation())
             .map(|invocation| invocation.input().status()),
-        Some(&MacroInputStatus::LocalMatcher(LocalMacroMatch::Ambiguous))
+        Some(&MacroInputStatus::Matcher(MacroMatcherOutcome::Ambiguous))
     );
 }
 
@@ -749,7 +749,7 @@ fn separated_repetition_checks_start_token_ambiguity() {
 
     assert_eq!(
         status,
-        Some(&MacroInputStatus::LocalMatcher(LocalMacroMatch::Ambiguous))
+        Some(&MacroInputStatus::Matcher(MacroMatcherOutcome::Ambiguous))
     );
 }
 
@@ -770,7 +770,7 @@ fn expression_repetition_does_not_claim_a_semicolon_start() {
 
     assert!(matches!(
         status,
-        Some(MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        Some(MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             arm_index: 0,
             ..
         }))
@@ -896,7 +896,7 @@ fn matcher_follow_validation_separates_enforced_rules_from_reference_invariants(
         assert!(
             matches!(
                 status,
-                MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched { .. })
+                MacroInputStatus::Matcher(MacroMatcherOutcome::Matched { .. })
             ),
             "{name}: {status:?}"
         );
@@ -920,7 +920,7 @@ fn local_macro_capture_coverage_tracks_invalid_syntax_and_definition_edition() {
         .status();
     assert!(matches!(
         invalid_capture,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Invalid,
             ..
         })
@@ -964,7 +964,7 @@ fn local_macro_capture_coverage_tracks_invalid_syntax_and_definition_edition() {
             .status();
         assert!(matches!(
             status,
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                 capture_coverage,
                 ..
             }) if *capture_coverage == expected
@@ -986,7 +986,7 @@ fn local_macro_capture_coverage_tracks_invalid_syntax_and_definition_edition() {
             .status();
         assert!(matches!(
             status,
-            MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+            MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                 capture_coverage,
                 ..
             }) if *capture_coverage == expected
@@ -1012,7 +1012,7 @@ fn block_fragment_rejects_block_inner_attributes() {
 
     assert!(matches!(
         status,
-        MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+        MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
             capture_coverage: MacroCaptureCoverage::Invalid,
             ..
         })

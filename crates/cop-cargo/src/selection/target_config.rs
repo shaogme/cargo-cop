@@ -12,6 +12,16 @@ use toml::{from_str, Value};
 
 use crate::metadata::{CargoError, CargoFailure};
 
+const UNMODELED_CFG_NAMES: [&str; 7] = [
+    "debug_assertions",
+    "panic",
+    "target_feature",
+    "target_has_atomic",
+    "target_has_atomic_equal_alignment",
+    "target_has_atomic_load_store",
+    "target_has_atomic_primitive_alignment",
+];
+
 pub(super) struct RustcInfo {
     pub(super) host: String,
     pub(super) version: [u32; 3],
@@ -42,15 +52,18 @@ impl TargetConfiguration {
             .collect()
     }
 
-    pub(super) fn target_condition_matches(
+    pub(super) fn target_condition_decision(
         condition: &str,
         target_triple: &str,
         values: &[CfgValue],
-        features: &BTreeSet<String>,
-    ) -> Result<bool, CargoFailure> {
+    ) -> Result<CfgDecision, CargoFailure> {
         let condition = condition.trim();
         if !condition.starts_with("cfg(") {
-            return Ok(condition == target_triple);
+            return Ok(if condition == target_triple {
+                CfgDecision::True
+            } else {
+                CfgDecision::False
+            });
         }
         let expression = CfgExpression::parse(condition).map_err(|_| {
             match t!(
@@ -61,9 +74,8 @@ impl TargetConfiguration {
                 Err(error) => CargoFailure::Render(error),
             }
         })?;
-        let context = CfgContext::new(values, Some(features));
-        let decision = CfgEvaluator::new(&context).evaluate(&expression);
-        Ok(decision == CfgDecision::True)
+        let context = CfgContext::new(values, None);
+        Ok(CfgEvaluator::new(&context).evaluate(&expression))
     }
 
     pub(super) fn resolve_target_triples(
@@ -188,6 +200,12 @@ impl TargetConfiguration {
             .lines()
             .filter_map(Self::parse_cfg_value)
             .collect::<Vec<_>>();
+        cfg_values.retain(|value| !UNMODELED_CFG_NAMES.contains(&value.name()));
+        cfg_values.extend(
+            UNMODELED_CFG_NAMES
+                .iter()
+                .map(|name| CfgValue::unknown(*name)),
+        );
         cfg_values.sort();
         Ok(cfg_values)
     }
@@ -288,6 +306,9 @@ impl TargetConfiguration {
 
 #[cfg(test)]
 mod tests {
+    use cop_cfg::{CfgContext, CfgDecision, CfgEvaluator, CfgExpression};
+    use cop_model::ToolErrorKind;
+
     use super::TargetConfiguration;
 
     #[test]
@@ -308,5 +329,28 @@ mod tests {
         assert!(
             TargetConfiguration::parse_rustc_info("host: x86_64-unknown-linux-gnu\n").is_none()
         );
+    }
+
+    #[test]
+    fn keeps_profile_and_target_flag_cfgs_unknown_without_a_cargo_unit() {
+        let rustc = TargetConfiguration::rustc_info().expect("rustc info");
+        let values = TargetConfiguration::query_cfg(&rustc.host, ToolErrorKind::CargoMetadata)
+            .expect("target cfg");
+        let context = CfgContext::new(&values, None);
+        let evaluator = CfgEvaluator::new(&context);
+
+        for predicate in [
+            "debug_assertions",
+            "panic = \"unwind\"",
+            "target_feature = \"sse2\"",
+            "target_has_atomic = \"64\"",
+        ] {
+            let expression = CfgExpression::parse(predicate).expect("cfg predicate");
+            assert_eq!(
+                evaluator.evaluate(&expression),
+                CfgDecision::Unknown,
+                "{predicate}"
+            );
+        }
     }
 }

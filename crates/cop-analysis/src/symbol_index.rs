@@ -706,7 +706,7 @@ impl SymbolIndexBuilder {
                 let dependency_kind_is_active = match dependency.kind() {
                     DependencyKind::Normal => !build_script,
                     DependencyKind::Build => build_script,
-                    DependencyKind::Development => target.cfg_test(),
+                    DependencyKind::Development => target.is_development_target(),
                     DependencyKind::Other(_) => false,
                 };
                 if !dependency_kind_is_active

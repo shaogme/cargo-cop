@@ -9,8 +9,8 @@ use cop_cargo::{SelectedPackage, TargetContext};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity, ToolErrorKind};
 use cop_syntax::{
-    CoverageStatus, ItemSyntaxKind, LocalMacroMatch, MacroCaptureCoverage, MacroDefinitionState,
-    MacroInputStatus, ParseIssueCode, ParseOutput,
+    CoverageStatus, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState, MacroInputStatus,
+    MacroMatcherOutcome, ParseIssueCode, ParseOutput,
 };
 
 use super::scope::{IssueRequest, ModuleScope, ScopeSupport};
@@ -96,15 +96,16 @@ impl<'a> GraphIssueReporter<'a> {
                 invocation.input().status(),
                 MacroInputStatus::Unbound
                     | MacroInputStatus::ExternalDefinitionUnavailable { .. }
-                    | MacroInputStatus::LocalMatcher(
-                        LocalMacroMatch::IdentityUncertain
-                            | LocalMacroMatch::BudgetExceeded
-                            | LocalMacroMatch::MatcherLimited { .. }
+                    | MacroInputStatus::ExternalIdentityUncertain { .. }
+                    | MacroInputStatus::Matcher(
+                        MacroMatcherOutcome::IdentityUncertain
+                            | MacroMatcherOutcome::BudgetExceeded
+                            | MacroMatcherOutcome::MatcherLimited { .. }
                     )
-                    | MacroInputStatus::LocalMatcher(LocalMacroMatch::DefinitionUnavailable(
+                    | MacroInputStatus::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
                         MacroDefinitionState::Unsupported
                     ))
-                    | MacroInputStatus::LocalMatcher(LocalMacroMatch::Matched {
+                    | MacroInputStatus::Matcher(MacroMatcherOutcome::Matched {
                         capture_coverage: MacroCaptureCoverage::Complete
                             | MacroCaptureCoverage::Unsupported,
                         ..
