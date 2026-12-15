@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-cop"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "clap",
  "cop-analysis",
@@ -118,7 +118,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "cop-analysis"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-cargo",
  "cop-cfg",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "cop-cargo"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -141,11 +141,11 @@ dependencies = [
 
 [[package]]
 name = "cop-cfg"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "cop-config"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "cop-i18n"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "language-tags",
  "u18n",
@@ -164,11 +164,11 @@ dependencies = [
 
 [[package]]
 name = "cop-model"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "cop-report"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-i18n",
  "cop-model",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "cop-rules"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-analysis",
  "cop-config",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "cop-syntax"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -400,9 +400,9 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "u18n"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "298fa0d8ee6432d9e264a1de8ddc0050702ca32e3c0bab6c4c6259c424bc2238"
+checksum = "41c9071cfaa8839fcaef5fa84b4cd18697da15beb42a0300d5e639a4db6b08a1"
 dependencies = [
  "u18n-locale-tag",
  "u18n-macros",
@@ -410,27 +410,28 @@ dependencies = [
 
 [[package]]
 name = "u18n-ast"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "417279e378dcae1cceb25603f0cfa1b50e57de8fca309900cb131289a37a175d"
+checksum = "396787ab119fe361efcab03480c5e44818e39e6d33ae27a1c8ab782bac29535b"
 
 [[package]]
 name = "u18n-compiler"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df54331c1c247a86398868e6a5c4562aaf204a3b44b5ead8ba39238f721a3e4f"
+checksum = "616145d3e78c6fbb069c9452ea46b0c0b948ec36d7530bc6fe280261c459823a"
 dependencies = [
  "u18n-ast",
  "u18n-locale",
  "u18n-locale-tag",
  "u18n-schema",
+ "unicode-width",
 ]
 
 [[package]]
 name = "u18n-locale"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f779a2a897d06cf6cd395d1314b44b612d75ae75240a3ccb102ee5c75b05c568"
+checksum = "439dd984bc7fc8094741d0a42a35c84bd7f8b456b67589b5e379bfc138315077"
 dependencies = [
  "u18n-ast",
  "u18n-locale-tag",
@@ -438,15 +439,15 @@ dependencies = [
 
 [[package]]
 name = "u18n-locale-tag"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a4bd053c30e4a0be6f597744039d2cd5e4c14f2ddb94e3075e98f8e122815a5"
+checksum = "69a67b660063e26b53756885c0f38eedee88cb0b661acfcd7237f815bc77fc84"
 
 [[package]]
 name = "u18n-macros"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1011a412ca67beb398b66f724183a8b7bbc338ff6665e6f7f0a181c9f8437ce8"
+checksum = "977af570278bd801157d74a81d1cd7f5913bba02cdac360d79290ebdd5871406"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -455,9 +456,9 @@ dependencies = [
 
 [[package]]
 name = "u18n-schema"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f95ec1097521899db22595056df67103a2c2c17f8c2b7dc0b9348be9731c4202"
+checksum = "f0f77aaf24d4b1e5bde10542a2b13245f4dca57ba338414e9bc1b9503a9ecbb2"
 dependencies = [
  "u18n-ast",
 ]
@@ -467,6 +468,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "utf8parse"
