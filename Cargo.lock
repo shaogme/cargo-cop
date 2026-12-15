@@ -68,7 +68,6 @@ dependencies = [
  "cop-syntax",
  "log",
  "serde_json",
- "u18n",
 ]
 
 [[package]]
@@ -126,7 +125,6 @@ dependencies = [
  "cop-i18n",
  "cop-model",
  "cop-syntax",
- "u18n",
 ]
 
 [[package]]
@@ -139,7 +137,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
- "u18n",
 ]
 
 [[package]]
@@ -154,7 +151,6 @@ dependencies = [
  "cop-i18n",
  "cop-model",
  "toml",
- "u18n",
 ]
 
 [[package]]
@@ -177,7 +173,6 @@ dependencies = [
  "cop-i18n",
  "cop-model",
  "serde_json",
- "u18n",
 ]
 
 [[package]]
@@ -189,7 +184,6 @@ dependencies = [
  "cop-i18n",
  "cop-model",
  "cop-syntax",
- "u18n",
 ]
 
 [[package]]
@@ -199,7 +193,6 @@ dependencies = [
  "cop-cfg",
  "cop-i18n",
  "cop-model",
- "u18n",
 ]
 
 [[package]]
