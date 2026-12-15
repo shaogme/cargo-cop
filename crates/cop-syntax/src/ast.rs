@@ -23,13 +23,13 @@ pub use macro_matcher::{
     MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator,
 };
 pub use syntax::{
-    ClosureParameterSyntax, ExpressionBlockKind, ExpressionErrorKind, ExpressionFieldSyntax,
-    ExpressionMatchArmSyntax, ExpressionSyntax, ExpressionSyntaxKind, ExpressionUnsupportedKind,
-    FieldPathSegmentKind, FieldPathSegmentSyntax, FieldPathSyntax, FunctionTraitArgumentsSyntax,
-    GenericArgumentSyntax, GenericParameterKind, GenericParameterSyntax, PathSegmentSyntax,
-    PathSyntax, PatternFieldSyntax, PatternSyntax, PatternSyntaxKind, TraitBoundKind,
-    TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, UnaryOperator, WhereClauseSyntax,
-    WherePredicateKind, WherePredicateSyntax,
+    AssociatedHeadSyntax, AssociatedRelationSyntax, ClosureParameterSyntax, ExpressionBlockKind,
+    ExpressionErrorKind, ExpressionFieldSyntax, ExpressionMatchArmSyntax, ExpressionSyntax,
+    ExpressionSyntaxKind, ExpressionUnsupportedKind, FieldPathSegmentKind, FieldPathSegmentSyntax,
+    FieldPathSyntax, FunctionTraitArgumentsSyntax, GenericArgumentSyntax, GenericParameterKind,
+    GenericParameterSyntax, PathSegmentSyntax, PathSyntax, PatternFieldSyntax, PatternSyntax,
+    PatternSyntaxKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, UnaryOperator,
+    WhereClauseSyntax, WherePredicateKind, WherePredicateSyntax,
 };
 
 pub(crate) use attribute::AttributeInput;
@@ -86,6 +86,7 @@ pub enum UnsupportedConstructKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParseIssueCode {
     LexicalError,
+    MissingInclusiveRangeEnd,
     UnexpectedToken,
     UnexpectedEof,
     UnclosedDelimiter,

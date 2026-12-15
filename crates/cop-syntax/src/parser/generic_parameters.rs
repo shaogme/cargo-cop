@@ -1,9 +1,7 @@
-use cop_i18n::t;
-
 use crate::{
     ast::{
         AstFactory, AstNodeId, GenericParameterKind, GenericParameterParts, GenericParameterSyntax,
-        Item, ItemKind, ParseIssue, ParseIssueKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
+        Item, ItemKind, ParseIssue, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
     },
     recovery::Recovery,
     SourceFile, Token, TokenKind,
@@ -100,7 +98,7 @@ impl GenericParameterParser {
                     });
                 }
                 for error in scan.errors() {
-                    Self::record_error(error.clone(), parent, ast_nodes, issues);
+                    TypeParser::record_error(error.clone(), parent, ast_nodes, issues);
                 }
             }
             Err(scan_error) => {
@@ -115,7 +113,7 @@ impl GenericParameterParser {
                     });
                 }
                 for error in scan_error.recoverable_errors() {
-                    Self::record_error(error.clone(), parent, ast_nodes, issues);
+                    TypeParser::record_error(error.clone(), parent, ast_nodes, issues);
                 }
                 if let Some(range) = scan_error.remainder() {
                     Self::push_unparsed_parameter(GenericParameterNodeInput {
@@ -127,7 +125,7 @@ impl GenericParameterParser {
                         issues,
                     });
                 }
-                Self::record_error(scan_error.error(), parent, ast_nodes, issues);
+                TypeParser::record_error(scan_error.error(), parent, ast_nodes, issues);
             }
         }
     }
@@ -202,12 +200,23 @@ impl GenericParameterParser {
             return;
         };
         match Self::parse_parameter_syntax(parameter_cursor) {
-            Ok(syntax) => AstFactory::set_ast_node_data(
-                ast_nodes,
-                parameter_id,
-                SyntaxNodeData::GenericParameter(syntax),
-            ),
-            Err(error) => Self::record_error(error, parameter_id, ast_nodes, issues),
+            Ok(syntax) => {
+                for bound in syntax.bounds() {
+                    TypeParser::emit_bound_argument_macros(
+                        bound,
+                        parameter_id,
+                        tokens,
+                        ast_nodes,
+                        issues,
+                    );
+                }
+                AstFactory::set_ast_node_data(
+                    ast_nodes,
+                    parameter_id,
+                    SyntaxNodeData::GenericParameter(syntax),
+                );
+            }
+            Err(error) => TypeParser::record_error(error, parameter_id, ast_nodes, issues),
         }
     }
 
@@ -307,33 +316,5 @@ impl GenericParameterParser {
             default_const,
             bounds_range: start_offset..end_offset,
         }))
-    }
-
-    fn record_error(
-        error: SyntaxError,
-        parent: AstNodeId,
-        ast_nodes: &mut Vec<SyntaxNode>,
-        issues: &mut Vec<ParseIssue>,
-    ) {
-        let bounds = error.bounds();
-        let kind = if error.kind() == SyntaxErrorKind::UnclosedDelimiter {
-            ParseIssueKind::UnclosedDelimiter
-        } else {
-            ParseIssueKind::UnexpectedToken
-        };
-        if !bounds.is_empty() {
-            AstFactory::push_ast_node(
-                ast_nodes,
-                Some(parent),
-                SyntaxNodeKind::Opaque,
-                bounds.clone(),
-                Vec::new(),
-            );
-        }
-        issues.push(AstFactory::parse_issue(
-            kind,
-            bounds,
-            t!("syntax.item_unsupported"),
-        ));
     }
 }

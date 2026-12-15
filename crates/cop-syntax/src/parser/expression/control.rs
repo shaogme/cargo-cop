@@ -13,7 +13,7 @@ use crate::{
     Delimiter, SourceFile, Token, TokenKind,
 };
 
-use super::pratt::PrattParser;
+use super::pratt::{ExprContext, PrattParser};
 
 pub(super) struct ControlParser;
 
@@ -52,7 +52,7 @@ impl ControlParser {
     ) -> Result<ExpressionSyntax, SyntaxError> {
         cursor.consume_identifier("match");
         let scrutinee = PrattParser::parse_control_header(source, cursor)?;
-        let (_, group) = PrattParser::take_group(cursor)?;
+        let group = Self::take_block(cursor)?;
         let mut contents =
             TokenCursor::from_token_range(cursor.tokens(), group.start + 1..group.end - 1)
                 .ok_or_else(|| PathParser::error_at(cursor, SyntaxErrorKind::UnexpectedToken))?;
@@ -198,7 +198,9 @@ impl ControlParser {
 
     fn error_expression(error: &SyntaxError) -> ExpressionSyntax {
         let kind = match error.kind() {
-            SyntaxErrorKind::UnexpectedToken => ExpressionErrorKind::UnexpectedToken,
+            SyntaxErrorKind::UnexpectedToken | SyntaxErrorKind::InvalidGenericArgument => {
+                ExpressionErrorKind::UnexpectedToken
+            }
             SyntaxErrorKind::UnexpectedEof => ExpressionErrorKind::UnexpectedEof,
             SyntaxErrorKind::UnclosedDelimiter => ExpressionErrorKind::UnclosedDelimiter,
         };
@@ -349,7 +351,7 @@ impl ControlParser {
         cursor: &mut TokenCursor<'_>,
         start: usize,
         start_offset: usize,
-        allow_struct_literals: bool,
+        context: ExprContext,
     ) -> Result<ExpressionSyntax, SyntaxError> {
         cursor.consume_identifier("let");
         let equals =
@@ -360,8 +362,7 @@ impl ControlParser {
             cursor.consume();
         }
         cursor.consume_punctuation("=");
-        let value =
-            PrattParser::parse_with_struct_literals(source, cursor, 5, allow_struct_literals)?;
+        let value = PrattParser::parse_in(source, cursor, 5, context)?;
         Ok(PrattParser::new_span(
             cursor,
             start,
@@ -442,6 +443,11 @@ impl ControlParser {
     pub(super) fn consume_block_bounds(
         cursor: &mut TokenCursor<'_>,
     ) -> Result<Range<usize>, SyntaxError> {
+        let group = Self::take_block(cursor)?;
+        Ok(PrattParser::byte_span(cursor.tokens(), group))
+    }
+
+    fn take_block(cursor: &mut TokenCursor<'_>) -> Result<Range<usize>, SyntaxError> {
         if !cursor.at_open_delimiter(Delimiter::Brace) {
             return Err(PathParser::error_at(
                 cursor,
@@ -449,6 +455,6 @@ impl ControlParser {
             ));
         }
         let (_, group) = PrattParser::take_group(cursor)?;
-        Ok(PrattParser::byte_span(cursor.tokens(), group))
+        Ok(group)
     }
 }

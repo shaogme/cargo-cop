@@ -8,13 +8,31 @@ pub use expression::{
     ExpressionMatchArmSyntax, ExpressionSyntax, ExpressionSyntaxKind, ExpressionUnsupportedKind,
     UnaryOperator,
 };
-pub use path::{GenericArgumentSyntax, PathSegmentSyntax, PathSyntax};
+pub use path::{AssociatedHeadSyntax, AssociatedRelationSyntax, PathSegmentSyntax, PathSyntax};
 pub use pattern::{PatternFieldSyntax, PatternSyntax};
 pub use types::{FunctionTraitArgumentsSyntax, TraitBoundKind, TraitBoundSyntax, TypeSyntax};
 
 use std::ops::Range;
 
 use crate::Delimiter;
+
+/// The `Associated` variant replaces the former `AssociatedType` and
+/// `AssociatedConst` variants. Visit the head's optional GAT arguments,
+/// then match `relation` rather than assuming every binding has a value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GenericArgumentSyntax {
+    Lifetime(String),
+    Type(TypeSyntax),
+    Const(Range<usize>),
+    /// All spans are half-open byte ranges. `bounds` excludes the separator
+    /// comma and the enclosing path's closing angle.
+    Associated {
+        head: AssociatedHeadSyntax,
+        operator: Range<usize>,
+        relation: AssociatedRelationSyntax,
+        bounds: Range<usize>,
+    },
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FieldPathSegmentKind {

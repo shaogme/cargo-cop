@@ -631,42 +631,40 @@ impl DeclarationParser {
         } else {
             tail.end
         };
-        let equals = cursor.find_top_level_punctuation("=", AngleScanContext::Header);
+        let equals = cursor.find_header_equals();
         let where_start = cursor
             .find_top_level_identifier("where", AngleScanContext::Header)
             .unwrap_or(declaration_end);
         let colon = TokenCursor::from_token_range(context.tokens, tail.start..where_start)
             .and_then(|cursor| cursor.find_top_level_punctuation(":", AngleScanContext::Header));
-        let type_bounds = match keyword {
-            "type" => colon.and_then(|index| {
-                let bound_end = equals.unwrap_or(where_start).min(where_start);
-                (index + 1 < bound_end).then_some(index + 1..bound_end)
-            }),
-            _ => None,
+        let after_colon = |end| {
+            let start = colon? + 1;
+            let range = CursorRange::before_equality(context.tokens, start..end, equals)?;
+            (!range.byte_bounds().is_empty()).then_some(range)
         };
-        if let Some(bounds) = type_bounds {
-            TypeParser::collect_bounds(TypeInput {
-                tokens: context.tokens,
-                bounds: CursorRange::from_token_range(context.tokens, bounds)
-                    .expect("trait bound 范围有效"),
-                parent,
-                ast_nodes: context.ast_nodes,
-                issues: context.issues,
-            });
+        if keyword == "type" {
+            if let Some(bounds) = after_colon(where_start) {
+                TypeParser::collect_bounds(TypeInput {
+                    tokens: context.tokens,
+                    bounds,
+                    parent,
+                    ast_nodes: context.ast_nodes,
+                    issues: context.issues,
+                });
+            }
         }
         let type_range = match keyword {
-            "type" => equals.map(|index| index + 1..declaration_end),
-            "const" | "static" => colon.and_then(|index| {
-                let end = equals.unwrap_or(declaration_end);
-                (index + 1 < end).then_some(index + 1..end)
+            "type" => equals.and_then(|position| {
+                let start = position.token_index() + 1;
+                CursorRange::from_token_range(context.tokens, start..declaration_end)
             }),
+            "const" | "static" => after_colon(declaration_end),
             _ => None,
         };
-        if let Some(bounds) = type_range.filter(|bounds| bounds.start < bounds.end) {
+        if let Some(bounds) = type_range.filter(|bounds| !bounds.byte_bounds().is_empty()) {
             let input = TypeInput {
                 tokens: context.tokens,
-                bounds: CursorRange::from_token_range(context.tokens, bounds)
-                    .expect("声明类型范围有效"),
+                bounds,
                 parent,
                 ast_nodes: context.ast_nodes,
                 issues: context.issues,

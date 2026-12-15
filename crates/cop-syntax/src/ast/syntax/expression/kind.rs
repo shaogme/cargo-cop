@@ -22,6 +22,7 @@ pub enum ExpressionUnsupportedKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExpressionErrorKind {
+    MissingInclusiveRangeEnd,
     UnexpectedToken,
     UnexpectedEof,
     UnclosedDelimiter,

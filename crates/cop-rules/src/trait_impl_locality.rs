@@ -524,22 +524,17 @@ fn bind_alias_arguments<'a>(
     use_site: &TypeView<'a>,
     alias_module: &'a ModuleNode,
 ) -> Option<BTreeMap<String, TypeView<'a>>> {
-    let arguments = path.segments().last()?.arguments();
-    let mut argument_index = 0;
+    let mut arguments = path.segments().last()?.positional_arguments().peekable();
     let mut variables = BTreeMap::new();
     for parameter in parameters {
         match parameter.kind() {
             GenericParameterKind::Lifetime => {
-                if matches!(
-                    arguments.get(argument_index),
-                    Some(GenericArgumentSyntax::Lifetime(_))
-                ) {
-                    argument_index += 1;
+                if matches!(arguments.peek(), Some(GenericArgumentSyntax::Lifetime(_))) {
+                    arguments.next();
                 }
             }
-            GenericParameterKind::Type => match arguments.get(argument_index) {
+            GenericParameterKind::Type => match arguments.next() {
                 Some(GenericArgumentSyntax::Type(ty)) => {
-                    argument_index += 1;
                     variables.insert(
                         parameter.name().to_owned(),
                         TypeView {
@@ -564,8 +559,8 @@ fn bind_alias_arguments<'a>(
                 }
                 _ => return None,
             },
-            GenericParameterKind::Const => match arguments.get(argument_index) {
-                Some(GenericArgumentSyntax::Const(_)) => argument_index += 1,
+            GenericParameterKind::Const => match arguments.next() {
+                Some(GenericArgumentSyntax::Const(_)) => {}
                 None => {
                     parameter.default_const()?;
                 }
@@ -573,7 +568,7 @@ fn bind_alias_arguments<'a>(
             },
         }
     }
-    (argument_index == arguments.len()).then_some(variables)
+    arguments.next().is_none().then_some(variables)
 }
 
 fn push_resolution_conditions(
