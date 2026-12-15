@@ -61,7 +61,7 @@ impl MacroCaptureEmitter {
                     context.issues.push(AstFactory::macro_input_issue(
                         ParseIssueCode::LocalMacroCaptureInvalid,
                         bounds.clone(),
-                        t!("analysis.macro_capture_invalid", {
+                        t!(name: "analysis.macro_capture_invalid", args: {
                             name: capture.name(),
                             fragment: capture.fragment().as_str(),
                         }),
@@ -276,14 +276,14 @@ impl MacroCaptureEmitter {
             MacroCaptureCoverage::Complete => return coverage,
             MacroCaptureCoverage::Unsupported => (
                 ParseIssueCode::LocalMacroCaptureUnsupported,
-                t!("analysis.macro_capture_unsupported", {
+                t!(name: "analysis.macro_capture_unsupported", args: {
                     name: capture.name(),
                     fragment: capture.fragment().as_str(),
                 }),
             ),
             MacroCaptureCoverage::Invalid => (
                 ParseIssueCode::LocalMacroCaptureInvalid,
-                t!("analysis.macro_capture_invalid", {
+                t!(name: "analysis.macro_capture_invalid", args: {
                     name: capture.name(),
                     fragment: capture.fragment().as_str(),
                 }),

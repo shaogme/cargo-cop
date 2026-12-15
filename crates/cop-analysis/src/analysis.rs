@@ -98,7 +98,7 @@ impl ProjectAnalyzer {
                         Diagnostic::analysis(
                             AnalysisIssueKind::UnknownCfg,
                             Severity::Warning,
-                            t!("analysis.cfg_dependency_unknown", { dependency: edge.rust_name() })?,
+                            t!(name: "analysis.cfg_dependency_unknown", args: { dependency: edge.rust_name() })?,
                         )
                         .with_package(request.package.name())
                         .with_package_manifest_path(request.package.manifest_path())
@@ -133,7 +133,7 @@ impl ProjectAnalyzer {
                                 Diagnostic::analysis(
                                     AnalysisIssueKind::UnknownCfg,
                                     Severity::Warning,
-                                    t!("analysis.cfg_dependency_unknown", { dependency: dependency.rust_name() })?,
+                                    t!(name: "analysis.cfg_dependency_unknown", args: { dependency: dependency.rust_name() })?,
                                 )
                                 .with_package(request.package.name())
                                 .with_package_manifest_path(request.package.manifest_path())

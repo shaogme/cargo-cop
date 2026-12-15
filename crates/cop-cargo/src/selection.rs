@@ -349,7 +349,7 @@ impl TargetSelector {
                 let host_triple = host_triple.as_deref().ok_or_else(|| {
                     CargoFailure::from_message(
                         ToolErrorKind::CargoMetadata,
-                        t!("cargo.target_cfg_missing", { target: "host" }),
+                        t!(name: "cargo.target_cfg_missing", args: { target: "host" }),
                     )
                 })?;
                 vec![host_triple]
@@ -392,7 +392,7 @@ impl TargetSelector {
                 let cfg_values = cfg_by_target.get(key.target_triple()).ok_or_else(|| {
                     CargoFailure::from_message(
                         ToolErrorKind::CargoMetadata,
-                        t!("cargo.target_cfg_missing", { target: key.target_triple() }),
+                        t!(name: "cargo.target_cfg_missing", args: { target: key.target_triple() }),
                     )
                 })?;
                 let context = FeatureContext {
@@ -438,7 +438,7 @@ impl TargetSelector {
                     let host_triple = host_triple.as_deref().ok_or_else(|| {
                         CargoFailure::from_message(
                             ToolErrorKind::CargoMetadata,
-                            t!("cargo.target_cfg_missing", { target: "host" }),
+                            t!(name: "cargo.target_cfg_missing", args: { target: "host" }),
                         )
                     })?;
                     vec![host_triple]
@@ -450,7 +450,7 @@ impl TargetSelector {
                     let cfg_values = cfg_by_target.get(effective_triple).ok_or_else(|| {
                         CargoFailure::from_message(
                             ToolErrorKind::CargoMetadata,
-                            t!("cargo.target_cfg_missing", { target: effective_triple }),
+                            t!(name: "cargo.target_cfg_missing", args: { target: effective_triple }),
                         )
                     })?;
                     for cfg_test in target_test_modes(target, selection.all_targets) {
@@ -474,7 +474,7 @@ impl TargetSelector {
                             .ok_or_else(|| {
                                 CargoFailure::from_message(
                                     ToolErrorKind::CargoMetadata,
-                                    t!("cargo.feature_context_missing", { package: package.name() }),
+                                    t!(name: "cargo.feature_context_missing", args: { package: package.name() }),
                                 )
                             })?;
                         if target_required_features_are_enabled(target, features) {
@@ -626,13 +626,13 @@ fn select_named_packages<'a>(
             [] => {
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Arguments,
-                    t!("cargo.package_not_found", { name: name })?,
+                    t!(name: "cargo.package_not_found", args: { name: name })?,
                 ));
             }
             _ => {
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Arguments,
-                    t!("cargo.package_ambiguous", { name: name })?,
+                    t!(name: "cargo.package_ambiguous", args: { name: name })?,
                 ));
             }
         }
@@ -653,7 +653,7 @@ fn validate_unique_packages(packages: &[String]) -> Result<(), CargoFailure> {
     {
         return Err(CargoError::from_localized(
             ToolErrorKind::Arguments,
-            t!("cargo.package_duplicate", { name: duplicate })?,
+            t!(name: "cargo.package_duplicate", args: { name: duplicate })?,
         ));
     }
     Ok(())
@@ -671,13 +671,13 @@ fn validate_feature_requests(
                 .ok_or_else(|| {
                     CargoFailure::from_message(
                         ToolErrorKind::Arguments,
-                        t!("cargo.feature_package_not_selected", { package: package_name }),
+                        t!(name: "cargo.feature_package_not_selected", args: { package: package_name }),
                     )
                 })?;
             if !package.features().contains_key(feature) {
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Arguments,
-                    t!("cargo.feature_not_found", { package: package_name, feature: feature })?,
+                    t!(name: "cargo.feature_not_found", args: { package: package_name, feature: feature })?,
                 ));
             }
         } else if !packages
@@ -686,7 +686,7 @@ fn validate_feature_requests(
         {
             return Err(CargoError::from_localized(
                 ToolErrorKind::Arguments,
-                t!("cargo.feature_not_declared", { feature: requested })?,
+                t!(name: "cargo.feature_not_declared", args: { feature: requested })?,
             ));
         }
     }

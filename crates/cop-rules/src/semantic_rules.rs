@@ -130,7 +130,7 @@ impl SemanticRuleSet {
                 module,
                 diagnostics,
                 trait_bounds,
-                t!("rule.impl_trait_unresolved", { trait_path: path.as_str() })?,
+                t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
             );
             return Ok(());
         }
@@ -150,7 +150,7 @@ impl SemanticRuleSet {
                 module,
                 diagnostics,
                 trait_bounds,
-                t!("rule.impl_trait_unresolved", { trait_path: path.as_str() })?,
+                t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
             );
             return Ok(());
         };
@@ -166,7 +166,7 @@ impl SemanticRuleSet {
                     module,
                     diagnostics,
                     trait_bounds,
-                    t!("rule.impl_trait_unresolved", { trait_path: path.as_str() })?,
+                    t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
                 );
                 return Ok(());
             }
@@ -192,7 +192,7 @@ impl SemanticRuleSet {
                     module,
                     diagnostics,
                     trait_bounds,
-                    t!("rule.impl_trait_unresolved", { trait_path: path.as_str() })?,
+                    t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
                 );
                 return Ok(());
             };
@@ -268,7 +268,7 @@ impl SemanticRuleSet {
                 diagnostics,
                 RuleReport::new(
                     RuleId::ImplLocality,
-                    t!("rule.impl_cross_file", { target: definition.name() })?,
+                    t!(name: "rule.impl_cross_file", args: { target: definition.name() })?,
                     Some(bounds),
                 ),
             );
@@ -323,7 +323,7 @@ impl SemanticRuleSet {
                         diagnostics,
                         RuleReport::new(
                             RuleId::ImplLocality,
-                            t!("rule.impl_cross_file", { target: anchor.definition().name() })?,
+                            t!(name: "rule.impl_cross_file", args: { target: anchor.definition().name() })?,
                             Some(bounds),
                         ),
                     );
@@ -421,7 +421,7 @@ impl SemanticRuleSet {
                     diagnostics,
                     RuleReport::new(
                         RuleId::PrivateFieldsForBehaviorTypes,
-                        t!("rule.private_fields_for_behavior_type", { name: name })?,
+                        t!(name: "rule.private_fields_for_behavior_type", args: { name: name })?,
                         Some(field.bounds()),
                     ),
                 );
@@ -478,7 +478,7 @@ impl SemanticRuleSet {
                     diagnostics,
                     RuleReport::new(
                         RuleId::PrivateFieldsForBehaviorTypes,
-                        t!("rule.private_fields_for_behavior_type", { name })?,
+                        t!(name: "rule.private_fields_for_behavior_type", args: { name })?,
                         Some(field.start()..field.end()),
                     ),
                 );
@@ -573,7 +573,7 @@ fn check_parent_path(
         diagnostics,
         RuleReport::new(
             RuleId::NoParentPrivateDependency,
-            t!("rule.no_parent_private_path", { ancestor: ancestor.as_str(), item: symbol.name() })?,
+            t!(name: "rule.no_parent_private_path", args: { ancestor: ancestor.as_str(), item: symbol.name() })?,
             Some(bounds),
         ),
     );
@@ -597,7 +597,7 @@ fn push_unknown_type_issue(
         .unwrap_or_else(|| {
             TypeOriginResolver::implementation_target_name(module, implementation, &bounds)
         });
-    let message = t!("rule.impl_target_unresolved", { target: target.as_str() })?;
+    let message = t!(name: "rule.impl_target_unresolved", args: { target: target.as_str() })?;
     push_impl_analysis_issue(module, diagnostics, bounds, message);
     Ok(())
 }
@@ -613,7 +613,7 @@ fn push_unresolved_target_issue(
         .and_then(TypeOriginResolver::type_path_segments)
         .map(|path| path.join("::"))
         .unwrap_or_else(|| "<unknown>".to_owned());
-    let message = t!("rule.impl_target_unresolved", { target: target.as_str() })?;
+    let message = t!(name: "rule.impl_target_unresolved", args: { target: target.as_str() })?;
     push_impl_analysis_issue(module, diagnostics, bounds, message);
     Ok(())
 }

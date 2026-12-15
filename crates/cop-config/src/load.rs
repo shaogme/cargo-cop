@@ -178,7 +178,7 @@ impl ConfigLoader {
             if explicit_path.is_some() {
                 return Err(ConfigError::from_localized(
                     path.clone(),
-                    t!("config.file_missing", { path: path_display.as_str() })?,
+                    t!(name: "config.file_missing", args: { path: path_display.as_str() })?,
                 ));
             }
             return Ok(None);
@@ -186,7 +186,7 @@ impl ConfigLoader {
         let contents = fs::read_to_string(&path).map_err(|error| {
             ConfigError::from_message(
                 path.clone(),
-                t!("config.file_read_error", { path: path_display.as_str() }),
+                t!(name: "config.file_read_error", args: { path: path_display.as_str() }),
             )
             .with_detail(error.to_string())
         })?;
@@ -209,7 +209,7 @@ impl ConfigLoader {
         if explicit_path.is_some() && !exists {
             return Err(ConfigError::from_localized(
                 path.clone(),
-                t!("config.file_missing", { path: path_display.as_str() })?,
+                t!(name: "config.file_missing", args: { path: path_display.as_str() })?,
             ));
         }
         if !exists {
@@ -233,7 +233,7 @@ impl ConfigLoader {
         let contents = fs::read_to_string(&path).map_err(|error| {
             ConfigError::from_message(
                 path.clone(),
-                t!("config.file_read_error", { path: path_display.as_str() }),
+                t!(name: "config.file_read_error", args: { path: path_display.as_str() }),
             )
             .with_detail(error.to_string())
         })?;

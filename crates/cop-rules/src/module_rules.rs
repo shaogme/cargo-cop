@@ -64,9 +64,9 @@ fn check_item_spacing_items(
         if !expected_lines.contains(&actual_lines) {
             let actual = PluralCount::new((actual_lines as i64) as u64);
             let message = if expected_lines.start() == expected_lines.end() {
-                t!("rule.item_spacing", { expected: *expected_lines.start() as i64, actual })?
+                t!(name: "rule.item_spacing", args: { expected: *expected_lines.start() as i64, actual })?
             } else {
-                t!("rule.item_spacing_maximum", { maximum: *expected_lines.end() as i64, actual })?
+                t!(name: "rule.item_spacing_maximum", args: { maximum: *expected_lines.end() as i64, actual })?
             };
             adapter.push(
                 module,
@@ -294,7 +294,7 @@ impl ModuleRuleSet {
                 diagnostics,
                 RuleReport::new(
                     RuleId::ChildModuleVisibility,
-                    t!("rule.child_module_visibility", { module: name })?,
+                    t!(name: "rule.child_module_visibility", args: { module: name })?,
                     Some(item.bounds()),
                 ),
             );
@@ -374,9 +374,9 @@ impl ModuleRuleSet {
                 .to_string_lossy()
                 .into_owned();
             let message = if has_child {
-                t!("rule.child_module_line_count_maximum", { file: file_name.as_str(), actual: line_count as i64, maximum: 800 })?
+                t!(name: "rule.child_module_line_count_maximum", args: { file: file_name.as_str(), actual: line_count as i64, maximum: 800 })?
             } else {
-                t!("rule.child_module_line_count", { file: file_name.as_str(), actual: line_count as i64, minimum: 70, maximum: 800 })?
+                t!(name: "rule.child_module_line_count", args: { file: file_name.as_str(), actual: line_count as i64, minimum: 70, maximum: 800 })?
             };
             adapter.push(
                 module,

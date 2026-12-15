@@ -114,7 +114,7 @@ impl FeatureResolver {
             if !definitions.contains_key(feature) {
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Arguments,
-                    t!("cargo.feature_not_found", { package: package.name(), feature: feature })?,
+                    t!(name: "cargo.feature_not_found", args: { package: package.name(), feature: feature })?,
                 ));
             }
             pending.push_back(feature.to_owned());

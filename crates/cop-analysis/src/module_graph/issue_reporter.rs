@@ -127,7 +127,7 @@ impl<'a> GraphIssueReporter<'a> {
             self.report(IssueRequest {
                 kind: AnalysisIssueKind::MacroGeneratedModule,
                 severity: Severity::Warning,
-                message: t!("analysis.macro_generated_module", { name: name })?,
+                message: t!(name: "analysis.macro_generated_module", args: { name: name })?,
                 span: scope
                     .source
                     .source()
@@ -247,7 +247,7 @@ impl<'a> GraphIssueReporter<'a> {
                     ConfiguredIssueDetails {
                         kind: AnalysisIssueKind::UnknownCfg,
                         severity: Severity::Warning,
-                        message: t!("analysis.unknown_cfg", { condition: condition })?,
+                        message: t!(name: "analysis.unknown_cfg", args: { condition: condition })?,
                     }
                 }
                 ConfiguredAstIssueKind::MalformedAttribute => {

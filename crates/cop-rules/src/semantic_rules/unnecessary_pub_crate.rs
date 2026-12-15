@@ -420,7 +420,7 @@ impl CandidateAnalysis {
                 diagnostics,
                 RuleReport::new(
                     RuleId::UnnecessaryPubCrate,
-                    t!("rule.unnecessary_pub_crate", { name: candidate.symbol.name() })?,
+                    t!(name: "rule.unnecessary_pub_crate", args: { name: candidate.symbol.name() })?,
                     Some(candidate.visibility_bounds.clone()),
                 ),
             );

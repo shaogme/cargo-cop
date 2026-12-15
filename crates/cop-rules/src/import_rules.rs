@@ -68,7 +68,7 @@ impl ImportRuleSet {
                 diagnostics,
                 RuleReport::new(
                     RuleId::NoGlobImports,
-                    t!("rule.no_glob_imports", { path: path.as_str() })?,
+                    t!(name: "rule.no_glob_imports", args: { path: path.as_str() })?,
                     Some(reference.bounds()),
                 ),
             );
@@ -123,7 +123,7 @@ impl ImportRuleSet {
             diagnostics,
             RuleReport::new(
                 RuleId::NoInlineQualifiedPath,
-                t!("rule.no_inline_qualified_path", { path: path.as_str() })?,
+                t!(name: "rule.no_inline_qualified_path", args: { path: path.as_str() })?,
                 Some(reference.bounds()),
             ),
         );
@@ -265,7 +265,7 @@ impl ImportRuleSet {
                     diagnostics,
                     RuleReport::new(
                         RuleId::MergeCommonPrefixImports,
-                        t!("rule.merge_import_prefix", { line: line_of(output, previous.item.bounds().start) as i64, prefix: prefix.as_str() })?,
+                        t!(name: "rule.merge_import_prefix", args: { line: line_of(output, previous.item.bounds().start) as i64, prefix: prefix.as_str() })?,
                         Some(current.item.bounds()),
                     ),
                 );

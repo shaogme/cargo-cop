@@ -357,7 +357,7 @@ impl Scanner<'_> {
             self.issues.push(LexIssue {
                 start,
                 end: self.cursor,
-                message: t!("syntax.unknown_character", { character: character.as_str() })?,
+                message: t!(name: "syntax.unknown_character", args: { character: character.as_str() })?,
                 boundary_unknown: false,
             });
         }
@@ -618,7 +618,7 @@ impl Scanner<'_> {
                 self.issues.push(LexIssue {
                     start: digits_start,
                     end: self.cursor,
-                    message: t!("syntax.invalid_radix_digit", { radix: radix as i64 })?,
+                    message: t!(name: "syntax.invalid_radix_digit", args: { radix: radix as i64 })?,
                     boundary_unknown: false,
                 });
             }

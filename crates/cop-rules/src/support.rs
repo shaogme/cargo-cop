@@ -285,7 +285,7 @@ impl SyntaxSupport {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::UseGroupSpacing,
-                                t!("rule.use_group_spacing", { empty_lines: PluralCount::new((blank_lines as i64) as u64) })?,
+                                t!(name: "rule.use_group_spacing", args: { empty_lines: PluralCount::new((blank_lines as i64) as u64) })?,
                                 Some(fact.bounds.clone()),
                             ),
                         );
@@ -303,7 +303,7 @@ impl SyntaxSupport {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::UseGroupSpacing,
-                                t!("rule.use_group_visibility_order", { group: group.as_ref() })?,
+                                t!(name: "rule.use_group_visibility_order", args: { group: group.as_ref() })?,
                                 Some(fact.bounds.clone()),
                             ),
                         );
@@ -321,7 +321,7 @@ impl SyntaxSupport {
                         diagnostics,
                         RuleReport::new(
                             RuleId::UseGroupSpacing,
-                            t!("rule.use_group_cfg_split", { condition: condition.as_str() })?,
+                            t!(name: "rule.use_group_cfg_split", args: { condition: condition.as_str() })?,
                             Some(fact.bounds.clone()),
                         ),
                     );
@@ -467,7 +467,7 @@ mod tests {
         );
         let owned = RuleReport::new(
             RuleId::ItemSpacing,
-            t!("rule.item_spacing", { expected: 1, actual: PluralCount::new(2) })?,
+            t!(name: "rule.item_spacing", args: { expected: 1, actual: PluralCount::new(2) })?,
             None,
         );
 

@@ -439,7 +439,7 @@ impl CargoProjectLoader {
                 let path = requested_path.display().to_string();
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Manifest,
-                    t!("cargo.manifest_unavailable", { path: path.as_str() })?,
+                    t!(name: "cargo.manifest_unavailable", args: { path: path.as_str() })?,
                 )
                 .with_detail(error.to_string()));
             }

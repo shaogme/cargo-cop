@@ -177,7 +177,7 @@ impl Application {
             return Ok(ExitCode::SUCCESS);
         }
         if contains_option(&arguments, "--version", "-V") {
-            let version = t!("cli.version", { version: env!("CARGO_PKG_VERSION") })?;
+            let version = t!(name: "cli.version", args: { version: env!("CARGO_PKG_VERSION") })?;
             writeln!(io::stdout().lock(), "{version}")?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -187,7 +187,7 @@ impl Application {
             Err(error) => {
                 let exit_code = error.exit_code().clamp(0, 255) as u8;
                 let kind = cli_parse_error_kind(error.kind());
-                let message = t!("cli.parse_error", { kind: kind })?;
+                let message = t!(name: "cli.parse_error", args: { kind: kind })?;
                 let report_error = ApplicationError::new(ToolErrorKind::Arguments, message);
                 let _ = Self::write_error_report(report_error, format, &fallback_root, locale)?;
                 return Ok(ExitCode::from(exit_code));
@@ -229,7 +229,7 @@ impl Application {
             let locale = Locale::parse_explicit(&value).map_err(|_| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("locale.invalid_cli", { locale: value.as_str() }),
+                    t!(name: "locale.invalid_cli", args: { locale: value.as_str() }),
                 )
                 .with_locale(environment_locale)
             })?;
@@ -256,7 +256,7 @@ impl Application {
                 let locale = Locale::parse_explicit(&value).map_err(|_| {
                     ApplicationFailure::localized(
                         ToolErrorKind::Configuration,
-                        t!("locale.invalid_config", { locale: value.as_str() }),
+                        t!(name: "locale.invalid_config", args: { locale: value.as_str() }),
                     )
                     .with_locale(environment_locale)
                 })?;
@@ -288,9 +288,8 @@ impl Application {
 
     fn write_output_error(locale: Locale, error: io::Error) -> Result<(), ApplicationFailure> {
         let message = t!(
-            "report.output_write_error",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "report.output_write_error",
+            locale: locale.as_tag().as_locale(),
         )?;
         writeln!(io::stderr().lock(), "{message}: {error}")?;
         Ok(())
@@ -310,7 +309,7 @@ impl Application {
         ) {
             Ok(output) => output,
             Err(RuleQueryError::UnknownRule(error)) => {
-                let message = t!("cli.argument_unknown_rule", { rule: error.value() })?;
+                let message = t!(name: "cli.argument_unknown_rule", args: { rule: error.value() })?;
                 let report_error = ApplicationError::new(ToolErrorKind::Arguments, message);
                 return Self::write_error_report(
                     report_error,
@@ -448,7 +447,7 @@ impl Application {
             Locale::parse_explicit(value).map_err(|_| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("locale.invalid_cli", { locale: value }),
+                    t!(name: "locale.invalid_cli", args: { locale: value }),
                 )
                 .with_locale(fallback_locale)
             })?
@@ -456,7 +455,7 @@ impl Application {
             Locale::parse_explicit(value).map_err(|_| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Configuration,
-                    t!("locale.invalid_config", { locale: value }),
+                    t!(name: "locale.invalid_config", args: { locale: value }),
                 )
                 .with_locale(fallback_locale)
             })?
@@ -524,7 +523,7 @@ impl Application {
                 let expression = CfgExpression::parse(value).map_err(|_| {
                     ApplicationFailure::localized(
                         ToolErrorKind::Arguments,
-                        t!("cargo.target_cfg_invalid", { condition: value }),
+                        t!(name: "cargo.target_cfg_invalid", args: { condition: value }),
                     )
                 })?;
                 let cfg_value = match expression {
@@ -535,14 +534,14 @@ impl Application {
                     | CfgExpression::Not { .. } => {
                         return Err(ApplicationFailure::localized(
                             ToolErrorKind::Arguments,
-                            t!("cargo.target_cfg_invalid", { condition: value }),
+                            t!(name: "cargo.target_cfg_invalid", args: { condition: value }),
                         ));
                     }
                 };
                 if CfgValue::is_builtin_name(cfg_value.name()) {
                     return Err(ApplicationFailure::localized(
                         ToolErrorKind::Arguments,
-                        t!("cargo.target_cfg_invalid", { condition: value }),
+                        t!(name: "cargo.target_cfg_invalid", args: { condition: value }),
                     ));
                 }
                 values.insert(cfg_value);
@@ -554,13 +553,13 @@ impl Application {
             let rule: RuleId = value.parse().map_err(|error: UnknownRuleId| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("cli.argument_unknown_rule", { rule: error.value() }),
+                    t!(name: "cli.argument_unknown_rule", args: { rule: error.value() }),
                 )
             })?;
             if !disabled.insert(rule) {
                 return Err(ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("cli.argument_duplicate_rule", { rule: rule.as_str() }),
+                    t!(name: "cli.argument_duplicate_rule", args: { rule: rule.as_str() }),
                 ));
             }
             overrides = overrides.disable_rule(rule);
@@ -570,19 +569,19 @@ impl Application {
             let (rule_name, severity_name) = value.split_once('=').ok_or_else(|| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("cli.argument_severity_format", { value: value.as_str() }),
+                    t!(name: "cli.argument_severity_format", args: { value: value.as_str() }),
                 )
             })?;
             let rule: RuleId = rule_name.parse().map_err(|error: UnknownRuleId| {
                 ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("cli.argument_unknown_rule", { rule: error.value() }),
+                    t!(name: "cli.argument_unknown_rule", args: { rule: error.value() }),
                 )
             })?;
             if !severities.insert(rule) {
                 return Err(ApplicationFailure::localized(
                     ToolErrorKind::Arguments,
-                    t!("cli.argument_severity_duplicate", { rule: rule.as_str() }),
+                    t!(name: "cli.argument_severity_duplicate", args: { rule: rule.as_str() }),
                 ));
             }
             let severity = match severity_name {
@@ -591,7 +590,7 @@ impl Application {
                 other => {
                     return Err(ApplicationFailure::localized(
                         ToolErrorKind::Arguments,
-                        t!("cli.argument_unknown_severity", { severity: other }),
+                        t!(name: "cli.argument_unknown_severity", args: { severity: other }),
                     ));
                 }
             };

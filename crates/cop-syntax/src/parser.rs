@@ -127,7 +127,7 @@ impl RustParser {
             issues.push(AstFactory::parse_issue(
                 ParseIssueKind::UnsupportedEdition,
                 0..0,
-                t!("syntax.unsupported_edition", { edition: options.edition() }),
+                t!(name: "syntax.unsupported_edition", args: { edition: options.edition() }),
             ));
             Vec::new()
         };
