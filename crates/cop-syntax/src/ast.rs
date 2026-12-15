@@ -86,6 +86,7 @@ pub enum UnsupportedConstructKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParseIssueCode {
     LexicalError,
+    MissingInclusiveRangeEnd,
     UnexpectedToken,
     UnexpectedEof,
     UnclosedDelimiter,

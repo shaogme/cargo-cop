@@ -208,6 +208,7 @@ impl<'a> GraphIssueReporter<'a> {
                     | ParseIssueCode::LocalMacroCaptureUnsupported => Severity::Warning,
                     ParseIssueCode::LocalMacroCaptureInvalid => Severity::Error,
                     ParseIssueCode::LexicalError
+                    | ParseIssueCode::MissingInclusiveRangeEnd
                     | ParseIssueCode::UnexpectedToken
                     | ParseIssueCode::UnexpectedEof
                     | ParseIssueCode::UnclosedDelimiter

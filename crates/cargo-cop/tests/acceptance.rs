@@ -1854,6 +1854,50 @@ fn parses_comments_inside_recursive_cfg_attr_arguments() {
 }
 
 #[test]
+fn reports_missing_inclusive_end_but_not_an_open_loop_in_a_test_target() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write("src/lib.rs", "");
+    let path = "tests/range_forks.rs";
+    let valid = "#[test]\nfn check() {\n    for step in 0.. {\n        assert_eq!(step, 0);\n        if step == 0 { break; }\n    }\n}\n";
+    fixture.write(path, valid);
+    let args = [
+        "--all-targets",
+        "--all-features",
+        "--workspace",
+        "--format",
+        "json",
+    ];
+    let clean = fixture.run(&args);
+    assert_eq!(clean.status, 0, "{}", clean.stdout);
+    let report = from_str::<Value>(&clean.stdout).expect("JSON 报告");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|diagnostic| { diagnostic["analysis_issue"] != "parser_coverage" }),
+        "{}",
+        clean.stdout
+    );
+
+    fixture.write(path, &valid.replace("0.. {", "0..= {"));
+    let invalid = fixture.run(&args);
+    assert_eq!(invalid.status, 2, "{}", invalid.stdout);
+    let report = from_str::<Value>(&invalid.stdout).expect("JSON 报告");
+    let [issue] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("{}", invalid.stdout);
+    };
+    assert_eq!(issue["analysis_issue"], "parser_coverage");
+    assert_eq!(issue["path"], path);
+    assert_eq!(issue["target"], "range_forks");
+    assert_eq!(issue["target_kind"][0], "test");
+    assert_eq!(issue["start"]["line"], 3);
+    assert_eq!(issue["start"]["column"], 18);
+    assert_eq!(issue["end"]["column"], 21);
+}
+
+#[test]
 fn quote_interpolation_hash_does_not_report_an_invalid_attribute() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));
