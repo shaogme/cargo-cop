@@ -615,6 +615,11 @@ impl ExpressionTree {
                     );
                 }
                 let details = match error_kind {
+                    ExpressionErrorKind::MissingInclusiveRangeEnd => ParseIssueDetails {
+                        kind: ParseIssueKind::UnexpectedToken,
+                        code: ParseIssueCode::MissingInclusiveRangeEnd,
+                        boundary_unknown: false,
+                    },
                     ExpressionErrorKind::UnexpectedToken => ParseIssueDetails {
                         kind: ParseIssueKind::UnexpectedToken,
                         code: ParseIssueCode::UnexpectedToken,
@@ -635,7 +640,12 @@ impl ExpressionTree {
                     details.kind,
                     details.code,
                     bounds,
-                    t!("syntax.item_unsupported"),
+                    match details.code {
+                        ParseIssueCode::MissingInclusiveRangeEnd => {
+                            t!("syntax.parse_error_missing_inclusive_range_end")
+                        }
+                        _ => t!("syntax.item_unsupported"),
+                    },
                     details.boundary_unknown,
                 ));
             }

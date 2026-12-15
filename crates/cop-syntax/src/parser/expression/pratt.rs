@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use crate::{
     ast::{
-        ExpressionBlockKind, ExpressionSyntax, ExpressionSyntaxKind, ExpressionUnsupportedKind,
-        UnaryOperator,
+        ExpressionBlockKind, ExpressionErrorKind, ExpressionSyntax, ExpressionSyntaxKind,
+        ExpressionUnsupportedKind, UnaryOperator,
     },
     parser::{
         path::PathParser,
@@ -19,25 +19,48 @@ use super::{
     control::ControlParser,
 };
 
-struct OperatorBinding {
-    left_power: u8,
-    right_power: u8,
-    assignment: bool,
-    range: bool,
+pub(super) struct PrattParser;
+
+#[derive(Clone, Copy)]
+pub(super) enum ExprContext {
+    Ordinary,
+    ControlHeader,
 }
 
-impl OperatorBinding {
-    fn new(left_power: u8, right_power: u8, assignment: bool, range: bool) -> Self {
-        Self {
-            left_power,
-            right_power,
-            assignment,
-            range,
-        }
+impl ExprContext {
+    fn allows_struct_literals(self) -> bool {
+        matches!(self, Self::Ordinary)
+    }
+
+    fn ends_range(self, cursor: &TokenCursor<'_>) -> bool {
+        PrattParser::is_expression_boundary(cursor)
+            || matches!(self, Self::ControlHeader) && cursor.at_open_delimiter(Delimiter::Brace)
     }
 }
 
-pub(super) struct PrattParser;
+enum OperatorKind {
+    Binary,
+    Assignment,
+    Range,
+}
+
+struct OperatorBinding {
+    left_power: u8,
+    right_power: u8,
+    kind: OperatorKind,
+}
+
+impl OperatorBinding {
+    const RANGE: Self = Self::new(2, 3, OperatorKind::Range);
+
+    const fn new(left_power: u8, right_power: u8, kind: OperatorKind) -> Self {
+        Self {
+            left_power,
+            right_power,
+            kind,
+        }
+    }
+}
 
 impl PrattParser {
     pub(super) fn parse_complete(
@@ -69,24 +92,24 @@ impl PrattParser {
         cursor: &mut TokenCursor<'_>,
         min_binding_power: u8,
     ) -> Result<ExpressionSyntax, SyntaxError> {
-        Self::parse_with_struct_literals(source, cursor, min_binding_power, true)
+        Self::parse_in(source, cursor, min_binding_power, ExprContext::Ordinary)
     }
 
     pub(super) fn parse_control_header(
         source: &SourceFile,
         cursor: &mut TokenCursor<'_>,
     ) -> Result<ExpressionSyntax, SyntaxError> {
-        Self::parse_with_struct_literals(source, cursor, 0, false)
+        Self::parse_in(source, cursor, 0, ExprContext::ControlHeader)
     }
 
-    pub(super) fn parse_with_struct_literals(
+    pub(super) fn parse_in(
         source: &SourceFile,
         cursor: &mut TokenCursor<'_>,
         min_binding_power: u8,
-        allow_struct_literals: bool,
+        context: ExprContext,
     ) -> Result<ExpressionSyntax, SyntaxError> {
         let attributes = Self::parse_expression_attributes(cursor)?;
-        let mut left = Self::parse_prefix_expression(source, cursor, allow_struct_literals)?;
+        let mut left = Self::parse_prefix_expression(source, cursor, context)?;
         if !attributes.is_empty() {
             left = left.with_outer_attributes(attributes);
         }
@@ -114,56 +137,33 @@ impl PrattParser {
                 }
                 continue;
             }
-            let Some(operator) = Self::operator(cursor) else {
-                break;
-            };
-            let Some(binding) = Self::binding_power(&operator) else {
+            let Some((operator, binding)) = Self::operator(cursor) else {
                 break;
             };
             if binding.left_power < min_binding_power {
                 break;
             }
+            if matches!(binding.kind, OperatorKind::Range) {
+                left = Self::parse_range(source, cursor, Some(left), context)?;
+                continue;
+            }
             cursor.consume_punctuation(&operator);
-            let right = if binding.range && Self::is_expression_boundary(cursor) {
-                None
+            let right = Self::parse_in(source, cursor, binding.right_power, context)?;
+            let bounds = left.bounds().start..right.bounds().end;
+            let kind = if matches!(binding.kind, OperatorKind::Assignment) {
+                ExpressionSyntaxKind::Assignment {
+                    operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                }
             } else {
-                Some(Box::new(Self::parse_with_struct_literals(
-                    source,
-                    cursor,
-                    binding.right_power,
-                    allow_struct_literals,
-                )?))
+                ExpressionSyntaxKind::Binary {
+                    operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                }
             };
-            let bounds = left.bounds().start
-                ..right
-                    .as_ref()
-                    .map_or_else(|| cursor.consumed_offset(), |value| value.bounds().end);
-            left = if binding.range {
-                ExpressionSyntax::new(
-                    ExpressionSyntaxKind::Range {
-                        start: Some(Box::new(left)),
-                        end: right,
-                        inclusive: operator == "..=",
-                    },
-                    bounds,
-                )
-            } else {
-                let right = right.expect("二元运算符必须有右操作数");
-                let kind = if binding.assignment {
-                    ExpressionSyntaxKind::Assignment {
-                        operator,
-                        left: Box::new(left),
-                        right,
-                    }
-                } else {
-                    ExpressionSyntaxKind::Binary {
-                        operator,
-                        left: Box::new(left),
-                        right,
-                    }
-                };
-                ExpressionSyntax::new(kind, bounds)
-            };
+            left = ExpressionSyntax::new(kind, bounds);
         }
         Ok(left)
     }
@@ -216,7 +216,7 @@ impl PrattParser {
     fn parse_prefix_expression(
         source: &SourceFile,
         cursor: &mut TokenCursor<'_>,
-        allow_struct_literals: bool,
+        context: ExprContext,
     ) -> Result<ExpressionSyntax, SyntaxError> {
         let start = cursor.index();
         let start_offset = cursor.offset();
@@ -246,13 +246,7 @@ impl PrattParser {
                     "return" => ControlParser::parse_return(source, cursor, start, start_offset),
                     "break" => ControlParser::parse_break(source, cursor, start, start_offset),
                     "continue" => ControlParser::parse_continue(cursor, start, start_offset),
-                    "let" => ControlParser::parse_let(
-                        source,
-                        cursor,
-                        start,
-                        start_offset,
-                        allow_struct_literals,
-                    ),
+                    "let" => ControlParser::parse_let(source, cursor, start, start_offset, context),
                     "unsafe" if Self::next_is_open(cursor, Delimiter::Brace) => {
                         cursor.consume_identifier("unsafe");
                         ControlParser::parse_block(
@@ -302,13 +296,7 @@ impl PrattParser {
                             },
                         )
                     }
-                    _ => Self::parse_path_expression(
-                        source,
-                        cursor,
-                        start,
-                        start_offset,
-                        allow_struct_literals,
-                    ),
+                    _ => Self::parse_path_expression(source, cursor, start, start_offset, context),
                 }
             }
             TokenKind::EditionKeyword(name) if name == "async" => {
@@ -387,12 +375,7 @@ impl PrattParser {
                         },
                         _ => unreachable!("一元运算符分支只接受已知标点"),
                     };
-                    let operand = Self::parse_with_struct_literals(
-                        source,
-                        cursor,
-                        14,
-                        allow_struct_literals,
-                    )?;
+                    let operand = Self::parse_in(source, cursor, 14, context)?;
                     Ok(ExpressionSyntax::new(
                         ExpressionSyntaxKind::Unary {
                             operator,
@@ -401,20 +384,10 @@ impl PrattParser {
                         start_offset..operand.bounds().end,
                     ))
                 }
-                ".." | "..=" => Self::parse_prefix_range(
-                    source,
-                    cursor,
-                    start,
-                    start_offset,
-                    allow_struct_literals,
-                ),
-                "::" | "<" => Self::parse_path_expression(
-                    source,
-                    cursor,
-                    start,
-                    start_offset,
-                    allow_struct_literals,
-                ),
+                ".." | "..=" => Self::parse_range(source, cursor, None, context),
+                "::" | "<" => {
+                    Self::parse_path_expression(source, cursor, start, start_offset, context)
+                }
                 _ => Err(PathParser::error_at(
                     cursor,
                     SyntaxErrorKind::UnexpectedToken,
@@ -440,7 +413,7 @@ impl PrattParser {
         cursor: &mut TokenCursor<'_>,
         start: usize,
         start_offset: usize,
-        allow_struct_literals: bool,
+        context: ExprContext,
     ) -> Result<ExpressionSyntax, SyntaxError> {
         let path = PathParser::parse_expression(cursor)?;
         if cursor.consume_punctuation("!") {
@@ -456,11 +429,9 @@ impl PrattParser {
                 bounds,
             ));
         }
-        if allow_struct_literals && cursor.at_open_delimiter(Delimiter::Brace) {
+        if context.allows_struct_literals() && cursor.at_open_delimiter(Delimiter::Brace) {
             return AtomParser::parse_struct(source, cursor, start, start_offset, path);
         }
-        let _ = start;
-        let _ = source;
         Ok(ExpressionSyntax::new(
             ExpressionSyntaxKind::Path(path.clone()),
             path.bounds(),
@@ -596,36 +567,44 @@ impl PrattParser {
         Ok(arguments)
     }
 
-    fn parse_prefix_range(
+    fn parse_range(
         source: &SourceFile,
         cursor: &mut TokenCursor<'_>,
-        start: usize,
-        start_offset: usize,
-        allow_struct_literals: bool,
+        start: Option<ExpressionSyntax>,
+        context: ExprContext,
     ) -> Result<ExpressionSyntax, SyntaxError> {
-        let inclusive = cursor.consume_punctuation("..=");
-        if !inclusive {
-            cursor.consume_punctuation("..");
-        }
-        let end = if Self::is_expression_boundary(cursor) {
-            None
-        } else {
-            Some(Box::new(Self::parse_with_struct_literals(
+        let operator_start = cursor.offset();
+        let inclusive = cursor.at_punctuation("..=");
+        cursor.consume();
+        let operator_end = cursor.consumed_offset();
+        let end = if !context.ends_range(cursor) {
+            Some(Box::new(Self::parse_in(
                 source,
                 cursor,
-                3,
-                allow_struct_literals,
+                OperatorBinding::RANGE.right_power,
+                context,
             )?))
+        } else if inclusive {
+            // Anchor recovery on the operator; the enclosing parser still owns the body
+            // or separator. Keep the start expression and its children visible.
+            Some(Box::new(ExpressionSyntax::new(
+                ExpressionSyntaxKind::Error(ExpressionErrorKind::MissingInclusiveRangeEnd),
+                operator_start..operator_end,
+            )))
+        } else {
+            None
         };
-        Ok(Self::new_span(
-            cursor,
-            start,
-            start_offset,
+        let bounds = start
+            .as_ref()
+            .map_or(operator_start, |expr| expr.bounds().start)
+            ..end.as_ref().map_or(operator_end, |expr| expr.bounds().end);
+        Ok(ExpressionSyntax::new(
             ExpressionSyntaxKind::Range {
-                start: None,
+                start: start.map(Box::new),
                 end,
                 inclusive,
             },
+            bounds,
         ))
     }
 
@@ -689,33 +668,29 @@ impl PrattParser {
         None
     }
 
-    fn operator(cursor: &TokenCursor<'_>) -> Option<String> {
-        match cursor.peek().map(Token::kind) {
-            Some(TokenKind::Punctuation(operator)) if Self::binding_power(operator).is_some() => {
-                Some(operator.clone())
-            }
-            _ => None,
-        }
-    }
-
-    fn binding_power(operator: &str) -> Option<OperatorBinding> {
-        let binding = match operator {
+    fn operator(cursor: &TokenCursor<'_>) -> Option<(String, OperatorBinding)> {
+        let TokenKind::Punctuation(operator) = cursor.peek()?.kind() else {
+            return None;
+        };
+        let binding = match operator.as_str() {
             "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<=" | ">>=" => {
-                OperatorBinding::new(1, 1, true, false)
+                OperatorBinding::new(1, 1, OperatorKind::Assignment)
             }
-            ".." | "..=" => OperatorBinding::new(2, 3, false, true),
-            "||" => OperatorBinding::new(3, 4, false, false),
-            "&&" => OperatorBinding::new(4, 5, false, false),
-            "|" => OperatorBinding::new(5, 6, false, false),
-            "^" => OperatorBinding::new(6, 7, false, false),
-            "&" => OperatorBinding::new(7, 8, false, false),
-            "==" | "!=" | "<" | ">" | "<=" | ">=" => OperatorBinding::new(8, 9, false, false),
-            "<<" | ">>" => OperatorBinding::new(9, 10, false, false),
-            "+" | "-" => OperatorBinding::new(10, 11, false, false),
-            "*" | "/" | "%" => OperatorBinding::new(11, 12, false, false),
+            ".." | "..=" => OperatorBinding::RANGE,
+            "||" => OperatorBinding::new(3, 4, OperatorKind::Binary),
+            "&&" => OperatorBinding::new(4, 5, OperatorKind::Binary),
+            "|" => OperatorBinding::new(5, 6, OperatorKind::Binary),
+            "^" => OperatorBinding::new(6, 7, OperatorKind::Binary),
+            "&" => OperatorBinding::new(7, 8, OperatorKind::Binary),
+            "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                OperatorBinding::new(8, 9, OperatorKind::Binary)
+            }
+            "<<" | ">>" => OperatorBinding::new(9, 10, OperatorKind::Binary),
+            "+" | "-" => OperatorBinding::new(10, 11, OperatorKind::Binary),
+            "*" | "/" | "%" => OperatorBinding::new(11, 12, OperatorKind::Binary),
             _ => return None,
         };
-        Some(binding)
+        Some((operator.clone(), binding))
     }
 
     pub(super) fn is_expression_boundary(cursor: &TokenCursor<'_>) -> bool {

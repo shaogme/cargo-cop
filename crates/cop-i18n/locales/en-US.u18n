@@ -103,6 +103,7 @@ message syntax.macro_assembly_operand_unsupported = "Assembly macro input contai
 message syntax.macro_path_unavailable_version = "Known standard macro path is unavailable in this rustc version";
 message syntax.macro_path_unavailable_target = "Known standard macro path is unavailable for this target";
 message syntax.parse_error_lexical_error = "Lexing encountered an invalid or unrecognized token";
+message syntax.parse_error_missing_inclusive_range_end = "An inclusive range requires an end expression";
 message syntax.parse_error_unexpected_token = "Unexpected token in this syntax position";
 message syntax.parse_error_unexpected_eof = "The syntax construct was incomplete at end of input";
 message syntax.parse_error_unclosed_delimiter = "An opening delimiter has no matching closing delimiter";

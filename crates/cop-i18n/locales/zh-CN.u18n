@@ -103,6 +103,7 @@ message syntax.macro_assembly_operand_unsupported = "汇编宏输入包含无效
 message syntax.macro_path_unavailable_version = "已知标准宏路径在当前 rustc 版本中尚不可用";
 message syntax.macro_path_unavailable_target = "已知标准宏路径不适用于当前目标架构";
 message syntax.parse_error_lexical_error = "词法分析遇到无效或无法识别的 token";
+message syntax.parse_error_missing_inclusive_range_end = "闭区间缺少右端点表达式";
 message syntax.parse_error_unexpected_token = "当前语法位置出现意外 token";
 message syntax.parse_error_unexpected_eof = "语法结构在输入结束前未完成";
 message syntax.parse_error_unclosed_delimiter = "开始分隔符没有对应的结束分隔符";
