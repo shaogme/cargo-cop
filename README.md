@@ -19,6 +19,15 @@ The project provides 24 configurable rules, human-readable and JSON reports, and
 
 Parsing macro input grammar does not mean macro expansion, compilation, or type checking succeeds. A local matcher match records source captures only; the transcriber stays opaque, and captured items do not contribute modules, macro definitions, or crate-level symbols. Supported captures are parsed at their original source ranges. Invalid capture grammar and unsupported capture syntax are reported separately and do not erase a successful arm match. No-arm, unsupported definition, locally ambiguous call, and budget-exhausted outcomes are also distinct. `env!` and `option_env!` validate string-literal inputs without reading environment variables. `include_str!` and `include_bytes!` parse their documented path expressions without reading files. `include!` reports its source-expansion limitation. `thread_local!` analyzes the written declarations without synthesizing generated wrappers or methods. `cfg!` records a bare predicate result without removing code; `cfg_select!` analyzes reachable expression or item payloads in target-specific branch order after removing an outer payload brace group as rustc does. Assembly parsing covers supported Rust input fragments but does not validate instructions, registers, target architectures, safety, or rustc-specific restrictions. The tool does not expand or execute macros and does not replace `rustc` or Clippy.
 
+## Development tests
+
+The external macro acceptance tests use a separate locked fixture so workspace dependency updates do not change which macro versions are tested. On a fresh Cargo cache, fetch the fixture once before running the workspace tests:
+
+```sh
+cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/external-macros/Cargo.toml
+cargo test --workspace --locked
+```
+
 ## Requirements
 
 - Rust and Cargo 1.85 or later (the workspace MSRV is Rust 1.85).

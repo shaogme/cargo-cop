@@ -155,6 +155,17 @@ fn analyze_discovery(discovery: CargoDiscovery, fixture: &Fixture) -> AnalysisSn
     ProjectAnalyzer::analyze(AnalysisRequest::new(package)).expect("analyze selected package")
 }
 
+fn write_locked_external_macro_fixture(fixture: &Fixture) {
+    fixture.write(
+        "Cargo.toml",
+        include_str!("fixtures/external-macros/Cargo.toml"),
+    );
+    fixture.write(
+        "Cargo.lock",
+        include_str!("fixtures/external-macros/Cargo.lock"),
+    );
+}
+
 fn generate_offline_lockfile(fixture: &Fixture) {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
@@ -4252,19 +4263,12 @@ fn external_modules_do_not_inherit_textual_macros_declared_after_them() {
 fn resolves_external_macro_profiles_through_crate_root_aliases() {
     for declaration in ["use serde_json as sj;", "extern crate serde_json as sj;"] {
         let fixture = Fixture::new();
-        fixture.write(
-            "Cargo.toml",
-            &format!(
-                "{}\n[dependencies]\nserde_json = \"=1.0.154\"\n",
-                package_manifest("macro_alias_sample")
-            ),
-        );
+        write_locked_external_macro_fixture(&fixture);
         fixture.write(
             "src/lib.rs",
             &format!("{declaration}\npub fn inspect() {{ let _ = sj::json!({{\"key\": 1}}); }}\n"),
         );
 
-        generate_offline_lockfile(&fixture);
         let snapshot = analyze_fixture_offline(&fixture);
         let module = snapshot
             .modules()
@@ -4655,18 +4659,11 @@ fn no_std_accepts_explicitly_renamed_std_crate_for_macro_profiles() {
 #[test]
 fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
     let fixture = Fixture::new();
-    fixture.write(
-        "Cargo.toml",
-        &format!(
-            "{}\n[dependencies]\nserde_json = \"=1.0.154\"\nlog = \"=0.4.34\"\n\n[target.'cfg(unix)'.dependencies]\nserde_json = \"=1.0.154\"\n",
-            package_manifest("macro_dependency_sample")
-        ),
-    );
+    write_locked_external_macro_fixture(&fixture);
     fixture.write(
         "src/lib.rs",
         "use serde_json::json as make_json;\nuse log::error as report_error;\n\npub fn inspect() {\n    let _ = serde_json::json!({\"key\": 1});\n    let _ = make_json!({\"key\": 2});\n    log::error!(\"value {}\", 3);\n    report_error!(\"value {}\", 4);\n}\n",
     );
-    generate_offline_lockfile(&fixture);
     let snapshot = analyze_fixture_offline(&fixture);
     let module = snapshot
         .modules()
