@@ -93,6 +93,7 @@ message syntax.function_expect_name();
 message syntax.function_missing_parameters();
 message syntax.function_parameters_unclosed();
 message syntax.function_body_unclosed();
+message syntax.generic_argument_invalid();
 message syntax.item_unsupported();
 message syntax.expression_unsupported();
 message syntax.unsupported_edition(edition: string);

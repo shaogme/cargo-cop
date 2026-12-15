@@ -96,6 +96,13 @@ impl WhereClauseParser {
         let bounds = range.byte_bounds();
         match Self::parse_predicate(tokens, range) {
             Ok(syntax) => {
+                if let WherePredicateKind::Type { bounds, .. } = syntax.kind() {
+                    for bound in bounds {
+                        TypeParser::emit_bound_argument_macros(
+                            bound, parent, tokens, ast_nodes, issues,
+                        );
+                    }
+                }
                 AstFactory::push_data_node(
                     ast_nodes,
                     parent,
@@ -103,6 +110,9 @@ impl WhereClauseParser {
                     bounds,
                     SyntaxNodeData::WherePredicate(syntax),
                 );
+            }
+            Err(error) if error.kind() == SyntaxErrorKind::InvalidGenericArgument => {
+                TypeParser::record_error(error, parent, ast_nodes, issues);
             }
             Err(error) => {
                 let error_bounds = error.bounds();

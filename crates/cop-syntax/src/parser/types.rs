@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use crate::{
     ast::{
-        AstFactory, AstNodeId, FunctionTraitArgumentsSyntax, GenericArgumentSyntax,
-        MacroInputParseResult, ParseIssue, ParseIssueKind, PathSyntax, SyntaxNode, SyntaxNodeData,
-        SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind,
+        AssociatedRelationSyntax, AstFactory, AstNodeId, FunctionTraitArgumentsSyntax,
+        GenericArgumentSyntax, MacroInputParseResult, ParseIssue, ParseIssueKind, PathSyntax,
+        SyntaxNode, SyntaxNodeData, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax,
+        TypeSyntaxKind,
     },
     Delimiter, Token, TokenKind,
 };
@@ -48,27 +49,33 @@ impl TypeParser {
     }
 
     pub(super) fn collect(input: TypeInput<'_>) -> Option<AstNodeId> {
-        let TypeInput {
-            tokens,
-            bounds,
-            parent,
-            ast_nodes,
-            issues,
-        } = input;
-        match Self::parse_range(tokens, bounds) {
-            Ok(syntax) => {
-                let id = Self::push_node(syntax.clone(), parent, ast_nodes);
-                Self::emit_opaque_macros(&syntax, id, tokens, ast_nodes, issues);
-                Some(id)
-            }
-            Err(error) => {
-                Self::record_error(error, parent, ast_nodes, issues);
-                None
-            }
-        }
+        Self::collect_syntax(input, Self::parse, true)
     }
 
     pub(super) fn collect_prefix(input: TypeInput<'_>) -> Option<AstNodeId> {
+        Self::collect_syntax(input, Self::parse, false)
+    }
+
+    pub(super) fn collect_bounds(input: TypeInput<'_>) -> Option<AstNodeId> {
+        let byte_bounds = input.bounds.byte_bounds();
+        Self::collect_syntax(
+            input,
+            |cursor| {
+                let bounds = Self::parse_bounds(cursor)?;
+                Ok(TypeSyntax::new(
+                    TypeSyntaxKind::TraitBounds(bounds),
+                    byte_bounds,
+                ))
+            },
+            true,
+        )
+    }
+
+    fn collect_syntax(
+        input: TypeInput<'_>,
+        parse: impl FnOnce(&mut TokenCursor<'_>) -> Result<TypeSyntax, SyntaxError>,
+        require_end: bool,
+    ) -> Option<AstNodeId> {
         let TypeInput {
             tokens,
             bounds,
@@ -77,34 +84,13 @@ impl TypeParser {
             issues,
         } = input;
         let mut cursor = TokenCursor::new(tokens, bounds)?;
-        match Self::parse(&mut cursor) {
-            Ok(syntax) => {
-                let id = Self::push_node(syntax.clone(), parent, ast_nodes);
-                Self::emit_opaque_macros(&syntax, id, tokens, ast_nodes, issues);
-                Some(id)
-            }
-            Err(error) => {
-                Self::record_error(error, parent, ast_nodes, issues);
-                None
-            }
+        cursor.enable_argument_recovery();
+        let result = parse(&mut cursor);
+        for error in cursor.argument_errors() {
+            Self::record_error(error.clone(), parent, ast_nodes, issues);
         }
-    }
-
-    pub(super) fn collect_bounds(input: TypeInput<'_>) -> Option<AstNodeId> {
-        let TypeInput {
-            tokens,
-            bounds,
-            parent,
-            ast_nodes,
-            issues,
-        } = input;
-        let byte_bounds = bounds.byte_bounds();
-        let mut cursor = TokenCursor::new(tokens, bounds)
-            .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::UnexpectedToken, 0..0))
-            .ok()?;
-        match Self::parse_bounds(&mut cursor) {
-            Ok(parsed) if cursor.is_empty() => {
-                let syntax = TypeSyntax::new(TypeSyntaxKind::TraitBounds(parsed), byte_bounds);
+        match result {
+            Ok(syntax) if !require_end || cursor.is_empty() => {
                 let id = Self::push_node(syntax.clone(), parent, ast_nodes);
                 Self::emit_opaque_macros(&syntax, id, tokens, ast_nodes, issues);
                 Some(id)
@@ -185,8 +171,21 @@ impl TypeParser {
     pub(super) fn parse_bounds(
         cursor: &mut TokenCursor<'_>,
     ) -> Result<Vec<TraitBoundSyntax>, SyntaxError> {
+        Self::parse_bounds_until(cursor, |_| false)
+    }
+
+    pub(super) fn parse_associated_bounds(
+        cursor: &mut TokenCursor<'_>,
+    ) -> Result<Vec<TraitBoundSyntax>, SyntaxError> {
+        Self::parse_bounds_until(cursor, PathParser::at_argument_end)
+    }
+
+    fn parse_bounds_until(
+        cursor: &mut TokenCursor<'_>,
+        at_end: fn(&TokenCursor<'_>) -> bool,
+    ) -> Result<Vec<TraitBoundSyntax>, SyntaxError> {
         let mut bounds = Vec::new();
-        loop {
+        while !at_end(cursor) {
             bounds.push(Self::parse_bound(cursor)?);
             if !cursor.consume_punctuation("+") {
                 break;
@@ -288,6 +287,9 @@ impl TypeParser {
                 }
             }
             TypeSyntaxKind::Macro { path, input, .. } => {
+                if AstFactory::contains_macro(ast_nodes, parent, syntax.bounds()) {
+                    return;
+                }
                 let invocation = AstFactory::macro_invocation(
                     path.clone(),
                     syntax.bounds(),
@@ -340,24 +342,13 @@ impl TypeParser {
             Self::emit_path_argument_macros(trait_path, parent, tokens, ast_nodes, issues);
         }
         for segment in path.segments() {
-            for argument in segment.arguments() {
-                match argument {
-                    GenericArgumentSyntax::Type(ty) => {
-                        Self::emit_opaque_macros(ty, parent, tokens, ast_nodes, issues);
-                    }
-                    GenericArgumentSyntax::AssociatedType { bounds, value, .. } => {
-                        for bound in bounds {
-                            Self::emit_bound_argument_macros(
-                                bound, parent, tokens, ast_nodes, issues,
-                            );
-                        }
-                        Self::emit_opaque_macros(value, parent, tokens, ast_nodes, issues);
-                    }
-                    GenericArgumentSyntax::Lifetime(_)
-                    | GenericArgumentSyntax::Const(_)
-                    | GenericArgumentSyntax::AssociatedConst { .. } => {}
-                }
-            }
+            Self::emit_generic_argument_macros(
+                segment.arguments(),
+                parent,
+                tokens,
+                ast_nodes,
+                issues,
+            );
         }
     }
 
@@ -373,20 +364,32 @@ impl TypeParser {
                 GenericArgumentSyntax::Type(ty) => {
                     Self::emit_opaque_macros(ty, parent, tokens, ast_nodes, issues);
                 }
-                GenericArgumentSyntax::AssociatedType { bounds, value, .. } => {
-                    for bound in bounds {
-                        Self::emit_bound_argument_macros(bound, parent, tokens, ast_nodes, issues);
+                GenericArgumentSyntax::Associated { head, relation, .. } => {
+                    if let Some(arguments) = head.arguments() {
+                        Self::emit_generic_argument_macros(
+                            arguments, parent, tokens, ast_nodes, issues,
+                        );
                     }
-                    Self::emit_opaque_macros(value, parent, tokens, ast_nodes, issues);
+                    match relation {
+                        AssociatedRelationSyntax::TypeEq(ty) => {
+                            Self::emit_opaque_macros(ty, parent, tokens, ast_nodes, issues)
+                        }
+                        AssociatedRelationSyntax::Bounds(bounds) => {
+                            for bound in bounds {
+                                Self::emit_bound_argument_macros(
+                                    bound, parent, tokens, ast_nodes, issues,
+                                );
+                            }
+                        }
+                        AssociatedRelationSyntax::ConstEq(_) => {}
+                    }
                 }
-                GenericArgumentSyntax::Lifetime(_)
-                | GenericArgumentSyntax::Const(_)
-                | GenericArgumentSyntax::AssociatedConst { .. } => {}
+                GenericArgumentSyntax::Lifetime(_) | GenericArgumentSyntax::Const(_) => {}
             }
         }
     }
 
-    fn emit_bound_argument_macros(
+    pub(super) fn emit_bound_argument_macros(
         bound: &TraitBoundSyntax,
         parent: AstNodeId,
         tokens: &[Token],
@@ -406,7 +409,7 @@ impl TypeParser {
         }
     }
 
-    fn record_error(
+    pub(super) fn record_error(
         error: SyntaxError,
         parent: AstNodeId,
         ast_nodes: &mut Vec<SyntaxNode>,
@@ -430,7 +433,11 @@ impl TypeParser {
         issues.push(AstFactory::parse_issue(
             issue_kind,
             error_bounds,
-            t!("syntax.item_unsupported"),
+            if error.kind() == SyntaxErrorKind::InvalidGenericArgument {
+                t!("syntax.generic_argument_invalid")
+            } else {
+                t!("syntax.item_unsupported")
+            },
         ));
     }
 
@@ -613,21 +620,26 @@ impl TypeParser {
     }
 
     fn parse_bound(cursor: &mut TokenCursor<'_>) -> Result<TraitBoundSyntax, SyntaxError> {
+        let bound_start = cursor.offset();
+        if let Some(TokenKind::Lifetime(name)) = cursor.peek().map(Token::kind) {
+            let kind = TraitBoundKind::Lifetime(name.clone());
+            cursor.consume();
+            return Ok(TraitBoundSyntax::new(
+                false,
+                Vec::new(),
+                kind,
+                None,
+                bound_start..cursor.consumed_offset(),
+            ));
+        }
+        let parenthesized = cursor.consume_open_delimiter(Delimiter::Parenthesis);
         let maybe = cursor.consume_punctuation("?");
         let lifetimes = if cursor.consume_identifier("for") {
             Self::parse_lifetime_binders(cursor)?
         } else {
             Vec::new()
         };
-        let kind = match cursor.peek().map(Token::kind) {
-            Some(TokenKind::Lifetime(name)) => {
-                let name = name.clone();
-                cursor.consume();
-                let bound = TraitBoundKind::Lifetime(name);
-                return Ok(TraitBoundSyntax::new(maybe, lifetimes, bound, None));
-            }
-            _ => TraitBoundKind::Trait(PathParser::parse(cursor)?),
-        };
+        let kind = TraitBoundKind::Trait(PathParser::parse(cursor)?);
         let function_arguments = if cursor.consume_open_delimiter(Delimiter::Parenthesis) {
             let start = cursor.index().saturating_sub(1);
             let start_offset = cursor.tokens()[start].start();
@@ -664,11 +676,18 @@ impl TypeParser {
         } else {
             None
         };
+        if parenthesized && !cursor.consume_close_delimiter(Delimiter::Parenthesis) {
+            return Err(PathParser::error_at(
+                cursor,
+                SyntaxErrorKind::UnexpectedToken,
+            ));
+        }
         Ok(TraitBoundSyntax::new(
             maybe,
             lifetimes,
             kind,
             function_arguments,
+            bound_start..cursor.consumed_offset(),
         ))
     }
 

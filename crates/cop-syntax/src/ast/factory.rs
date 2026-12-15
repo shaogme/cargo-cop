@@ -75,6 +75,30 @@ impl AstFactory {
         ImplSyntaxData::new(self_type, trait_path, trait_impl)
     }
 
+    // A declaration's token scan and its typed AST can visit the same
+    // invocation in either order. Compare spans within the enclosing item.
+    pub(crate) fn contains_macro(
+        nodes: &[SyntaxNode],
+        parent: AstNodeId,
+        bounds: Range<usize>,
+    ) -> bool {
+        let mut owner = &nodes[parent.index()];
+        while !matches!(
+            owner.kind(),
+            SyntaxNodeKind::Item | SyntaxNodeKind::LocalItem
+        ) {
+            let Some(ancestor) = owner.parent() else {
+                break;
+            };
+            owner = &nodes[ancestor.index()];
+        }
+        nodes[owner.id().index()..].iter().any(|node| {
+            node.kind() == SyntaxNodeKind::Macro
+                && node.start() == bounds.start
+                && node.end() == bounds.end
+        })
+    }
+
     pub(crate) fn macro_invocation(
         path: PathSyntax,
         bounds: Range<usize>,

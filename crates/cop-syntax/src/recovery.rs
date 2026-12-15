@@ -359,7 +359,18 @@ impl Recovery {
         Some(ranges)
     }
 
-    fn update_angle_depth(
+    pub(crate) fn closing_angles(kind: &TokenKind) -> usize {
+        let TokenKind::Punctuation(value) = kind else {
+            return 0;
+        };
+        match value.as_str() {
+            ">" | ">=" => 1,
+            ">>" | ">>=" => 2,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn update_angle_depth(
         kind: &TokenKind,
         context: AngleScanContext,
         angle_depth: &mut usize,
@@ -377,11 +388,8 @@ impl Recovery {
             TokenKind::Punctuation(value) if value == "<<" => {
                 *angle_depth = angle_depth.checked_add(2)?;
             }
-            TokenKind::Punctuation(value) if value == ">" => {
-                *angle_depth = angle_depth.checked_sub(1)?;
-            }
-            TokenKind::Punctuation(value) if value == ">>" => {
-                *angle_depth = angle_depth.checked_sub(2)?;
+            TokenKind::Punctuation(value) if *angle_depth != 0 || value == ">" || value == ">>" => {
+                *angle_depth = angle_depth.checked_sub(Self::closing_angles(kind))?;
             }
             _ => {}
         }

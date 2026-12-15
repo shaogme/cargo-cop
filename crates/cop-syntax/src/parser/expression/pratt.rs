@@ -147,7 +147,7 @@ impl PrattParser {
                 left = Self::parse_range(source, cursor, Some(left), context)?;
                 continue;
             }
-            cursor.consume();
+            cursor.consume_punctuation(&operator);
             let right = Self::parse_in(source, cursor, binding.right_power, context)?;
             let bounds = left.bounds().start..right.bounds().end;
             let kind = if matches!(binding.kind, OperatorKind::Assignment) {

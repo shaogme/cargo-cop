@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use cop_syntax::{
-    AstNodeId, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, ItemSyntaxKind,
-    MacroCaptureCoverage, MacroInputParseResult, MacroMatcherOutcome, PathSyntax, PatternSyntax,
-    PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax,
-    TypeSyntaxKind, WherePredicateKind,
+    AssociatedRelationSyntax, AstNodeId, ExpressionSyntax, ExpressionSyntaxKind,
+    GenericArgumentSyntax, ItemSyntaxKind, MacroCaptureCoverage, MacroInputParseResult,
+    MacroMatcherOutcome, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind,
+    TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
 
 use crate::{CfgDecision, ModuleNode, PathNamespace};
@@ -576,15 +576,21 @@ fn collect_generic_argument_paths(
 ) {
     match argument {
         GenericArgumentSyntax::Type(ty) => collect_type_paths(ty, references),
-        GenericArgumentSyntax::AssociatedType { bounds, value, .. } => {
-            for bound in bounds {
-                collect_trait_bound_paths(bound, references);
+        GenericArgumentSyntax::Associated { head, relation, .. } => {
+            for arg in head.arguments().unwrap_or_default() {
+                collect_generic_argument_paths(arg, references);
             }
-            collect_type_paths(value, references);
+            match relation {
+                AssociatedRelationSyntax::TypeEq(ty) => collect_type_paths(ty, references),
+                AssociatedRelationSyntax::Bounds(bounds) => {
+                    for bound in bounds {
+                        collect_trait_bound_paths(bound, references);
+                    }
+                }
+                AssociatedRelationSyntax::ConstEq(_) => {}
+            }
         }
-        GenericArgumentSyntax::Lifetime(_)
-        | GenericArgumentSyntax::Const(_)
-        | GenericArgumentSyntax::AssociatedConst { .. } => {}
+        GenericArgumentSyntax::Lifetime(_) | GenericArgumentSyntax::Const(_) => {}
     }
 }
 

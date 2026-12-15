@@ -1,7 +1,10 @@
 use std::ops::Range;
 
 use crate::{
-    ast::{GenericArgumentSyntax, PathSegmentSyntax, PathSyntax},
+    ast::{
+        AssociatedHeadSyntax, AssociatedRelationSyntax, GenericArgumentSyntax, PathSegmentSyntax,
+        PathSyntax, TypeSyntaxKind,
+    },
     Delimiter, Token, TokenKind,
 };
 
@@ -181,25 +184,65 @@ impl PathParser {
         Ok(true)
     }
 
+    pub(super) fn at_argument_end(cursor: &TokenCursor<'_>) -> bool {
+        cursor.at_punctuation(",") || cursor.at_angle_close()
+    }
+
     fn parse_arguments(
         cursor: &mut TokenCursor<'_>,
     ) -> Result<Vec<GenericArgumentSyntax>, SyntaxError> {
         let mut arguments = Vec::new();
-        while !cursor.is_empty() && !cursor.at_punctuation(">") && !cursor.at_punctuation(">>") {
-            let checkpoint = cursor.index();
-            let argument = Self::parse_argument(cursor)?;
-            if cursor.index() == checkpoint && !cursor.is_empty() {
+        while !cursor.is_empty() && !cursor.at_angle_close() {
+            let start = cursor.checkpoint();
+            match Self::parse_argument(cursor) {
+                Ok(argument) => arguments.push(argument),
+                Err(error) if error.kind() == SyntaxErrorKind::InvalidGenericArgument => {
+                    cursor.record_argument_error(error)?;
+                    cursor.restore(start);
+                    Self::skip_invalid_argument(cursor)?;
+                }
+                Err(error) => return Err(error),
+            }
+            if cursor.checkpoint() == start || !Self::at_argument_end(cursor) {
                 return Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedToken));
             }
-            arguments.push(argument);
-            if cursor.consume_punctuation(",") {
-                continue;
-            }
-            if !cursor.at_punctuation(">") && !cursor.at_punctuation(">>") {
-                return Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedToken));
+            if !cursor.consume_punctuation(",") {
+                break;
             }
         }
         Ok(arguments)
+    }
+
+    fn skip_invalid_argument(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {
+        let mut depth = 0;
+        while !cursor.is_empty() {
+            if depth == 0 && Self::at_argument_end(cursor) {
+                return Ok(());
+            }
+            if cursor.at_punctuation(";")
+                || matches!(
+                    cursor.peek().map(Token::kind),
+                    Some(TokenKind::CloseDelimiter(_))
+                )
+            {
+                return Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedToken));
+            }
+            if cursor.consume_angle_open() {
+                depth += 1;
+            } else if cursor.consume_angle_close() {
+                depth -= 1;
+            } else if matches!(
+                cursor.peek().map(Token::kind),
+                Some(TokenKind::OpenDelimiter(_))
+            ) {
+                cursor
+                    .skip_delimited_group()
+                    .ok_or_else(|| Self::error_at(cursor, SyntaxErrorKind::UnclosedDelimiter))?;
+            } else {
+                cursor.advance_current();
+            }
+        }
+        Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedEof))
     }
 
     fn parse_argument(cursor: &mut TokenCursor<'_>) -> Result<GenericArgumentSyntax, SyntaxError> {
@@ -208,95 +251,90 @@ impl PathParser {
             cursor.consume();
             return Ok(GenericArgumentSyntax::Lifetime(name));
         }
-        if cursor.at_open_delimiter(Delimiter::Brace) {
-            let start_offset = cursor.offset();
-            let group = cursor
-                .skip_delimited_group()
-                .ok_or_else(|| Self::error_at(cursor, SyntaxErrorKind::UnclosedDelimiter))?;
-            return Ok(GenericArgumentSyntax::Const(Self::span(
-                cursor.tokens(),
-                group.start,
-                group.end,
-                start_offset,
-                cursor.tokens()[group.end - 1].end(),
-            )));
+        if Self::at_const_argument(cursor) {
+            return Self::const_range(cursor).map(GenericArgumentSyntax::Const);
         }
-        if matches!(cursor.peek().map(Token::kind), Some(TokenKind::Literal(_)))
-            || cursor.at_punctuation("-")
-        {
-            return Self::parse_const_argument(cursor);
+
+        // A GAT head and an ordinary type have the same prefix. Parse it once,
+        // then move a single, unqualified segment into the associated argument.
+        let start = cursor.index();
+        let ty = TypeParser::parse(cursor)?;
+        if !cursor.at_punctuation("=") && !cursor.at_punctuation(":") {
+            return Ok(GenericArgumentSyntax::Type(ty));
         }
-        if let Some(name) = cursor.peek().and_then(|token| token.kind().identifier()) {
-            let name = name.to_owned();
-            let checkpoint = cursor.checkpoint();
-            cursor.consume();
-            if cursor.consume_punctuation("=") {
-                if matches!(cursor.peek().map(Token::kind), Some(TokenKind::Literal(_)))
-                    || cursor.at_open_delimiter(Delimiter::Brace)
-                    || cursor.at_punctuation("-")
-                {
-                    let value = Self::const_range(cursor)?;
-                    return Ok(GenericArgumentSyntax::AssociatedConst { name, value });
-                }
-                let value = TypeParser::parse(cursor)?;
-                return Ok(GenericArgumentSyntax::AssociatedType {
-                    name,
-                    bounds: Vec::new(),
-                    value,
-                });
-            }
-            if cursor.consume_punctuation(":") {
-                let bounds = TypeParser::parse_bounds(cursor)?;
-                if cursor.consume_punctuation("=") {
-                    let value = TypeParser::parse(cursor)?;
-                    return Ok(GenericArgumentSyntax::AssociatedType {
-                        name,
-                        bounds,
-                        value,
-                    });
-                }
-                cursor.restore(checkpoint);
+        let name = &cursor.tokens()[start];
+        let TypeSyntaxKind::Path(path) = ty.into_kind() else {
+            return Err(Self::error_at(
+                cursor,
+                SyntaxErrorKind::InvalidGenericArgument,
+            ));
+        };
+        let head = path
+            .into_associated_head(name.start()..name.end())
+            .ok_or_else(|| Self::error_at(cursor, SyntaxErrorKind::InvalidGenericArgument))?;
+        Self::parse_associated(cursor, head).map_err(|error| {
+            if error.kind() == SyntaxErrorKind::UnexpectedToken {
+                SyntaxError::new(SyntaxErrorKind::InvalidGenericArgument, error.bounds())
             } else {
-                cursor.restore(checkpoint);
+                error
             }
-        }
-        Ok(GenericArgumentSyntax::Type(TypeParser::parse(cursor)?))
+        })
     }
 
-    fn parse_const_argument(
+    fn parse_associated(
         cursor: &mut TokenCursor<'_>,
+        head: AssociatedHeadSyntax,
     ) -> Result<GenericArgumentSyntax, SyntaxError> {
-        Self::const_range(cursor).map(GenericArgumentSyntax::Const)
+        let start = head.bounds().start;
+        let operator = cursor.offset()..cursor.offset() + 1;
+        let relation = if cursor.consume_punctuation(":") {
+            AssociatedRelationSyntax::Bounds(TypeParser::parse_associated_bounds(cursor)?)
+        } else if cursor.consume_punctuation("=") {
+            if Self::at_const_argument(cursor) {
+                AssociatedRelationSyntax::ConstEq(Self::const_range(cursor)?)
+            } else {
+                AssociatedRelationSyntax::TypeEq(TypeParser::parse(cursor)?)
+            }
+        } else {
+            return Err(Self::error_at(
+                cursor,
+                SyntaxErrorKind::InvalidGenericArgument,
+            ));
+        };
+        if !Self::at_argument_end(cursor) {
+            return Err(Self::error_at(
+                cursor,
+                SyntaxErrorKind::InvalidGenericArgument,
+            ));
+        }
+        Ok(GenericArgumentSyntax::Associated {
+            head,
+            operator,
+            relation,
+            bounds: start..cursor.consumed_offset(),
+        })
+    }
+
+    fn at_const_argument(cursor: &TokenCursor<'_>) -> bool {
+        matches!(cursor.peek().map(Token::kind), Some(TokenKind::Literal(_)))
+            || cursor.at_open_delimiter(Delimiter::Brace)
+            || cursor.at_punctuation("-")
     }
 
     fn const_range(cursor: &mut TokenCursor<'_>) -> Result<Range<usize>, SyntaxError> {
-        let start = cursor.index();
-        let start_offset = cursor.offset();
-        while !cursor.is_empty() && !cursor.at_punctuation(",") {
-            if cursor.at_punctuation(">") || cursor.at_punctuation(">>") {
-                break;
-            }
-            if matches!(
-                cursor.peek().map(Token::kind),
-                Some(TokenKind::OpenDelimiter(_))
-            ) {
-                if cursor.skip_delimited_group().is_none() {
-                    return Err(Self::error_at(cursor, SyntaxErrorKind::UnclosedDelimiter));
-                }
-                continue;
+        let start = cursor.offset();
+        if cursor.at_open_delimiter(Delimiter::Brace) {
+            cursor
+                .skip_delimited_group()
+                .ok_or_else(|| Self::error_at(cursor, SyntaxErrorKind::UnclosedDelimiter))?;
+        } else {
+            cursor.consume_punctuation("-");
+            if !matches!(cursor.peek().map(Token::kind), Some(TokenKind::Literal(_))) {
+                return Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedToken));
             }
             cursor.consume();
         }
-        if cursor.index() == start {
-            return Err(Self::error_at(cursor, SyntaxErrorKind::UnexpectedToken));
-        }
-        Ok(Self::span(
-            cursor.tokens(),
-            start,
-            cursor.consumed_end_index(),
-            start_offset,
-            cursor.offset(),
-        ))
+        Ok(start..cursor.consumed_offset())
     }
 
     fn expect_angle_close(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {

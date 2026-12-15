@@ -93,6 +93,7 @@ message syntax.function_expect_name = "A function name is required after fn";
 message syntax.function_missing_parameters = "Function signature is missing its parameter list";
 message syntax.function_parameters_unclosed = "Function parameter list is missing its closing parenthesis";
 message syntax.function_body_unclosed = "Function body is missing its closing brace";
+message syntax.generic_argument_invalid = "Expected either an associated item equality or a list of bounds";
 message syntax.item_unsupported = "This item syntax is not yet covered by the AST";
 message syntax.expression_unsupported = "This expression syntax is outside the supported stable syntax set";
 message syntax.unsupported_edition = "Rust edition {edition} is not supported";

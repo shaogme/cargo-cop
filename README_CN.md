@@ -19,6 +19,10 @@
 
 输入 grammar 解析不等于宏展开、编译或类型检查成功。本地 matcher 匹配只记录调用源码中的捕获范围；transcriber 保持 opaque，捕获 item 不会贡献模块、宏定义或 crate 级符号。已支持的 capture 会在原始源码范围内解析；capture grammar 无效与工具暂不支持该语法会分别报告，且不会把已匹配的 arm 改报为无匹配。无 arm、定义不受支持、局部歧义和预算耗尽也是不同结果。`env!` 和 `option_env!` 只检查字符串字面量输入，不读取环境变量；`include_str!` 和 `include_bytes!` 按公开 matcher 解析路径表达式，不读取文件。`include!` 会报告源码展开限制；`thread_local!` 只分析用户写下的声明，不合成宏生成的 wrapper 或方法。`cfg!` 只接受裸 predicate 并记录布尔结果，不裁剪代码；`cfg_select!` 按 target 对有序分支做可达性分析，移除整个 payload 外层花括号后分析表达式或 item。汇编宏只解析可支持的 Rust 输入片段，不验证指令、寄存器、目标架构、安全性或 rustc 专属限制。工具不展开或执行宏，也不替代 `rustc` 或 Clippy 编译被检查的项目。
 
+### `cop-syntax` 关联实参迁移
+
+匹配 `GenericArgumentSyntax::Associated { head, operator, relation, bounds }`，替代旧的 `AssociatedType` 和 `AssociatedConst`。例如，`Iterator<Item: Copy>` 的关系是 `AssociatedRelationSyntax::Bounds`，而 `Iterator<Item = u8>` 是 `TypeEq`。常量等式用 `ConstEq` 保存右值的字节范围，不靠名字猜测常量。遍历时先访问 `head.arguments()` 中可选的 GAT 实参，再访问关系右侧；只配对位置参数时使用 `PathSegmentSyntax::positional_arguments()`。所有范围均为 UTF-8 字节半开区间。这是语法树 API 的破坏性变更，不改变 CLI JSON 格式。
+
 ## 开发测试
 
 外部宏验收测试使用单独锁定的 fixture，工作区依赖更新不会改变被测宏的版本。Cargo 缓存为空时，先下载该 fixture 的依赖，再运行工作区测试：

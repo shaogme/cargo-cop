@@ -2,7 +2,7 @@ pub(super) use crate::recovery::AngleScanContext;
 
 use std::ops::Range;
 
-use crate::{Delimiter, Token, TokenKind};
+use crate::{recovery::Recovery, Delimiter, Token, TokenKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CursorPosition {
@@ -57,6 +57,23 @@ impl CursorRange {
         )
     }
 
+    pub(super) fn before_equality(
+        tokens: &[Token],
+        bounds: Range<usize>,
+        equals: Option<CursorPosition>,
+    ) -> Option<Self> {
+        let end = equals.filter(|position| position.token_index < bounds.end);
+        let range = Self::from_token_range(
+            tokens,
+            bounds.start..end.map_or(bounds.end, CursorPosition::token_index),
+        )?;
+        if let Some(fragment) = end.filter(|position| position.punctuation_offset.is_some()) {
+            Self::new(range.start, fragment)
+        } else {
+            Some(range)
+        }
+    }
+
     pub(super) fn byte_bounds(self) -> Range<usize> {
         self.start.byte_offset()..self.end.byte_offset().max(self.start.byte_offset())
     }
@@ -83,20 +100,11 @@ pub(super) struct CursorCheckpoint {
     punctuation_offset: Option<usize>,
 }
 
-pub(super) struct TokenCursor<'a> {
-    tokens: &'a [Token],
-    start: usize,
-    end: usize,
-    index: usize,
-    punctuation_offset: Option<usize>,
-    pending_token: Option<Token>,
-    range_end: Option<CursorPosition>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SyntaxErrorKind {
     UnexpectedToken,
     UnexpectedEof,
+    InvalidGenericArgument,
     UnclosedDelimiter,
 }
 
@@ -160,7 +168,36 @@ impl AngleListScan {
     }
 }
 
+pub(super) struct TokenCursor<'a> {
+    tokens: &'a [Token],
+    start: usize,
+    end: usize,
+    index: usize,
+    punctuation_offset: Option<usize>,
+    pending_token: Option<Token>,
+    range_end: Option<CursorPosition>,
+    argument_errors: Option<Vec<SyntaxError>>,
+}
+
 impl<'a> TokenCursor<'a> {
+    // Only collectors with an issue sink may accept a partial argument list.
+    // Speculative parses and fragment matchers must still fail on bad syntax.
+    pub(super) fn enable_argument_recovery(&mut self) {
+        self.argument_errors = Some(Vec::new());
+    }
+
+    pub(super) fn record_argument_error(&mut self, error: SyntaxError) -> Result<(), SyntaxError> {
+        let Some(errors) = self.argument_errors.as_mut() else {
+            return Err(error);
+        };
+        errors.push(error);
+        Ok(())
+    }
+
+    pub(super) fn argument_errors(&self) -> &[SyntaxError] {
+        self.argument_errors.as_deref().unwrap_or_default()
+    }
+
     pub(super) fn from_token_range(tokens: &'a [Token], bounds: Range<usize>) -> Option<Self> {
         if bounds.start > bounds.end || bounds.end > tokens.len() {
             return None;
@@ -173,6 +210,7 @@ impl<'a> TokenCursor<'a> {
             punctuation_offset: None,
             pending_token: None,
             range_end: None,
+            argument_errors: None,
         })
     }
 
@@ -202,8 +240,8 @@ impl<'a> TokenCursor<'a> {
 
     pub(super) fn consumed_position(&self) -> CursorPosition {
         CursorPosition {
-            token_index: self.consumed_end_index(),
-            punctuation_offset: None,
+            token_index: self.index,
+            punctuation_offset: self.punctuation_offset,
             byte_offset: self.consumed_offset(),
         }
     }
@@ -240,6 +278,9 @@ impl<'a> TokenCursor<'a> {
     }
 
     pub(super) fn peek(&self) -> Option<&Token> {
+        if self.is_empty() {
+            return None;
+        }
         if self.punctuation_offset.is_some() {
             return self.pending_token.as_ref();
         }
@@ -344,7 +385,7 @@ impl<'a> TokenCursor<'a> {
 
     pub(super) fn consume_punctuation(&mut self, expected: &str) -> bool {
         if self.at_punctuation(expected) {
-            self.advance_current_punctuation();
+            self.advance_current();
             true
         } else {
             false
@@ -365,7 +406,7 @@ impl<'a> TokenCursor<'a> {
             return false;
         }
         if value.len() == prefix.len() {
-            self.advance_current_punctuation();
+            self.advance_current();
             return true;
         }
 
@@ -413,11 +454,13 @@ impl<'a> TokenCursor<'a> {
         }
     }
 
+    pub(super) fn at_angle_close(&self) -> bool {
+        self.peek()
+            .is_some_and(|token| Recovery::closing_angles(token.kind()) > 0)
+    }
+
     pub(super) fn consume_angle_close(&mut self) -> bool {
-        if self.at_punctuation(">") {
-            return self.consume_punctuation(">");
-        }
-        self.at_punctuation(">>") && self.consume_punctuation_prefix(">")
+        self.at_angle_close() && self.consume_punctuation_prefix(">")
     }
 
     pub(super) fn at_angle_open(&self) -> bool {
@@ -499,7 +542,7 @@ impl<'a> TokenCursor<'a> {
                 nested_angles = depth;
                 continue;
             }
-            if self.at_punctuation(">") || self.at_punctuation(">>") {
+            if self.at_angle_close() {
                 if nested_angles == 0 {
                     let close = self.position();
                     if position_key(item_start) < position_key(close) {
@@ -526,7 +569,7 @@ impl<'a> TokenCursor<'a> {
                 nested_angles = depth;
                 continue;
             }
-            self.consume();
+            self.advance_current();
         }
         Err(self.angle_list_error(
             AngleListScan { parameters, errors },
@@ -586,7 +629,7 @@ impl<'a> TokenCursor<'a> {
             if !matches!(
                 context,
                 AngleScanContext::Expression | AngleScanContext::TokenSequence
-            ) && (self.at_punctuation(">") || self.at_punctuation(">>"))
+            ) && self.at_angle_close()
             {
                 let Some(depth) = nested_angles.checked_sub(1) else {
                     let token = self.peek().expect("当前 token 存在");
@@ -599,7 +642,7 @@ impl<'a> TokenCursor<'a> {
                 nested_angles = depth;
                 continue;
             }
-            self.consume();
+            self.advance_current();
         }
         if nested_angles != 0 {
             return Err(SyntaxError::new(
@@ -632,7 +675,7 @@ impl<'a> TokenCursor<'a> {
         })
     }
 
-    fn advance_current_punctuation(&mut self) {
+    pub(super) fn advance_current(&mut self) {
         self.index += 1;
         self.punctuation_offset = None;
         self.pending_token = None;
@@ -700,11 +743,7 @@ impl<'a> TokenCursor<'a> {
             {
                 continue;
             }
-            if self.punctuation_offset.is_some() {
-                self.advance_current_punctuation();
-            } else {
-                self.index += 1;
-            }
+            self.advance_current();
         }
         self.index
     }
@@ -718,6 +757,7 @@ impl<'a> TokenCursor<'a> {
             context,
             |kind| matches!(kind, TokenKind::Punctuation(value) if value == expected),
         )
+        .map(CursorPosition::token_index)
     }
 
     pub(super) fn find_top_level_identifier(
@@ -729,6 +769,7 @@ impl<'a> TokenCursor<'a> {
             context,
             |kind| matches!(kind, TokenKind::Identifier(value) if value == expected),
         )
+        .map(CursorPosition::token_index)
     }
 
     pub(super) fn find_top_level_open_delimiter(
@@ -740,86 +781,46 @@ impl<'a> TokenCursor<'a> {
             context,
             |kind| matches!(kind, TokenKind::OpenDelimiter(found) if *found == expected),
         )
+        .map(CursorPosition::token_index)
+    }
+
+    pub(super) fn find_header_equals(&self) -> Option<CursorPosition> {
+        self.find_top_level(
+            AngleScanContext::Header,
+            |kind| matches!(kind, TokenKind::Punctuation(value) if value == "="),
+        )
     }
 
     fn find_top_level(
         &self,
         context: AngleScanContext,
         matches_expected: impl Fn(&TokenKind) -> bool,
-    ) -> Option<usize> {
-        let mut angle_depth = 0usize;
-        let mut index = self.index;
-        if let Some(token) = self.pending_token.as_ref() {
-            if matches_expected(token.kind()) && angle_depth == 0 {
-                return Some(index);
-            }
-            Self::update_angle_depth(token.kind(), context, &mut angle_depth)?;
-            index += 1;
+    ) -> Option<CursorPosition> {
+        let mut scan = Self::from_token_range(self.tokens, self.start..self.end)?;
+        scan.range_end = self.range_end;
+        if !scan.restore(self.checkpoint()) {
+            return None;
         }
-        while index < self.end {
-            let kind = self.tokens[index].kind();
-            if angle_depth == 0 && matches_expected(kind) {
-                return Some(index);
+        let mut depth = 0;
+        while let Some(token) = scan.peek() {
+            if depth == 0 && matches_expected(token.kind()) {
+                return Some(scan.position());
             }
-            if matches!(self.tokens[index].kind(), TokenKind::OpenDelimiter(_)) {
-                index = self.nested_group_end(index)? + 1;
+            if matches!(token.kind(), TokenKind::OpenDelimiter(_)) {
+                scan.skip_delimited_group()?;
                 continue;
             }
-            Self::update_angle_depth(kind, context, &mut angle_depth)?;
-            index += 1;
-        }
-        None
-    }
-
-    fn update_angle_depth(
-        kind: &TokenKind,
-        context: AngleScanContext,
-        angle_depth: &mut usize,
-    ) -> Option<()> {
-        if matches!(
-            context,
-            AngleScanContext::Expression | AngleScanContext::TokenSequence
-        ) {
-            return Some(());
-        }
-        match kind {
-            TokenKind::Punctuation(value) if value == "<" => {
-                *angle_depth = angle_depth.checked_add(1)?;
+            // A trailing '=' only becomes visible at this level after the
+            // last angle closes. Keep its byte position, not just its token.
+            if depth > 0
+                && matches!(token.kind(), TokenKind::Punctuation(value) if value == ">=" || value == ">>=")
+            {
+                scan.consume_angle_close();
+                depth -= 1;
+                continue;
             }
-            TokenKind::Punctuation(value) if value == "<<" => {
-                *angle_depth = angle_depth.checked_add(2)?;
-            }
-            TokenKind::Punctuation(value) if value == ">" => {
-                *angle_depth = angle_depth.checked_sub(1)?;
-            }
-            TokenKind::Punctuation(value) if value == ">>" => {
-                *angle_depth = angle_depth.checked_sub(2)?;
-            }
-            _ => {}
-        }
-        Some(())
-    }
-
-    fn nested_group_end(&self, open: usize) -> Option<usize> {
-        match self.tokens.get(open)?.kind() {
-            TokenKind::OpenDelimiter(_) => {}
-            _ => return None,
-        }
-        let mut stack = Vec::new();
-        for (index, token) in self.tokens.iter().enumerate().take(self.end).skip(open) {
-            match token.kind() {
-                TokenKind::OpenDelimiter(delimiter) => stack.push(*delimiter),
-                TokenKind::CloseDelimiter(delimiter) => {
-                    if stack.last() != Some(delimiter) {
-                        return None;
-                    }
-                    stack.pop();
-                    if stack.is_empty() {
-                        return Some(index);
-                    }
-                }
-                _ => {}
-            }
+            Recovery::update_angle_depth(token.kind(), context, &mut depth)?;
+            scan.advance_current();
         }
         None
     }
@@ -935,6 +936,35 @@ mod tests {
         assert!(cursor.restore(checkpoint));
         assert_eq!(cursor.offset(), 4);
         assert_eq!(cursor.peek().map(|token| token.text(&source)), Some(">"));
+    }
+
+    #[test]
+    fn glued_angle_closers_retain_the_assignment_fragment_and_checkpoint() {
+        let source = SourceFile::new("src/lib.rs", ">>=");
+        let lexed = RustLexer::lex(&source).expect("catalog messages render");
+        let tokens = lexed.tokens();
+        let mut cursor =
+            TokenCursor::from_token_range(tokens, 0..tokens.len()).expect("angle cursor");
+        let start = cursor.position();
+        assert!(cursor.consume_angle_close());
+        let checkpoint = cursor.checkpoint();
+        assert!(cursor.at_punctuation(">="));
+        assert!(cursor.consume_angle_close());
+        let end = cursor.consumed_position();
+        assert_eq!(end.byte_offset(), 2);
+        assert!(cursor.consume_punctuation("="));
+        assert!(cursor.is_empty());
+        assert!(cursor.restore(checkpoint));
+        assert_eq!(cursor.offset(), 1);
+        assert!(cursor.consume_angle_close());
+        assert_eq!(cursor.peek().map(|token| token.text(&source)), Some("="));
+        let mut closers = cursor
+            .subcursor(cursor.range(start, end).expect("prefix"))
+            .expect("bounded cursor");
+        assert!(closers.consume_angle_close());
+        assert!(closers.consume_angle_close());
+        assert!(closers.is_empty());
+        assert!(!closers.consume_punctuation("="));
     }
 
     #[test]

@@ -198,7 +198,9 @@ impl ControlParser {
 
     fn error_expression(error: &SyntaxError) -> ExpressionSyntax {
         let kind = match error.kind() {
-            SyntaxErrorKind::UnexpectedToken => ExpressionErrorKind::UnexpectedToken,
+            SyntaxErrorKind::UnexpectedToken | SyntaxErrorKind::InvalidGenericArgument => {
+                ExpressionErrorKind::UnexpectedToken
+            }
             SyntaxErrorKind::UnexpectedEof => ExpressionErrorKind::UnexpectedEof,
             SyntaxErrorKind::UnclosedDelimiter => ExpressionErrorKind::UnclosedDelimiter,
         };

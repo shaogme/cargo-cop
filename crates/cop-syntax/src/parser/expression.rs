@@ -395,6 +395,16 @@ impl SyntaxCollector {
                     if let Some(group_end) = Self::group_end(tokens, next + 1, bounds.end) {
                         let opaque = tokens[next + 1].start()..tokens[group_end].end();
                         let path_bounds = path.bounds();
+                        if matches!(scan_mode, MacroCallScanMode::SourceRange)
+                            && AstFactory::contains_macro(
+                                ast_nodes,
+                                parent,
+                                path_bounds.start..tokens[group_end].end(),
+                            )
+                        {
+                            index = group_end + 1;
+                            continue;
+                        }
                         let invocation = AstFactory::macro_invocation(
                             path,
                             path_bounds.start..tokens[group_end].end(),
