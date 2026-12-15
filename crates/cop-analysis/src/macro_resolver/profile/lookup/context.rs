@@ -114,6 +114,21 @@ impl ResolvedMacroProfile {
         }
     }
 
+    pub(super) fn require_feature(mut self, feature: CfgDecision) -> Self {
+        if self.unavailability.is_none() {
+            match feature {
+                CfgDecision::True => self
+                    .coverage_limits
+                    .retain(|limit| *limit != MacroInputLimit::FeatureVariant),
+                CfgDecision::False => {
+                    self.unavailability = Some(MacroInputLimit::DependencyFeatureUnavailable)
+                }
+                CfgDecision::Unknown => {}
+            }
+        }
+        self
+    }
+
     pub(super) fn standard(
         identity: &'static MacroIdentityRecord,
         path: Option<ResolvedPublicPath>,

@@ -143,7 +143,11 @@ impl RustParser {
                 .cmp(&right.start())
                 .then_with(|| left.end().cmp(&right.end()))
         });
-        issues.dedup_by(|left, right| left.kind() == right.kind() && left.start() == right.start());
+        issues.dedup_by(|left, right| {
+            left.code() == right.code()
+                && left.start() == right.start()
+                && left.end() == right.end()
+        });
         Self::record_uncovered_ranges(&mut ast_nodes, root_id, &issues);
         AstFactory::assign_issue_sources(&ast_nodes, &mut issues);
         AstFactory::update_ast_node(
@@ -175,7 +179,7 @@ impl RustParser {
         root_id: AstNodeId,
         issues: &[ParseIssue],
     ) {
-        for issue in issues {
+        for issue in issues.iter().filter(|issue| issue.has_unparsed_syntax()) {
             if ast_nodes.iter().any(|node| {
                 node.kind() == SyntaxNodeKind::Opaque
                     && node.start() <= issue.start()

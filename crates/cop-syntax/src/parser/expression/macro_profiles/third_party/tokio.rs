@@ -1,15 +1,42 @@
 use std::ops::Range;
 
 use crate::{
-    ast::TokioMacroProfile, parser::token_cursor::TokenCursor, recovery::Recovery, Delimiter,
-    MacroInputLimit, SourceFile, Token, TokenKind,
+    ast::TokioMacroProfile,
+    parser::{
+        patterns::{PatternParseContext, PatternParser},
+        token_cursor::TokenCursor,
+    },
+    recovery::Recovery,
+    Delimiter, MacroInputLimit, SourceFile, Token, TokenKind,
 };
 
 use super::super::{
-    FragmentKind, MacroFragment, MacroSyntaxParser, ParsedMacroProfile, PrattParser,
+    FragmentKind, MacroFragment, MacroProfileParseOutcome, MacroSyntaxParser, ParsedMacroProfile,
+    PrattParser,
 };
 
 pub(super) struct TokioMacroParser;
+
+enum SelectFailure {
+    Invalid(Option<Range<usize>>),
+    UnsupportedFragment,
+}
+
+impl SelectFailure {
+    fn at(cursor: &TokenCursor<'_>) -> Self {
+        Self::Invalid(cursor.peek().map(|token| token.start()..token.end()))
+    }
+
+    fn into_profile_outcome(self) -> MacroProfileParseOutcome {
+        match self {
+            Self::Invalid(Some(bounds)) => MacroProfileParseOutcome::InvalidGrammarAt(bounds),
+            Self::Invalid(None) => MacroProfileParseOutcome::InvalidGrammar,
+            Self::UnsupportedFragment => {
+                MacroProfileParseOutcome::Limited(MacroInputLimit::UnsupportedFragment)
+            }
+        }
+    }
+}
 
 impl TokioMacroParser {
     pub(super) fn parse_tokio(
@@ -17,120 +44,153 @@ impl TokioMacroParser {
         tokens: &[Token],
         range: Range<usize>,
         profile: TokioMacroProfile,
-    ) -> Option<ParsedMacroProfile> {
-        match profile {
+    ) -> MacroProfileParseOutcome {
+        use MacroProfileParseOutcome::{InvalidGrammar, Limited, Parsed};
+
+        let parsed = match profile {
             TokioMacroProfile::Join | TokioMacroProfile::TryJoin => {
-                Self::parse_tokio_join(source, tokens, range)
+                let Some(mut cursor) = TokenCursor::from_token_range(tokens, range) else {
+                    return InvalidGrammar;
+                };
+                Self::consume_biased(&mut cursor);
+                let mut expressions = Vec::new();
+                while !cursor.is_empty() {
+                    let start = cursor.index();
+                    if cursor.at_punctuation(",") {
+                        return InvalidGrammar;
+                    }
+                    if PrattParser::parse_prefix(source, &mut cursor).is_err() {
+                        return Limited(MacroInputLimit::UnsupportedFragment);
+                    }
+                    expressions.push(MacroSyntaxParser::expression_fragment(
+                        start..cursor.index(),
+                    ));
+                    if !cursor.is_empty() && !cursor.consume_punctuation(",") {
+                        return InvalidGrammar;
+                    }
+                }
+                Some(Self::parsed(expressions, Vec::new()))
             }
-            TokioMacroProfile::Select => Self::parse_tokio_select(source, tokens, range),
+            TokioMacroProfile::Select => return Self::parse_tokio_select(source, tokens, range),
             TokioMacroProfile::Pin => Self::parse_tokio_pin(source, tokens, range),
             TokioMacroProfile::TaskLocal => Self::parse_tokio_task_local(tokens, range),
+        };
+        parsed.map_or(InvalidGrammar, Parsed)
+    }
+
+    fn consume_biased(cursor: &mut TokenCursor<'_>) {
+        let start = cursor.checkpoint();
+        if cursor.consume_identifier("biased") && !cursor.consume_punctuation(";") {
+            cursor.restore(start);
         }
     }
 
-    fn parse_tokio_join(
+    fn expression(
         source: &SourceFile,
-        tokens: &[Token],
-        mut range: Range<usize>,
-    ) -> Option<ParsedMacroProfile> {
-        if tokens
-            .get(range.start)
-            .is_some_and(|token| MacroSyntaxParser::is_identifier(token, "biased"))
-        {
-            if !Recovery::is_punctuation(tokens.get(range.start + 1)?, ";") {
-                return None;
-            }
-            range.start += 2;
+        cursor: &mut TokenCursor<'_>,
+    ) -> Result<MacroFragment, SelectFailure> {
+        if cursor.is_empty() || cursor.at_punctuation("=>") || cursor.at_punctuation(",") {
+            return Err(SelectFailure::at(cursor));
         }
-        let expressions = MacroSyntaxParser::expressions(source, tokens, range)?;
-        if expressions.is_empty() {
-            return None;
-        }
-        Some(Self::parsed(
-            expressions
-                .into_iter()
-                .map(MacroSyntaxParser::expression_fragment)
-                .collect(),
-            Vec::new(),
+        let start = cursor.index();
+        PrattParser::parse_prefix(source, cursor)
+            .map_err(|_| SelectFailure::UnsupportedFragment)?;
+        Ok(MacroSyntaxParser::expression_fragment(
+            start..cursor.index(),
         ))
     }
 
     fn parse_tokio_select(
         source: &SourceFile,
         tokens: &[Token],
-        mut range: Range<usize>,
-    ) -> Option<ParsedMacroProfile> {
-        if tokens
-            .get(range.start)
-            .is_some_and(|token| MacroSyntaxParser::is_identifier(token, "biased"))
-        {
-            if !Recovery::is_punctuation(tokens.get(range.start + 1)?, ";") {
-                return None;
-            }
-            range.start += 2;
-        }
-        let branches = Self::select_branches(tokens, range);
-        if branches.is_empty() {
-            return None;
+        range: Range<usize>,
+    ) -> MacroProfileParseOutcome {
+        Self::select_fragments(source, tokens, range).map_or_else(
+            SelectFailure::into_profile_outcome,
+            MacroProfileParseOutcome::Parsed,
+        )
+    }
+
+    fn select_fragments(
+        source: &SourceFile,
+        tokens: &[Token],
+        range: Range<usize>,
+    ) -> Result<ParsedMacroProfile, SelectFailure> {
+        let mut cursor =
+            TokenCursor::from_token_range(tokens, range).ok_or(SelectFailure::Invalid(None))?;
+        Self::consume_biased(&mut cursor);
+        if cursor.is_empty() {
+            return Err(SelectFailure::at(&cursor));
         }
         let mut fragments = Vec::new();
-        let mut saw_else = false;
-        for (index, branch) in branches.iter().cloned().enumerate() {
-            let arrow = MacroSyntaxParser::top_level_punctuation(tokens, branch.clone(), "=>")?;
-            if arrow + 1 >= branch.end {
-                return None;
+        let mut select_arms = Vec::new();
+        while !cursor.is_empty() {
+            let arm_start = fragments.len();
+            if cursor.consume_identifier("else") {
+                if !cursor.consume_punctuation("=>") {
+                    return Err(SelectFailure::at(&cursor));
+                }
+                fragments.push(Self::expression(source, &mut cursor)?);
+                cursor.consume_punctuation(",");
+                if !cursor.is_empty() {
+                    return Err(SelectFailure::at(&cursor));
+                }
+                select_arms.push(arm_start..fragments.len());
+                break;
             }
-            if branch.start + 1 == arrow
-                && MacroSyntaxParser::is_identifier(&tokens[branch.start], "else")
+            if [",", "=", "."]
+                .iter()
+                .any(|token| cursor.at_punctuation(token))
             {
-                if saw_else || index + 1 != branches.len() {
-                    return None;
+                return Err(SelectFailure::at(&cursor));
+            }
+            // The audited Tokio release normalizes at most 64 poll arms.
+            if select_arms.len() >= 64 {
+                return Err(SelectFailure::at(&cursor));
+            }
+            let pattern_start = cursor.index();
+            PatternParser::parse_prefix(&mut cursor, true, PatternParseContext::Bounded)
+                .map_err(|_| SelectFailure::UnsupportedFragment)?;
+            let pattern_end = cursor.index();
+            if !cursor.consume_punctuation("=") {
+                return Err(SelectFailure::at(&cursor));
+            }
+            fragments.push(MacroFragment {
+                kind: FragmentKind::Pattern,
+                token_range: pattern_start..pattern_end,
+            });
+            fragments.push(Self::expression(source, &mut cursor)?);
+            if cursor.consume_punctuation(",") {
+                if !cursor.consume_identifier("if") {
+                    return Err(SelectFailure::at(&cursor));
                 }
-                saw_else = true;
+                fragments.push(Self::expression(source, &mut cursor)?);
+            }
+            if !cursor.consume_punctuation("=>") {
+                return Err(SelectFailure::at(&cursor));
+            }
+            if cursor.at_open_delimiter(Delimiter::Brace) {
+                // Tokio's block rules precede its expression rules. Only a bare
+                // brace group can omit the comma in front of the next arm.
+                let range = cursor
+                    .skip_delimited_group()
+                    .ok_or(SelectFailure::Invalid(None))?;
+                fragments.push(MacroSyntaxParser::expression_fragment(range));
+                cursor.consume_punctuation(",");
             } else {
-                if saw_else {
-                    return None;
-                }
-                let equal =
-                    MacroSyntaxParser::top_level_punctuation(tokens, branch.start..arrow, "=")?;
-                if equal == branch.start || equal + 1 >= arrow {
-                    return None;
-                }
-                fragments.push(MacroFragment {
-                    kind: FragmentKind::Pattern,
-                    token_range: branch.start..equal,
-                });
-                let future_range = equal + 1..arrow;
-                let mut cursor = TokenCursor::from_token_range(tokens, future_range.clone())?;
-                PrattParser::parse_prefix(source, &mut cursor).ok()?;
-                let future_end = cursor.index();
-                fragments.push(MacroSyntaxParser::expression_fragment(
-                    future_range.start..future_end,
-                ));
-                if future_end < future_range.end {
-                    let guard_start = if Recovery::is_punctuation(&tokens[future_end], ",") {
-                        future_end + 1
-                    } else {
-                        future_end
-                    };
-                    if guard_start >= future_range.end
-                        || !MacroSyntaxParser::is_identifier(&tokens[guard_start], "if")
-                    {
-                        return None;
-                    }
-                    let condition = guard_start + 1..future_range.end;
-                    if condition.is_empty() {
-                        return None;
-                    }
-                    fragments.push(MacroSyntaxParser::expression_fragment(condition));
+                fragments.push(Self::expression(source, &mut cursor)?);
+                if !cursor.is_empty() && !cursor.consume_punctuation(",") {
+                    return Err(SelectFailure::at(&cursor));
                 }
             }
-            fragments.push(MacroSyntaxParser::expression_fragment(
-                arrow + 1..branch.end,
-            ));
+            select_arms.push(arm_start..fragments.len());
         }
-        let coverage = vec![MacroInputLimit::LocalBinding, MacroInputLimit::ControlFlow];
-        Some(Self::parsed(fragments, coverage))
+        Ok(ParsedMacroProfile {
+            fragments,
+            select_arms,
+            offset_of: None,
+            coverage_limits: vec![MacroInputLimit::ControlFlow],
+        })
     }
 
     fn parse_tokio_pin(
@@ -198,24 +258,6 @@ impl TokioMacroParser {
                 .collect(),
             vec![MacroInputLimit::LocalBinding],
         ))
-    }
-
-    fn select_branches(tokens: &[Token], range: Range<usize>) -> Vec<Range<usize>> {
-        let segments = MacroSyntaxParser::split_top_level(tokens, range, ",");
-        let mut branches: Vec<Range<usize>> = Vec::new();
-        for segment in segments {
-            if tokens
-                .get(segment.start)
-                .is_some_and(|token| MacroSyntaxParser::is_identifier(token, "if"))
-            {
-                if let Some(previous) = branches.last_mut() {
-                    previous.end = segment.end;
-                    continue;
-                }
-            }
-            branches.push(segment);
-        }
-        branches
     }
 
     fn parse_tokio_task_local(tokens: &[Token], range: Range<usize>) -> Option<ParsedMacroProfile> {
@@ -288,6 +330,7 @@ impl TokioMacroParser {
     ) -> ParsedMacroProfile {
         ParsedMacroProfile {
             fragments,
+            select_arms: Vec::new(),
             offset_of: None,
             coverage_limits,
         }

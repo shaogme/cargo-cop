@@ -9,7 +9,7 @@ use crate::{
     MacroInputLimit, SourceFile, Token,
 };
 
-use super::ParsedMacroProfile;
+use super::{MacroProfileParseOutcome, ParsedMacroProfile};
 
 pub(super) struct ThirdPartyMacroParser;
 
@@ -45,7 +45,7 @@ impl ThirdPartyMacroParser {
         tokens: &[Token],
         range: Range<usize>,
         profile: TokioMacroProfile,
-    ) -> Option<ParsedMacroProfile> {
+    ) -> MacroProfileParseOutcome {
         tokio::TokioMacroParser::parse_tokio(source, tokens, range, profile)
     }
 }

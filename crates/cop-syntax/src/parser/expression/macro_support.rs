@@ -38,6 +38,7 @@ struct OpaqueMacroEmission<'a> {
     parent: AstNodeId,
     status: MacroInputParseResult,
     coverage: MacroAnalysisCoverage,
+    issue_bounds: Option<Range<usize>>,
 }
 
 impl MacroInputSupport {
@@ -133,16 +134,7 @@ impl MacroInputSupport {
                     )
                     .with_analysis_coverage(coverage.clone()),
             );
-            AstFactory::set_ast_node_coverage(
-                ast_nodes,
-                request.parent,
-                MacroInputAnalysis::coverage_status(&coverage),
-            );
-            MacroInputAnalysis::report_limited_coverage(
-                invocation.start()..invocation.end(),
-                &coverage,
-                issues,
-            );
+            AstFactory::set_ast_node_coverage(ast_nodes, request.parent, CoverageStatus::Partial);
             return false;
         }
         if let Some(binding) = profile_binding.and_then(MacroProfileBinding::matcher_definition) {
@@ -174,16 +166,7 @@ impl MacroInputSupport {
                     )
                     .with_analysis_coverage(coverage.clone()),
             );
-            AstFactory::set_ast_node_coverage(
-                ast_nodes,
-                request.parent,
-                MacroInputAnalysis::coverage_status(&coverage),
-            );
-            MacroInputAnalysis::report_limited_coverage(
-                invocation.start()..invocation.end(),
-                &coverage,
-                issues,
-            );
+            AstFactory::set_ast_node_coverage(ast_nodes, request.parent, CoverageStatus::Partial);
             return false;
         }
         if let Some(candidate) = MacroInputAnalysis::cfg_candidate(
@@ -241,9 +224,9 @@ impl MacroInputSupport {
                 AstFactory::set_ast_node_coverage(
                     context.ast_nodes,
                     request.parent,
-                    MacroInputAnalysis::coverage_status(&coverage),
+                    MacroInputAnalysis::parsed_coverage_status(&coverage),
                 );
-                MacroInputAnalysis::report_limited_coverage(
+                MacroInputAnalysis::report_parsed_coverage(
                     invocation.start()..invocation.end(),
                     &coverage,
                     context.issues,
@@ -283,16 +266,13 @@ impl MacroInputSupport {
                 AstFactory::set_ast_node_coverage(
                     context.ast_nodes,
                     request.parent,
-                    MacroInputAnalysis::coverage_status(&coverage),
-                );
-                MacroInputAnalysis::report_limited_coverage(
-                    invocation.start()..invocation.end(),
-                    &coverage,
-                    context.issues,
+                    CoverageStatus::Partial,
                 );
                 return false;
             }
-            MacroProfileParseOutcome::Parsed(_) | MacroProfileParseOutcome::InvalidGrammar => {
+            MacroProfileParseOutcome::Parsed(_)
+            | MacroProfileParseOutcome::InvalidGrammar
+            | MacroProfileParseOutcome::InvalidGrammarAt(_) => {
                 if profile_key.is_some() {
                     AstFactory::set_macro_invocation(
                         context.ast_nodes,
@@ -323,7 +303,7 @@ impl MacroInputSupport {
         AstFactory::set_ast_node_coverage(
             context.ast_nodes,
             request.parent,
-            MacroInputAnalysis::coverage_status(&coverage),
+            MacroInputAnalysis::parsed_coverage_status(&coverage),
         );
         let input_id = AstFactory::push_ast_node(
             context.ast_nodes,
@@ -333,7 +313,7 @@ impl MacroInputSupport {
             Vec::new(),
         );
         Self::emit_profile(profile, input_id, &mut context);
-        MacroInputAnalysis::report_limited_coverage(
+        MacroInputAnalysis::report_parsed_coverage(
             invocation.start()..invocation.end(),
             &coverage,
             context.issues,
@@ -512,6 +492,22 @@ impl MacroInputSupport {
                         parent,
                         status: MacroInputParseResult::Limited(limit),
                         coverage,
+                        issue_bounds: None,
+                    },
+                    context,
+                );
+                return;
+            }
+            MacroProfileParseOutcome::InvalidGrammarAt(issue_bounds) => {
+                Self::emit_opaque_with_status(
+                    OpaqueMacroEmission {
+                        path,
+                        bounds,
+                        input: input.clone(),
+                        parent,
+                        status: MacroInputParseResult::InvalidGrammar,
+                        coverage: MacroAnalysisCoverage::Complete,
+                        issue_bounds: Some(issue_bounds),
                     },
                     context,
                 );
@@ -546,7 +542,7 @@ impl MacroInputSupport {
         AstFactory::set_ast_node_coverage(
             context.ast_nodes,
             macro_id,
-            MacroInputAnalysis::coverage_status(&coverage),
+            MacroInputAnalysis::parsed_coverage_status(&coverage),
         );
         let input_id = AstFactory::push_ast_node(
             context.ast_nodes,
@@ -556,7 +552,7 @@ impl MacroInputSupport {
             Vec::new(),
         );
         Self::emit_profile(profile, input_id, context);
-        MacroInputAnalysis::report_limited_coverage(coverage_bounds, &coverage, context.issues);
+        MacroInputAnalysis::report_parsed_coverage(coverage_bounds, &coverage, context.issues);
         TypeParser::emit_path_argument_macros(
             path,
             macro_id,
@@ -589,6 +585,7 @@ impl MacroInputSupport {
                 parent,
                 status,
                 coverage,
+                issue_bounds: None,
             },
             context,
         );
@@ -602,6 +599,7 @@ impl MacroInputSupport {
             parent,
             status,
             coverage,
+            issue_bounds,
         } = emission;
         let invocation = AstFactory::macro_invocation(
             path.clone(),
@@ -618,11 +616,7 @@ impl MacroInputSupport {
             bounds.clone(),
             SyntaxNodeData::Macro(invocation),
         );
-        AstFactory::set_ast_node_coverage(
-            context.ast_nodes,
-            macro_id,
-            MacroInputAnalysis::coverage_status(&coverage),
-        );
+        AstFactory::set_ast_node_coverage(context.ast_nodes, macro_id, CoverageStatus::Partial);
         let input_id = AstFactory::push_ast_node(
             context.ast_nodes,
             Some(macro_id),
@@ -659,7 +653,11 @@ impl MacroInputSupport {
             context.issues,
         );
         if !context.defer_opaque_macro_diagnostics {
-            MacroInputAnalysis::report_unparsed(&status, input.clone(), context.issues);
+            MacroInputAnalysis::report_unparsed(
+                &status,
+                issue_bounds.unwrap_or(input),
+                context.issues,
+            );
         }
     }
 
@@ -718,7 +716,29 @@ impl MacroInputSupport {
                 SyntaxNodeData::FieldPath(offset_of.field_path),
             );
         }
-        Self::emit_fragments(profile.fragments, parent, context);
+        if profile.select_arms.is_empty() {
+            Self::emit_fragments(profile.fragments, parent, context);
+        } else {
+            let mut fragments = profile.fragments.into_iter();
+            for range in profile.select_arms {
+                let arm = fragments.by_ref().take(range.len()).collect::<Vec<_>>();
+                let (Some(first), Some(last)) = (arm.first(), arm.last()) else {
+                    continue;
+                };
+                let bounds = MacroSyntaxParser::byte_bounds(
+                    context.tokens,
+                    first.token_range.start..last.token_range.end,
+                );
+                let arm_id = AstFactory::push_ast_node(
+                    context.ast_nodes,
+                    Some(parent),
+                    SyntaxNodeKind::MacroSelectArm,
+                    bounds,
+                    Vec::new(),
+                );
+                Self::emit_fragments(arm, arm_id, context);
+            }
+        }
     }
 
     fn emit_fragments(

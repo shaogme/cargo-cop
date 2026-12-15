@@ -489,6 +489,24 @@ fn pattern_binding_scope(
                 });
             }
         }
+        if ancestor.kind() == SyntaxNodeKind::MacroSelectArm {
+            // Only the arm's first child can declare its pattern. Patterns
+            // nested inside a future, guard or handler are not arm bindings.
+            let first = ancestor
+                .children()
+                .first()
+                .and_then(|id| output.node(*id))?;
+            if first.kind() != SyntaxNodeKind::Pattern
+                || !(first.start() <= pattern.start() && pattern.end() <= first.end())
+            {
+                return None;
+            }
+            let handler = ancestor.children().last().and_then(|id| output.node(*id))?;
+            return Some(PatternBindingRequest {
+                bounds: handler.start()..handler.end(),
+                visible_from: handler.start(),
+            });
+        }
         if ancestor.kind() == SyntaxNodeKind::MatchArm {
             return Some(PatternBindingRequest {
                 bounds: ancestor.start()..ancestor.end(),

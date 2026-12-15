@@ -180,6 +180,7 @@ struct ResolveDependencyDto {
 #[derive(Deserialize)]
 struct ResolveNodeDto {
     id: String,
+    features: Option<Vec<String>>,
     #[serde(default, rename = "deps")]
     dependencies: Vec<ResolveDependencyDto>,
 }
@@ -195,6 +196,14 @@ struct ResolutionMetadataDto {
     packages: Vec<ResolutionPackageDto>,
     resolve: Option<ResolveDto>,
 }
+
+struct ResolvedDependency {
+    declaration: DependencyDto,
+    identity: ResolvedPackageIdentity,
+    features: Option<Vec<String>>,
+}
+
+type ResolvedDependencies = BTreeMap<String, Vec<ResolvedDependency>>;
 
 impl CargoDiscoveryRequest {
     pub fn new(manifest_path: PathBuf) -> Self {
@@ -482,10 +491,17 @@ impl CargoProjectLoader {
             .collect::<Vec<_>>();
         for package in &mut packages {
             if let Some(resolved) = resolved_dependencies.get(&package.id) {
-                for (declaration, identity) in resolved {
-                    package
-                        .dependencies
-                        .attach_resolved_package(declaration, identity.clone());
+                for ResolvedDependency {
+                    declaration,
+                    identity,
+                    features,
+                } in resolved
+                {
+                    package.dependencies.attach_resolved_package(
+                        declaration,
+                        identity.clone(),
+                        features.clone(),
+                    );
                 }
             }
         }
@@ -514,7 +530,7 @@ impl CargoProjectLoader {
         manifest_path: &Path,
         offline: bool,
         feature_selection: &FeatureSelection,
-    ) -> BTreeMap<String, Vec<(DependencyDto, ResolvedPackageIdentity)>> {
+    ) -> ResolvedDependencies {
         let mut command = Command::new("cargo");
         command
             .arg("metadata")
@@ -556,7 +572,7 @@ impl CargoProjectLoader {
 
     fn resolved_dependencies_from_metadata(
         metadata: ResolutionMetadataDto,
-    ) -> BTreeMap<String, Vec<(DependencyDto, ResolvedPackageIdentity)>> {
+    ) -> ResolvedDependencies {
         let Some(resolve) = metadata.resolve.as_ref() else {
             return BTreeMap::new();
         };
@@ -575,6 +591,13 @@ impl CargoProjectLoader {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let mut features_by_package = BTreeMap::new();
+        for node in &resolve.nodes {
+            features_by_package
+                .entry(node.id.as_str())
+                .and_modify(|features| *features = None)
+                .or_insert_with(|| node.features.clone());
+        }
         let mut resolved = BTreeMap::new();
         for package in &metadata.packages {
             let node_candidates = resolve
@@ -609,7 +632,14 @@ impl CargoProjectLoader {
                 if identity.name() != declaration.name() {
                     continue;
                 }
-                dependencies.push((declaration.clone(), identity.clone()));
+                dependencies.push(ResolvedDependency {
+                    declaration: declaration.clone(),
+                    identity: identity.clone(),
+                    features: features_by_package
+                        .get(edge.pkg.as_str())
+                        .cloned()
+                        .flatten(),
+                });
             }
             resolved.insert(package.id.clone(), dependencies);
         }
@@ -1014,8 +1044,13 @@ fn resolved_edges_keep_package_source_and_target_identity() {
     .expect("base metadata is valid");
     let mut index =
         DependencyIndex::from_metadata(base.packages.into_iter().next().unwrap().dependencies);
-    for (declaration, identity) in dependencies {
-        index.attach_resolved_package(declaration, identity.clone());
+    for ResolvedDependency {
+        declaration,
+        identity,
+        features,
+    } in dependencies
+    {
+        index.attach_resolved_package(declaration, identity.clone(), features.clone());
     }
 
     let json = index.find_rust_name("json");
@@ -1025,7 +1060,7 @@ fn resolved_edges_keep_package_source_and_target_identity() {
     assert_eq!(json[0].resolved_package().unwrap().source(), Some(REGISTRY));
     assert_eq!(
         json[0].resolved_package().unwrap().id(),
-        dependencies[0].1.id()
+        dependencies[0].identity.id()
     );
 
     let log = index.find_rust_name("log");
@@ -1071,12 +1106,12 @@ fn aggregated_resolve_edge_kinds_bind_each_declaration_to_the_shared_package() {
     let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
     let json = resolved[&root_id]
         .iter()
-        .filter(|(declaration, _)| declaration.name() == "serde_json")
+        .filter(|edge| edge.declaration.name() == "serde_json")
         .collect::<Vec<_>>();
 
     assert_eq!(json.len(), 2);
-    assert_eq!(json[0].1, json[1].1);
-    assert_eq!(json[0].1.name(), "serde_json");
+    assert_eq!(json[0].identity, json[1].identity);
+    assert_eq!(json[0].identity.name(), "serde_json");
 }
 
 #[cfg(test)]

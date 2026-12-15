@@ -55,6 +55,18 @@ impl MacroInputAnalysis {
                 ParseIssueCode::UnavailableMacroPath,
                 t!("syntax.macro_path_unavailable_target"),
             ),
+            MacroInputParseResult::Limited(MacroInputLimit::DependencyFeatureUnavailable) => (
+                ParseIssueCode::UnavailableMacroPath,
+                t!("syntax.macro_feature_unavailable"),
+            ),
+            MacroInputParseResult::Limited(MacroInputLimit::UnsupportedFragment) => (
+                ParseIssueCode::UnsupportedMacroFragment,
+                t!("syntax.macro_fragment_unsupported"),
+            ),
+            MacroInputParseResult::Limited(MacroInputLimit::UnsupportedVersion) => (
+                ParseIssueCode::UnsupportedMacroFragment,
+                t!("syntax.macro_version_unsupported"),
+            ),
             MacroInputParseResult::ThirdPartyIdentityUnknown { .. }
             | MacroInputParseResult::Limited(MacroInputLimit::DependencyIdentity) => {
                 (ParseIssueCode::OpaqueMacroInput, t!("syntax.macro_opaque"))
@@ -132,28 +144,52 @@ impl MacroInputAnalysis {
         }
     }
 
-    pub(super) fn coverage_status(coverage: &MacroAnalysisCoverage) -> CoverageStatus {
-        match coverage {
-            MacroAnalysisCoverage::Complete => CoverageStatus::Complete,
-            MacroAnalysisCoverage::Limited(_) => CoverageStatus::Partial,
+    pub(super) fn parsed_coverage_status(coverage: &MacroAnalysisCoverage) -> CoverageStatus {
+        if Self::unmodeled_effects(coverage).next().is_none() {
+            CoverageStatus::Complete
+        } else {
+            CoverageStatus::Partial
         }
     }
 
-    pub(super) fn report_limited_coverage(
+    fn unmodeled_effects(
+        coverage: &MacroAnalysisCoverage,
+    ) -> impl Iterator<Item = MacroInputLimit> + '_ {
+        let limits: &[_] = match coverage {
+            MacroAnalysisCoverage::Complete => &[],
+            MacroAnalysisCoverage::Limited(limits) => limits,
+        };
+        // File contents are not Rust syntax in include_str!/include_bytes!.
+        // Source expansion (include!) has a distinct effect and diagnostic.
+        limits
+            .iter()
+            .copied()
+            .filter(|limit| *limit != MacroInputLimit::FileRead)
+    }
+
+    pub(super) fn report_parsed_coverage(
         bounds: Range<usize>,
         coverage: &MacroAnalysisCoverage,
         issues: &mut Vec<ParseIssue>,
     ) {
-        let MacroAnalysisCoverage::Limited(limits) = coverage else {
+        let mut effects = Self::unmodeled_effects(coverage);
+        let Some(first) = effects.next() else {
             return;
         };
-        if limits.is_empty() || limits.contains(&MacroInputLimit::SourceExpansion) {
+        // include! already reports a dynamic source input.
+        if first == MacroInputLimit::SourceExpansion {
             return;
         }
+        let message = match (first, effects.next()) {
+            (MacroInputLimit::LocalBinding, None) => t!("syntax.macro_expansion_binding"),
+            (MacroInputLimit::ControlFlow, None) => t!("syntax.macro_expansion_branches"),
+            (MacroInputLimit::FeatureVariant, None) => t!("syntax.macro_feature_unknown"),
+            _ => t!("syntax.macro_expansion_limited"),
+        };
         issues.push(AstFactory::macro_input_issue(
-            ParseIssueCode::OpaqueMacroInput,
+            ParseIssueCode::MacroExpansionLimited,
             bounds,
-            t!("syntax.macro_opaque"),
+            message,
         ));
     }
 

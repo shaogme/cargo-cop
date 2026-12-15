@@ -1,9 +1,7 @@
-//! Characterization, not the desired post-fix diagnostics. The small sources
-//! below also compile together as src/lib.rs with tokio 1.54.1 (macros, rt).
 use cop_syntax::{
-    MacroAnalysisCoverage, MacroInputLimit, MacroInputParseResult, MacroParserProfile,
-    MacroProfileBinding, ParseIssueCode, ParseOptions, ParseOutput, RustParser, SourceFile,
-    TokioMacroProfile,
+    CoverageStatus, MacroAnalysisCoverage, MacroInputLimit, MacroInputParseResult,
+    MacroParserProfile, MacroProfileBinding, ParseIssueCode, ParseOptions, ParseOutput, RustParser,
+    SourceFile, TokioMacroProfile,
 };
 
 use MacroInputLimit::{ControlFlow, FeatureVariant, FileRead, LocalBinding};
@@ -17,7 +15,7 @@ const JOIN: &str = "pub async fn both() { let _ = tokio::join!(async {}, async {
 const SELECT: &str = "pub async fn poll() { loop { tokio::select! { x = async {} => break x, _ = async {} => {} } } }";
 const ADJACENT: &str =
     "pub async fn two() { tokio::select! { _ = async {} => {} _ = async {} => {} } }";
-const SELECT_LIMITS: &[MacroInputLimit] = &[ControlFlow, LocalBinding, FeatureVariant];
+const SELECT_LIMITS: &[MacroInputLimit] = &[ControlFlow, FeatureVariant];
 
 // cop-syntax deliberately does not resolve identities. Mirror the audited
 // catalog's grammar and effects explicitly, independently of the Cargo cache.
@@ -39,11 +37,7 @@ fn parse(text: &str, profile: MacroParserProfile, limits: &[MacroInputLimit]) ->
     .unwrap()
 }
 
-fn assert_parsed_but_reported_opaque(
-    text: &str,
-    profile: MacroParserProfile,
-    limits: &[MacroInputLimit],
-) {
+fn assert_parsed(text: &str, profile: MacroParserProfile, limits: &[MacroInputLimit]) {
     let output = parse(text, profile, limits);
     let call = output
         .syntax_nodes()
@@ -66,57 +60,68 @@ fn assert_parsed_but_reported_opaque(
         }),
         "input expression not retained: {text}"
     );
-    let [issue] = output.issues() else {
-        panic!("unexpected issues: {:?}", output.issues());
-    };
-    assert_eq!(issue.code(), ParseIssueCode::OpaqueMacroInput);
-    assert_eq!(issue.start()..issue.end(), call.start()..call.end());
+    let fragment = output
+        .syntax_nodes()
+        .iter()
+        .find(|node| {
+            node.expression_syntax().is_some()
+                && node.start() > call.start()
+                && node.end() < call.end()
+        })
+        .unwrap();
+    assert!(output.is_supported_range(fragment.start(), fragment.end()));
+    if limits == [FileRead] {
+        assert!(output.issues().is_empty());
+        assert_eq!(output.coverage(), CoverageStatus::Complete);
+    } else {
+        let [issue] = output.issues() else {
+            panic!("unexpected issues for {text}: {:?}", output.issues());
+        };
+        assert_eq!(issue.code(), ParseIssueCode::MacroExpansionLimited);
+        assert_eq!(issue.start()..issue.end(), call.start()..call.end());
+        assert_eq!(output.coverage(), CoverageStatus::Partial);
+    }
 }
 
 #[test]
 fn include_str_tracks_file_read() {
-    assert_parsed_but_reported_opaque(STR, SingleTrailing, &[FileRead]);
+    assert_parsed(STR, SingleTrailing, &[FileRead]);
 }
 
 #[test]
 fn include_bytes_tracks_file_read() {
-    assert_parsed_but_reported_opaque(BYTES, SingleTrailing, &[FileRead]);
+    assert_parsed(BYTES, SingleTrailing, &[FileRead]);
 }
 
 #[test]
-fn pin_tracks_binding_and_feature() {
-    assert_parsed_but_reported_opaque(PIN, Tokio(Pin), &[LocalBinding, FeatureVariant]);
+fn pin_tracks_binding_without_macros_feature() {
+    assert_parsed(PIN, Tokio(Pin), &[LocalBinding]);
 }
 
 #[test]
 fn join_tracks_feature() {
-    assert_parsed_but_reported_opaque(JOIN, Tokio(Join), &[FeatureVariant]);
+    assert_parsed(JOIN, Tokio(Join), &[FeatureVariant]);
 }
 
 #[test]
 fn select_tracks_branch_effects() {
-    assert_parsed_but_reported_opaque(SELECT, Tokio(Select), SELECT_LIMITS);
+    assert_parsed(SELECT, Tokio(Select), SELECT_LIMITS);
 }
 
 #[test]
-fn select_rejects_adjacent_block_handlers_but_accepts_a_comma() {
-    let output = parse(ADJACENT, Tokio(Select), SELECT_LIMITS);
-    let call = output
-        .syntax_nodes()
-        .iter()
-        .find_map(|node| node.macro_invocation())
-        .unwrap();
-    assert_eq!(
-        call.input().status(),
-        &MacroInputParseResult::InvalidGrammar
-    );
-    let [issue] = output.issues() else {
-        panic!("unexpected issues: {:?}", output.issues());
-    };
-    assert_eq!(issue.code(), ParseIssueCode::InvalidMacroGrammar);
-    assert_eq!(issue.start()..issue.end(), call.input().bounds());
-    let separated = ADJACENT.replace("=> {} _", "=> {}, _");
-    assert_parsed_but_reported_opaque(&separated, Tokio(Select), SELECT_LIMITS);
+fn select_accepts_adjacent_block_handlers_with_or_without_comma() {
+    for text in [ADJACENT.to_owned(), ADJACENT.replace("=> {} _", "=> {}, _")] {
+        assert_parsed(&text, Tokio(Select), SELECT_LIMITS);
+        let output = parse(&text, Tokio(Select), SELECT_LIMITS);
+        assert_eq!(
+            output
+                .syntax_nodes()
+                .iter()
+                .filter(|node| node.pattern_syntax().is_some())
+                .count(),
+            2
+        );
+    }
 }
 
 fn assert_invalid(text: &str, profile: TokioMacroProfile) {
@@ -138,38 +143,50 @@ fn assert_invalid(text: &str, profile: TokioMacroProfile) {
 }
 
 #[test]
-fn select_rejects_adjacent_guarded_blocks_and_block_then_else() {
-    assert_invalid(
-        "async fn f() { tokio::select! { _ = async {}, if true => {} _ = async {} => {} } }",
-        Select,
-    );
-    assert_invalid(
-        "async fn f() { tokio::select! { _ = async {} => {} else => {} } }",
-        Select,
-    );
+fn select_preserves_guards_else_blocks_and_fragment_boundaries() {
+    for arms in [
+        "_ = async {}, if true => {} _ = async {} => {}",
+        "_ = async {} => {} else => {}",
+        "else => {},",
+        "biased; _ = async {}, if true => {} else => {}",
+        "biased = async {} => biased",
+        "r#biased = async {} => r#biased",
+        "Some(value @ (1 | 2)) = make::<Vec<(i32, i32)>, Vec<Vec<i32>>>(), if check(0, 1) => { use_value(value); } else => {}",
+        "_ = async {} => |a: i32, b: i32| a + b,",
+        "_ = async {} => if true { () } else { () }, _ = async {} => ()",
+    ] {
+        let text = format!("async fn f() {{ let _ = tokio::select! {{ {arms} }}; }}");
+        assert_parsed(&text, Tokio(Select), SELECT_LIMITS);
+    }
 }
 
 #[test]
-fn select_misses_a_missing_comma_before_the_guard() {
-    // Tokio rejects this input, but the current parser accepts it.
-    assert_parsed_but_reported_opaque(
+fn select_requires_a_comma_before_the_guard() {
+    assert_invalid(
         "async fn f() { tokio::select! { _ = async {} if true => {} } }",
-        Tokio(Select),
-        SELECT_LIMITS,
+        Select,
     );
 }
 
 #[test]
-fn biased_is_misread_as_a_mode_without_a_semicolon() {
-    assert_invalid(
-        "async fn f() { tokio::select! { biased = async {} => biased } }",
-        Select,
-    );
-    assert_invalid(
-        "async fn f() { let biased = async {}; let _ = tokio::join!(biased); }",
-        Join,
-    );
-    assert_invalid("async fn f() { let biased = async { Ok::<(), ()>(()) }; let _ = tokio::try_join!(biased); }", TokioMacroProfile::TryJoin);
+fn join_only_treats_biased_followed_by_semicolon_as_a_mode() {
+    for (name, profile) in [("join", Join), ("try_join", TokioMacroProfile::TryJoin)] {
+        for input in ["biased", "r#biased", "biased; async {}", "", "biased;"] {
+            let text = format!("async fn f() {{ let _ = tokio::{name}!({input}); }}");
+            let output = parse(&text, Tokio(profile), &[]);
+            assert!(output.issues().is_empty(), "{text}: {:?}", output.issues());
+            assert_eq!(
+                output
+                    .syntax_nodes()
+                    .iter()
+                    .find_map(|node| node.macro_invocation())
+                    .unwrap()
+                    .input()
+                    .status(),
+                &MacroInputParseResult::Parsed(Tokio(profile))
+            );
+        }
+    }
 }
 
 #[test]
@@ -181,6 +198,12 @@ fn malformed_arms_and_non_block_missing_separators_stay_invalid() {
         "else => {}, _ = async {} => {}",
         "_ = async {} =>",
         "_ = => {}",
+        "_ = async {}, true => {}",
+        "_ = async {}, if => {}",
+        "_ = async {} => async {} _ = async {} => {}",
+        "_ = async {} => ({} ) _ = async {} => {}",
+        "",
+        "biased;",
     ] {
         let text = format!("async fn f() {{ tokio::select! {{ {body} }} }}");
         assert_invalid(&text, Select);

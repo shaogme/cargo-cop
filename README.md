@@ -164,6 +164,8 @@ Third-party macro profiles use an additional full Cargo metadata resolution quer
 
 `--list-rules` and `--explain-rule` are mutually exclusive and cannot be combined with scan-selection or configuration-override options. They can be combined with `--format` and `--locale`. Rule queries use the CLI or environment locale and do not read project configuration, discover a workspace, or query Cargo metadata. Their default values describe the built-in defaults. Rule-catalog JSON uses schema version `1`, separate from diagnostic JSON schema version `5`.
 
+JSON schema 5 accepts additional analysis issue codes. In particular, `analysis:macro_expansion_limited` means the input was parsed, but expansion effects or feature availability could not be fully modeled. It does not mean the input is opaque. File values read by `include_str!` or `include_bytes!` do not by themselves make the scan partial.
+
 Target triple selection precedence is one or more CLI `--target` values (which replace the configured list), `scan.target_triples`, `CARGO_BUILD_TARGET`, Cargo's `build.target` setting, then the Rust host triple. Proc-macro and build-script targets use only the host triple and share one host analysis context. Cross-platform selection queries Cargo metadata and `rustc --print cfg`; it does not compile the project or require the target standard library to be installed. Build scripts are not executed, so their custom cfg values must be declared explicitly with `--cfg` or `[[cfg]]`.
 
 Feature selection follows Cargo feature definitions for selected packages, including default features, optional dependencies, and workspace package feature propagation. The `--features` option replaces the configured feature list when supplied.

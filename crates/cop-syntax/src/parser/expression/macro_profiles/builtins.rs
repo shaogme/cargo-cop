@@ -83,7 +83,8 @@ impl BuiltinMacroParser {
                 let offset_of = Self::offset_of_profile(tokens, range, context.source)?;
                 return Some(ParsedMacroProfile {
                     fragments: Vec::new(),
-                    offset_of: Some(offset_of),
+                    select_arms: Vec::new(),
+                    offset_of: Some(Box::new(offset_of)),
                     coverage_limits: Vec::new(),
                 });
             }
@@ -95,6 +96,7 @@ impl BuiltinMacroParser {
         }?;
         Some(ParsedMacroProfile {
             fragments,
+            select_arms: Vec::new(),
             offset_of: None,
             coverage_limits: Vec::new(),
         })
