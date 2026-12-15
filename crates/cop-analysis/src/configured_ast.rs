@@ -630,7 +630,9 @@ impl ConfiguredAst {
     ) -> CoverageStatus {
         let mut coverage = CoverageStatus::Complete;
         for issue in output.issues().iter().filter(|issue| {
-            ranges_overlap(start, end, issue.start(), issue.end()) && self.is_issue_enabled(issue)
+            ranges_overlap(start, end, issue.start(), issue.end())
+                && self.is_issue_enabled(issue)
+                && (issue.has_unparsed_syntax() || (start <= issue.start() && issue.end() <= end))
         }) {
             coverage = merge_coverage(coverage, issue.coverage_status());
         }

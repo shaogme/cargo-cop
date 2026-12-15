@@ -94,6 +94,8 @@ pub enum ParseIssueCode {
     UnsupportedEdition,
     UnsupportedSyntax(UnsupportedConstructKind),
     OpaqueMacroInput,
+    MacroExpansionLimited,
+    UnsupportedMacroFragment,
     InvalidMacroGrammar,
     DynamicMacroInput,
     UnsupportedAssemblyOperand,
@@ -141,6 +143,8 @@ pub enum SyntaxNodeKind {
     Statement,
     LocalItem,
     MatchArm,
+    /// A Tokio select arm; its final expression is the handler.
+    MacroSelectArm,
     Expression,
     Closure,
     Macro,
@@ -366,6 +370,11 @@ impl ParseIssue {
 
     pub fn boundary_unknown(&self) -> bool {
         self.boundary_unknown
+    }
+
+    /// A diagnostic about unmodeled expansion is not an opaque source span.
+    pub fn has_unparsed_syntax(&self) -> bool {
+        self.code != ParseIssueCode::MacroExpansionLimited
     }
 
     pub fn coverage_status(&self) -> CoverageStatus {
@@ -831,11 +840,10 @@ impl ParseOutput {
             })
             .map(SyntaxNode::coverage)
             .fold(CoverageStatus::Complete, AstFactory::merge_coverage);
-        for issue in self
-            .issues
-            .iter()
-            .filter(|issue| ranges_overlap(start, end, issue.start(), issue.end()))
-        {
+        for issue in self.issues.iter().filter(|issue| {
+            ranges_overlap(start, end, issue.start(), issue.end())
+                && (issue.has_unparsed_syntax() || (start <= issue.start() && issue.end() <= end))
+        }) {
             coverage = AstFactory::merge_coverage(coverage, issue.coverage());
         }
         coverage
@@ -846,14 +854,12 @@ impl ParseOutput {
     }
 
     pub fn is_supported_range(&self, start: usize, end: usize) -> bool {
-        !self
-            .issues
-            .iter()
-            .any(|issue| ranges_overlap(start, end, issue.start(), issue.end()))
-            && !self.ast_nodes.iter().any(|node| {
-                node.kind() == SyntaxNodeKind::Opaque
-                    && ranges_overlap(start, end, node.start(), node.end())
-            })
+        !self.issues.iter().any(|issue| {
+            issue.has_unparsed_syntax() && ranges_overlap(start, end, issue.start(), issue.end())
+        }) && !self.ast_nodes.iter().any(|node| {
+            node.kind() == SyntaxNodeKind::Opaque
+                && ranges_overlap(start, end, node.start(), node.end())
+        })
     }
 }
 

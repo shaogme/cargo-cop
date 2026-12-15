@@ -35,13 +35,15 @@ pub(super) struct OffsetOfSyntax {
 
 pub(super) struct ParsedMacroProfile {
     pub(super) fragments: Vec<MacroFragment>,
-    pub(super) offset_of: Option<OffsetOfSyntax>,
+    pub(super) select_arms: Vec<Range<usize>>,
+    pub(super) offset_of: Option<Box<OffsetOfSyntax>>,
     pub(super) coverage_limits: Vec<MacroInputLimit>,
 }
 
 pub(super) enum MacroProfileParseOutcome {
     Parsed(ParsedMacroProfile),
     InvalidGrammar,
+    InvalidGrammarAt(Range<usize>),
     Limited(MacroInputLimit),
 }
 
@@ -81,6 +83,17 @@ impl MacroSyntaxParser {
                 Err(limit) => MacroProfileParseOutcome::Limited(limit),
             };
         }
+        if let MacroParserProfile::Tokio(profile) = profile {
+            let Some(range) = Self::input_token_range(tokens, input) else {
+                return MacroProfileParseOutcome::InvalidGrammar;
+            };
+            return third_party::ThirdPartyMacroParser::parse_tokio(
+                context.source,
+                tokens,
+                range,
+                profile,
+            );
+        }
         match Self::parse_non_log(profile, path, input, tokens, context) {
             Some(parsed) => MacroProfileParseOutcome::Parsed(parsed),
             None => MacroProfileParseOutcome::InvalidGrammar,
@@ -109,16 +122,11 @@ impl MacroSyntaxParser {
                     profile,
                 )
             }
-            MacroParserProfile::Tokio(profile) => third_party::ThirdPartyMacroParser::parse_tokio(
-                context.source,
-                tokens,
-                range,
-                profile,
-            ),
             MacroParserProfile::Assembly(kind) => {
                 let ranges = AssemblyMacroParser::parse(kind, tokens, range)?;
                 Some(ParsedMacroProfile {
                     fragments: ranges.into_iter().map(Self::expression_fragment).collect(),
+                    select_arms: Vec::new(),
                     offset_of: None,
                     coverage_limits: Vec::new(),
                 })

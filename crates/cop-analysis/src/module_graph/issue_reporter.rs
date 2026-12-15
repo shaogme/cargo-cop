@@ -18,6 +18,7 @@ use crate::{CfgDecision, ConfiguredAst, ConfiguredAstIssueKind};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ParseIssueKey {
+    kind: &'static str,
     path: PathBuf,
     start: usize,
     end: usize,
@@ -156,7 +157,31 @@ impl<'a> GraphIssueReporter<'a> {
             if !configured_ast.is_issue_enabled(issue) {
                 continue;
             }
+            let kind = match issue.code() {
+                ParseIssueCode::MacroExpansionLimited => AnalysisIssueKind::MacroExpansionLimited,
+                ParseIssueCode::UnsupportedMacroFragment
+                | ParseIssueCode::UnsupportedAssemblyOperand
+                | ParseIssueCode::UnavailableMacroPath
+                | ParseIssueCode::LocalMacroDefinitionUnsupported
+                | ParseIssueCode::LocalMacroCaptureUnsupported => {
+                    AnalysisIssueKind::UnsupportedMacroInput
+                }
+                ParseIssueCode::LocalMacroCaptureInvalid => AnalysisIssueKind::MacroCaptureInvalid,
+                ParseIssueCode::LocalMacroNoArm => AnalysisIssueKind::MacroMatcherNoArm,
+                ParseIssueCode::LocalMacroAmbiguous => AnalysisIssueKind::MacroMatcherAmbiguous,
+                ParseIssueCode::LocalMacroBudgetExceeded
+                | ParseIssueCode::LocalMacroInputMalformed
+                | ParseIssueCode::LocalMacroIdentityUncertain
+                | ParseIssueCode::LocalMacroMatchLimited => AnalysisIssueKind::MacroMatcherLimited,
+                ParseIssueCode::LocalMacroDefinitionMalformed => {
+                    AnalysisIssueKind::MacroDefinitionInvalid
+                }
+                ParseIssueCode::DynamicMacroInput => AnalysisIssueKind::DynamicInput,
+                ParseIssueCode::InvalidMacroGrammar => AnalysisIssueKind::InvalidMacroGrammar,
+                _ => AnalysisIssueKind::ParserCoverage,
+            };
             let key = ParseIssueKey {
+                kind: kind.as_str(),
                 path: path.to_path_buf(),
                 start: issue.start(),
                 end: issue.end(),
@@ -165,34 +190,12 @@ impl<'a> GraphIssueReporter<'a> {
                 continue;
             }
             self.report(IssueRequest {
-                kind: match issue.code() {
-                    ParseIssueCode::UnsupportedAssemblyOperand
-                    | ParseIssueCode::UnavailableMacroPath
-                    | ParseIssueCode::LocalMacroDefinitionUnsupported
-                    | ParseIssueCode::LocalMacroCaptureUnsupported => {
-                        AnalysisIssueKind::UnsupportedMacroInput
-                    }
-                    ParseIssueCode::LocalMacroCaptureInvalid => {
-                        AnalysisIssueKind::MacroCaptureInvalid
-                    }
-                    ParseIssueCode::LocalMacroNoArm => AnalysisIssueKind::MacroMatcherNoArm,
-                    ParseIssueCode::LocalMacroAmbiguous => AnalysisIssueKind::MacroMatcherAmbiguous,
-                    ParseIssueCode::LocalMacroBudgetExceeded
-                    | ParseIssueCode::LocalMacroInputMalformed
-                    | ParseIssueCode::LocalMacroIdentityUncertain
-                    | ParseIssueCode::LocalMacroMatchLimited => {
-                        AnalysisIssueKind::MacroMatcherLimited
-                    }
-                    ParseIssueCode::LocalMacroDefinitionMalformed => {
-                        AnalysisIssueKind::MacroDefinitionInvalid
-                    }
-                    ParseIssueCode::DynamicMacroInput => AnalysisIssueKind::DynamicInput,
-                    ParseIssueCode::InvalidMacroGrammar => AnalysisIssueKind::InvalidMacroGrammar,
-                    _ => AnalysisIssueKind::ParserCoverage,
-                },
+                kind,
                 severity: match issue.code() {
                     ParseIssueCode::UnsupportedSyntax(_)
                     | ParseIssueCode::OpaqueMacroInput
+                    | ParseIssueCode::MacroExpansionLimited
+                    | ParseIssueCode::UnsupportedMacroFragment
                     | ParseIssueCode::UnsupportedAssemblyOperand
                     | ParseIssueCode::UnavailableMacroPath
                     | ParseIssueCode::DynamicMacroInput
@@ -285,6 +288,7 @@ impl<'a> GraphIssueReporter<'a> {
                 },
                 ConfiguredAstIssueKind::OpaqueCfgMacro => {
                     if !self.reported_parse.insert(ParseIssueKey {
+                        kind: AnalysisIssueKind::ParserCoverage.as_str(),
                         path: scope.file_path.clone(),
                         start: issue.start(),
                         end: issue.end(),

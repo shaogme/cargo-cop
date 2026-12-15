@@ -145,7 +145,7 @@ pub enum MacroParserProfile {
     Assembly(AssemblyMacroKind),
 }
 
-/// Describes why a known macro input cannot be analyzed as ordinary syntax.
+/// Records an input limitation or an expansion effect of a macro invocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MacroInputLimit {
     /// The macro can inject source items that are unavailable to this parser.
@@ -168,9 +168,11 @@ pub enum MacroInputLimit {
     GeneratedDeclaration,
     /// The macro's behavior depends on an unresolved dependency feature.
     FeatureVariant,
+    /// The resolved dependency does not enable a required macro feature.
+    DependencyFeatureUnavailable,
     /// The macro reads the build environment, whose value is unavailable here.
     EnvironmentRead,
-    /// The macro reads files, whose contents are unavailable here.
+    /// The macro reads an external file value. This does not itself obscure Rust input syntax.
     FileRead,
     /// The dependency identity needed to select a third-party profile is unavailable.
     DependencyIdentity,
@@ -748,7 +750,9 @@ impl MacroInput {
             uncertain @ MacroInputParseResult::ExternalIdentityUncertain { .. } => uncertain,
             unknown @ MacroInputParseResult::ThirdPartyIdentityUnknown { .. } => unknown,
             limited @ MacroInputParseResult::Limited(
-                MacroInputLimit::CompilerVersion | MacroInputLimit::Target,
+                MacroInputLimit::CompilerVersion
+                | MacroInputLimit::Target
+                | MacroInputLimit::DependencyFeatureUnavailable,
             ) => limited,
             MacroInputParseResult::Matcher(_) => {
                 MacroInputParseResult::Matcher(MacroMatcherOutcome::InputMalformed)

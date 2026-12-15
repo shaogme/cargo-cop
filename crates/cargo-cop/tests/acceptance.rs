@@ -22,7 +22,7 @@ use cop_model::{AnalysisIssueKind, DiagnosticKind};
 use cop_syntax::{
     AssemblyMacroKind, ItemSyntaxKind, MacroAnalysisCoverage, MacroCaptureCoverage,
     MacroDefinitionState, MacroInputLimit, MacroInputParseResult, MacroMatcherOutcome,
-    MacroParserProfile,
+    MacroParserProfile, ParseIssueCode,
 };
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -5342,7 +5342,16 @@ pub fn inspect() {
             .count(),
         2
     );
-    assert_eq!(module.parse_output().issues().len(), 8);
+    let issues = module.parse_output().issues();
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().all(|issue| {
+        issue.code() == ParseIssueCode::MacroExpansionLimited
+            && module
+                .parse_output()
+                .source()
+                .slice(issue.start(), issue.end())
+                .is_some_and(|call| call.contains("option_env!"))
+    }));
 }
 
 #[test]
@@ -5588,7 +5597,15 @@ pub fn inspect<T>(value: T) {
                 | MacroParserProfile::StringLiteral
         )
     )));
-    assert_eq!(module.parse_output().issues().len(), 3);
+    let [issue] = module.parse_output().issues() else {
+        panic!("expected only the environment-read limit");
+    };
+    assert_eq!(issue.code(), ParseIssueCode::MacroExpansionLimited);
+    assert!(module
+        .parse_output()
+        .source()
+        .slice(issue.start(), issue.end())
+        .is_some_and(|call| call.starts_with("std::option_env!")));
     assert!(statuses.iter().any(|(text, status)| {
         text.starts_with("std::include_str!")
             && status == &MacroInputParseResult::Parsed(MacroParserProfile::SingleTrailing)
@@ -12283,7 +12300,9 @@ fn run() {
         snapshot.diagnostics()
     );
     assert!(
-        issues.contains(&DiagnosticKind::Analysis(AnalysisIssueKind::ParserCoverage)),
+        issues.contains(&DiagnosticKind::Analysis(
+            AnalysisIssueKind::MacroExpansionLimited
+        )),
         "thread_local! exposes written declarations but does not add generated symbols: {:?}",
         snapshot.diagnostics()
     );
@@ -12610,4 +12629,171 @@ fn macro_use_module_and_textual_macros_follow_source_order() {
             "{package}: {status:?}"
         );
     }
+}
+
+fn tokio_macro_fixture(manifest: &str, source: &str) -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", manifest);
+    fixture.write(
+        "Cargo.lock",
+        include_str!("fixtures/tokio-macros/Cargo.lock"),
+    );
+    fixture.write("lib.rs", source);
+    fixture.write("cargo-cop.toml", "version = 4\nallow_warnings = false\n");
+    fixture
+}
+
+fn scanned_analysis(output: &RunOutput) -> (String, Vec<Value>) {
+    let report = from_str::<Value>(&output.stdout).expect("scan JSON");
+    (
+        report["status"].as_str().expect("scan status").to_owned(),
+        report["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|item| item["analysis_issue"].is_string())
+            .cloned()
+            .collect(),
+    )
+}
+
+#[test]
+fn tokio_module_grammar_and_scope_survive_through_the_cli() {
+    let manifest = include_str!("fixtures/tokio-macros/Cargo.toml")
+        .replace("features = [\"rt\"]", "features = [\"rt\", \"macros\"]");
+    let source = r#"
+use runtime::{join, pin, select};
+pub const TEXT: &str = include_str!("lib.rs");
+pub const BYTES: &[u8] = include_bytes!("lib.rs");
+
+pub async fn inspect() {
+    let pending = async {};
+    pin!(pending);
+    let biased = async {};
+    let _ = join!(biased, pending);
+    let _ = select! {
+        shadow = async { Some(shadow) }, if guard(shadow) => { handle(shadow); }
+        _ = async {} => { later(shadow); }
+        else => { fallback(shadow); }
+    };
+    let _ = shadow;
+}
+"#;
+    let fixture = tokio_macro_fixture(&manifest, source);
+    for (locale, (binding, control_flow)) in [
+        (
+            "en-US",
+            ("introduced by expansion", "expanded control flow"),
+        ),
+        ("zh-CN", ("展开引入的绑定", "展开后的控制流")),
+    ] {
+        let output =
+            fixture.run_cargo_subcommand(&["--format", "json", "--offline", "--locale", locale]);
+        let (status, issues) = scanned_analysis(&output);
+        assert_eq!(status, "partial", "{}", output.stdout);
+        assert_eq!(issues.len(), 2, "{}", output.stdout);
+        assert!(issues
+            .iter()
+            .all(|issue| issue["analysis_issue"] == "macro_expansion_limited"));
+        assert!(issues[0]["message"].as_str().unwrap().contains(binding));
+        assert!(issues[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains(control_flow));
+    }
+
+    let snapshot = analyze_fixture_offline(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .unwrap();
+    for (marker, is_local) in [
+        ("Some(shadow", false),
+        ("guard(shadow", false),
+        ("handle(shadow", true),
+        ("later(shadow", false),
+        ("fallback(shadow", false),
+        ("let _ = shadow", false),
+    ] {
+        let start = source.find(marker).unwrap() + marker.len() - "shadow".len();
+        let reference = snapshot
+            .facts()
+            .references_for_module(module)
+            .find(|reference| reference.bounds() == (start..start + "shadow".len()))
+            .unwrap_or_else(|| panic!("missing reference {marker}"));
+        assert_eq!(
+            matches!(
+                reference.resolution().target(),
+                ResolutionTarget::LocalBinding(_)
+            ),
+            is_local,
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn tokio_feature_gates_do_not_use_the_workspace_union_as_unit_proof() {
+    let manifest = include_str!("fixtures/tokio-macros/Cargo.toml");
+    let fixture = tokio_macro_fixture(
+        manifest,
+        r#"
+use runtime::{join, pin};
+
+pub async fn probe() {
+    let future = async {};
+    pin!(future);
+    let _ = join!(future);
+}
+"#,
+    );
+    let args = ["--format", "json", "--locale", "en-US", "--offline"];
+    let output = fixture.run(&args);
+    let (status, issues) = scanned_analysis(&output);
+    assert_eq!(status, "partial", "{}", output.stdout);
+    assert_eq!(issues.len(), 2, "{}", output.stdout);
+    assert_eq!(issues[0]["analysis_issue"], "macro_expansion_limited");
+    assert_eq!(issues[1]["analysis_issue"], "unsupported_macro_input");
+    assert!(issues[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("missing a feature"));
+
+    // Activating an indirect feature enlarges the global union. It is not an
+    // explicit request on the active declaration that this profile knows how to prove.
+    let output = fixture.run(&[&args[..], &["--features", "fixture-macros"]].concat());
+    let (_, issues) = scanned_analysis(&output);
+    assert_eq!(issues.len(), 2, "{}", output.stdout);
+    assert_eq!(issues[1]["analysis_issue"], "macro_expansion_limited");
+    assert!(issues[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("is unconfirmed"));
+}
+
+#[test]
+fn tokio_parser_and_builtin_file_values_preserve_negative_diagnostics() {
+    let manifest = include_str!("fixtures/tokio-macros/Cargo.toml")
+        .replace("features = [\"rt\"]", "features = [\"rt\", \"macros\"]");
+    let fixture = tokio_macro_fixture(
+        &manifest,
+        r#"
+use runtime::select;
+
+pub const FILE: &str = include_str!(external_path!(hidden));
+pub async fn rejected() {
+    let _ = select! { _ = async {} if true => {} };
+    let _ = select! { _ = async {} => () _ = async {} => () };
+    #[cfg(any())]
+    let _ = select! { _ = => {} };
+}
+"#,
+    );
+    let output = fixture.run(&["--format", "json", "--locale", "en-US", "--offline"]);
+    let (_, issues) = scanned_analysis(&output);
+    assert_eq!(issues.len(), 3, "{}", output.stdout);
+    assert_eq!(issues[0]["analysis_issue"], "parser_coverage");
+    assert_eq!(issues[1]["analysis_issue"], "invalid_macro_grammar");
+    assert_eq!(issues[2]["analysis_issue"], "invalid_macro_grammar");
 }

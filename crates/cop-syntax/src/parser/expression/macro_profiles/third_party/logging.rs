@@ -302,6 +302,7 @@ impl LoggingMacroParser {
     ) -> ParsedMacroProfile {
         ParsedMacroProfile {
             fragments,
+            select_arms: Vec::new(),
             offset_of: None,
             coverage_limits,
         }

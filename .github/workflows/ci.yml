@@ -34,7 +34,9 @@ jobs:
         run: cargo run -p cargo-cop -- --all-targets --all-features --workspace
 
       - name: 下载离线宏测试的锁定依赖
-        run: cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/external-macros/Cargo.toml
+        run: |
+          cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/external-macros/Cargo.toml
+          cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/tokio-macros/Cargo.toml
 
       - name: 运行 workspace 测试
         run: cargo test --workspace --locked

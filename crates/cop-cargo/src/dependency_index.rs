@@ -38,6 +38,7 @@ pub struct CargoDependency {
     package_name: String,
     source: Option<String>,
     resolved_package: Option<ResolvedPackageIdentity>,
+    resolved_package_features: Option<Vec<String>>,
     package_path: Option<PathBuf>,
     workspace_provider: WorkspaceDependencyProvider,
     kind: DependencyKind,
@@ -65,6 +66,7 @@ impl CargoDependency {
             package_name: package_name.to_owned(),
             source: None,
             resolved_package: None,
+            resolved_package_features: None,
             package_path: None,
             workspace_provider: WorkspaceDependencyProvider::Selected {
                 package_id: package_id.to_owned(),
@@ -99,6 +101,12 @@ impl CargoDependency {
 
     pub fn resolved_package(&self) -> Option<&ResolvedPackageIdentity> {
         self.resolved_package.as_ref()
+    }
+
+    /// Workspace-wide upper bound on features from locked Cargo resolution.
+    /// Membership alone is not evidence that a particular unit enables a feature.
+    pub fn resolved_package_features(&self) -> Option<&[String]> {
+        self.resolved_package_features.as_deref()
     }
 
     pub fn workspace_provider(&self) -> &WorkspaceDependencyProvider {
@@ -211,6 +219,7 @@ impl DependencyIndex {
                     package_name: dependency.name().to_owned(),
                     source: dependency.source().map(str::to_owned),
                     resolved_package: None,
+                    resolved_package_features: None,
                     package_path: dependency.path().map(PathBuf::from),
                     workspace_provider: WorkspaceDependencyProvider::Unknown,
                     kind,
@@ -229,6 +238,7 @@ impl DependencyIndex {
         &mut self,
         declaration: &DependencyDto,
         identity: ResolvedPackageIdentity,
+        features: Option<Vec<String>>,
     ) {
         let dependency_key = declaration.rename().unwrap_or_else(|| declaration.name());
         let kind = match declaration.kind().unwrap_or("normal") {
@@ -251,6 +261,7 @@ impl DependencyIndex {
         if matches.len() == 1 {
             if let Some(dependency) = matches.into_iter().next() {
                 dependency.resolved_package = Some(identity);
+                dependency.resolved_package_features = features;
             }
         }
     }

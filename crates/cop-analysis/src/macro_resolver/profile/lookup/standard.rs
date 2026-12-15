@@ -12,6 +12,8 @@ use super::{
     context::{MacroLookupContext, ResolvedMacroProfile, ResolvedPublicPath},
 };
 
+use crate::cfg_eval::CfgDecision;
+
 pub(super) struct StandardPathResolver;
 
 struct ThirdPartyCatalogEntry {
@@ -158,7 +160,46 @@ impl StandardPathResolver {
         let [root, name] = segments else {
             return None;
         };
-        Self::third_party_profile(context.module.macro_dependency_identity(root)?, name)
+        let identity = context.module.macro_dependency_identity(root)?;
+        let mut profile = Self::third_party_profile(identity, name)?;
+        if identity.name() == "tokio" && matches!(*name, "join" | "try_join" | "select") {
+            profile = profile.require_feature(Self::dependency_feature(context, root, "macros"));
+        }
+        Some(profile)
+    }
+
+    fn dependency_feature(
+        context: MacroLookupContext<'_>,
+        alias: &str,
+        feature: &str,
+    ) -> CfgDecision {
+        let dependencies = context.module.workspace_macro_dependencies_for_alias(alias);
+        // The configured unit selected these dependency declarations and established
+        // a unique resolved identity. An explicit request on an active edge is
+        // sufficient. A workspace-wide feature union is only negative evidence.
+        if dependencies.is_empty()
+            || dependencies
+                .iter()
+                .any(|edge| edge.target_condition != CfgDecision::True)
+        {
+            return CfgDecision::Unknown;
+        }
+        if dependencies.iter().any(|edge| {
+            edge.dependency
+                .features()
+                .iter()
+                .any(|value| value == feature)
+        }) {
+            return CfgDecision::True;
+        }
+        if dependencies.iter().all(|edge| {
+            edge.dependency
+                .resolved_package_features()
+                .is_some_and(|features| features.iter().all(|value| value != feature))
+        }) {
+            return CfgDecision::False;
+        }
+        CfgDecision::Unknown
     }
 
     fn third_party_profile(
@@ -259,15 +300,13 @@ impl StandardPathResolver {
                 package,
                 TokioMacroProfile::Select,
                 "1.54.1",
-                MacroExpansionEffects::FEATURE_VARIANT
-                    .union(MacroExpansionEffects::CONTROL_FLOW)
-                    .union(MacroExpansionEffects::LOCAL_BINDING),
+                MacroExpansionEffects::FEATURE_VARIANT.union(MacroExpansionEffects::CONTROL_FLOW),
             ),
             ("tokio", "pin") => Self::tokio_profile(
                 package,
                 TokioMacroProfile::Pin,
                 "1.54.1",
-                MacroExpansionEffects::FEATURE_VARIANT.union(MacroExpansionEffects::LOCAL_BINDING),
+                MacroExpansionEffects::LOCAL_BINDING,
             ),
             ("tokio", "task_local") => Self::tokio_profile(
                 package,
