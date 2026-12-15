@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cop_cfg::{CfgDecision, CfgValue, ScopedCfgValue};
+use cop_cfg::{CfgDecision, ScopedCfgValue, TargetCfgFacts};
 
 use crate::{
     feature_resolver::FeatureResolver, CargoFailure, CargoPackage, DependencyKind,
@@ -77,7 +77,7 @@ impl FeatureContextKey {
 
 pub(super) struct FeatureContext<'a> {
     pub(super) target_triple: &'a str,
-    pub(super) cfg_values: &'a [CfgValue],
+    pub(super) cfg_values: &'a TargetCfgFacts,
     pub(super) cfg_overrides: &'a [ScopedCfgValue],
     pub(super) development_target: bool,
     pub(super) build_script: bool,
@@ -321,6 +321,7 @@ impl FeatureContextResolver {
             let target_decision = TargetConfiguration::target_condition_decision(
                 condition,
                 context.target_triple,
+                context.cfg_values,
                 &cfg_values,
             )?;
             decision = decision.or(target_decision);

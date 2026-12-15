@@ -41,6 +41,8 @@ At runtime the tool queries Cargo metadata and Rust target `cfg` information. It
 
 `#[cfg(...)]` controls source availability. Confirmed built-in, `core::cfg!`, and `std::cfg!` calls are boolean expressions: their values are recorded without removing code, so both branches of `if cfg!(...)` remain in normal analysis. `cfg_select!` analyzes payloads in first-matching-branch order. The tool does not execute build scripts, so custom cfg values injected by a build script must be supplied with repeated `--cfg name` or `--cfg 'name="value"'` options, or with `[[cfg]]` entries in the config file. An unprovided custom value remains Unknown.
 
+Source evaluation distinguishes absence from lack of evidence. For example, on Rust 1.100 built-in targets, `target_has_atomic = "ptr"` is true on x86-64 Linux but false on `thumbv6m-none-eabi`, even though the latter reports the corresponding atomic alignment. Absence implies false only for exhaustively reported forms. The baseline probe does not establish the actual build’s `target_feature`, `debug_assertions`, or `panic` settings. See [configuration](docs/config.md#evidence-for-built-in-cfg).
+
 ## Install
 
 ```sh

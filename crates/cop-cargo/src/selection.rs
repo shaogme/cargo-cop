@@ -1,3 +1,4 @@
+mod cfg_probe;
 mod feature_context;
 mod target_config;
 
@@ -8,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cop_cfg::{CfgValue, ScopedCfgValue};
+use cop_cfg::{CfgContext, CfgValue, ScopedCfgValue, TargetCfgFacts};
 use cop_model::ToolErrorKind;
 
 use crate::{
@@ -52,6 +53,7 @@ pub struct TargetContext {
     host_target: bool,
     features: ResolvedFeatures,
     cfg_values: Vec<CfgValue>,
+    cfg_facts: TargetCfgFacts,
     cfg_test: bool,
     development_target: bool,
     scan_required: bool,
@@ -88,7 +90,7 @@ struct TargetContextOptions<'a> {
     feature_context_id: &'a str,
     host_target: bool,
     features: &'a ResolvedFeatures,
-    cfg_values: &'a [CfgValue],
+    cfg_values: &'a TargetCfgFacts,
     cfg_test: bool,
     development_target: bool,
     scan_required: bool,
@@ -250,6 +252,20 @@ impl TargetContext {
         &self.cfg_values
     }
 
+    pub fn cfg_facts(&self) -> &TargetCfgFacts {
+        &self.cfg_facts
+    }
+
+    pub fn source_cfg_context(&self) -> CfgContext<'_> {
+        CfgContext::from_target_facts(self.cfg_facts(), Some(self.features.enabled()))
+            .with_overrides(self.cfg_values())
+            .with_feature_certainty(self.features.is_certain())
+            .with_test(Some(self.cfg_test))
+            .with_proc_macro(Some(
+                self.crate_types.iter().any(|kind| kind == "proc-macro"),
+            ))
+    }
+
     pub fn cfg_test(&self) -> bool {
         self.cfg_test
     }
@@ -328,18 +344,22 @@ impl TargetSelector {
         } else {
             None
         };
-        let mut cfg_by_target = BTreeMap::<String, Vec<CfgValue>>::new();
+        let mut cfg_by_target = BTreeMap::<String, TargetCfgFacts>::new();
         for target_triple in &target_triples {
             cfg_by_target.insert(
                 target_triple.clone(),
-                TargetConfiguration::query_cfg(target_triple, target_cfg_error_kind)?,
+                TargetConfiguration::query_cfg(target_triple, target_cfg_error_kind, &rustc)?,
             );
         }
         if let Some(host_triple) = &host_triple {
             if !cfg_by_target.contains_key(host_triple) {
                 cfg_by_target.insert(
                     host_triple.clone(),
-                    TargetConfiguration::query_cfg(host_triple, ToolErrorKind::CargoMetadata)?,
+                    TargetConfiguration::query_cfg(
+                        host_triple,
+                        ToolErrorKind::CargoMetadata,
+                        &rustc,
+                    )?,
                 );
             }
         }
@@ -739,7 +759,7 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
     );
     TargetContext {
         compilation_unit_id: format!(
-            "{}|{}|{}|{}|{}|{}|resolver={:?}|host={}|cfg_test={}|dev={}|features={:?}|cfg={:?}",
+            "{}|{}|{}|{}|{}|{}|resolver={:?}|host={}|cfg_test={}|dev={}|features={:?}|cfg={:?}|facts={}",
             options.package_id,
             options.target.name(),
             options.target.kind().join(","),
@@ -751,7 +771,8 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
             options.cfg_test,
             options.development_target,
             options.features,
-            cfg_values
+            cfg_values,
+            options.cfg_values.identity()
         ),
         feature_context_ids: BTreeSet::from([options.feature_context_id.to_owned()]),
         name: options.target.name().to_owned(),
@@ -766,6 +787,7 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
         host_target: options.host_target,
         features: options.features.clone(),
         cfg_values,
+        cfg_facts: options.cfg_values.clone(),
         cfg_test: options.cfg_test,
         development_target: options.development_target,
         scan_required: options.scan_required,

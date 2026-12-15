@@ -249,17 +249,7 @@ impl<'a> CfgEvaluator<'a> {
     }
 
     fn cfg_context(&self) -> CfgContext<'_> {
-        CfgContext::new(
-            self.target.cfg_values(),
-            Some(self.target.features().enabled()),
-        )
-        .with_test(Some(self.target.cfg_test()))
-        .with_proc_macro(Some(
-            self.target
-                .crate_types()
-                .iter()
-                .any(|kind| kind == "proc-macro"),
-        ))
+        self.target.source_cfg_context()
     }
 
     fn evaluate_cfg_condition(&self, condition: &CfgCondition) -> CfgDecision {

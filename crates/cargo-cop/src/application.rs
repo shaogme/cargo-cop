@@ -538,7 +538,7 @@ impl Application {
                         ));
                     }
                 };
-                if CfgValue::is_builtin_name(cfg_value.name()) {
+                if !CfgValue::can_override(cfg_value.name()) {
                     return Err(ApplicationFailure::localized(
                         ToolErrorKind::Arguments,
                         t!(name: "cargo.target_cfg_invalid", args: { condition: value }),

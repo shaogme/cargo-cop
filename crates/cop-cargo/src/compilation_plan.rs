@@ -370,7 +370,8 @@ fn dependency_condition(target: &TargetContext, condition: &str) -> CfgDecision 
     let Ok(expression) = CfgExpression::parse(condition) else {
         return CfgDecision::Unknown;
     };
-    let context = CfgContext::new(target.cfg_values(), None)
+    let context = CfgContext::from_target_facts(target.cfg_facts(), None)
+        .with_overrides(target.cfg_values())
         .with_test(Some(target.cfg_test()))
         .with_proc_macro(Some(target.kind().iter().any(|kind| kind == "proc-macro")));
     CfgEvaluator::new(&context).evaluate(&expression)

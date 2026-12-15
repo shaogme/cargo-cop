@@ -109,6 +109,15 @@ The CLI `--all-features` option is not a TOML field. Use it when all features sh
 
 In `[[cfg]]`, `name` is the cfg flag or key and `value` is its optional string value. `package` and `target` can be set independently or together; `target` matches either the Cargo target name or target triple. An entry with no scope applies to every selected package/target. Repeated entries can provide multiple values for the same key. Repeat `--cfg name` or `--cfg 'name="value"'` on the CLI; each key provided on the command line replaces all configured values for that key and applies globally. An unprovided custom cfg remains Unknown, emits an `unknown_cfg` warning, and makes the scan status `partial`. The tool does not execute build scripts to discover custom cfg values.
 
+### Evidence for built-in cfg
+
+Each scan queries `rustc --print cfg --target …` by target. A failed probe, malformed output or a missing required field is a tool error, not a reason to fall back to the host. Flags and key/value predicates are distinct. An empty `target_env = ""` is a value; `target_family` may have multiple values or none.
+
+- For built-in targets the scanner treats the value sets of `target_has_atomic = "…"` (stable Rust 1.91 through 1.100) and `target_has_atomic_primitive_alignment = "…"` (stable 1.100) as independently complete. A missing value is false even when the set is empty. Pointer width and alignment are not evidence for compare-and-swap support.
+- For custom targets, environments with `RUST_TARGET_PATH`, unaudited compiler versions and nightly, the default CPU does not establish those capabilities. Bare `target_has_atomic`, `target_has_atomic_load_store` and `target_thread_local` stay Unknown.
+- Source `feature`, `test` and `proc_macro` come from the compilation unit. If feature propagation is incomplete, enabled features remain known but missing ones are uncertain. The probe does not forward project rustflags or use baseline defaults to decide `debug_assertions`, `panic` or `target_feature`.
+- Neither `--cfg` nor `[[cfg]]` can override reserved compiler or unit predicates. Tool and project names such as `miri` and `loom` can still be supplied explicitly.
+
 ## Built-in defaults
 
 If no config file is found, the effective defaults are:
