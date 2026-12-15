@@ -40,6 +40,7 @@ message rule.use_group_visibility.private();
 message rule.cfg_inside_use_tree();
 message rule.no_pub_in_visibility();
 message analysis.cfg_dependency_unknown(dependency: string);
+message analysis.dependency_plan_mismatch();
 message analysis.include_dynamic_input();
 message analysis.macro_generated_module(name: string);
 message analysis.macro_definition_malformed();

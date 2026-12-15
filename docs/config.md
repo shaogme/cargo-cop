@@ -65,7 +65,7 @@ Use [`cargo cop --list-rules`](../README.md#command-line-options) or `cargo cop 
 | `[scan].target_triples` | array of unique non-empty strings | Unset | One or more target triples; `"host"` selects the host triple. Empty arrays and strings are invalid. Repeated CLI `--target` values replace this list. |
 | `[scan].features` | array of unique non-empty strings | `[]` | Features requested for selected root packages. CLI `--features` replaces this list when supplied. |
 | `[scan].default_features` | boolean | `true` | Whether selected root packages enable their `default` feature. CLI `--no-default-features` can turn this off. |
-| `[[cfg]]` | array of tables | `[]` | Custom cfg values shared by `cfg!`, `#[cfg]`, `cfg_attr`, and target-specific dependencies. Each entry accepts `package`, `target`, `name`, and optional `value`. |
+| `[[cfg]]` | array of tables | `[]` | Source-only cfg values for `cfg!`, `#[cfg]` and `cfg_attr`. Each entry accepts `package`, `target`, `name`, and optional `value`. |
 | `[rules.<ID>].enabled` | boolean | `true` | Whether the named rule runs. CLI `--disable-rule <ID>` can turn it off. |
 | `[rules.<ID>].severity` | `"warning"` or `"error"` | `"error"` | Severity assigned to diagnostics from the named rule. CLI `--severity ID=LEVEL` takes precedence. |
 
@@ -106,6 +106,8 @@ Repeat `--target <TRIPLE>` to scan multiple platforms; one or more CLI values re
 Feature requests are resolved using feature definitions and dependency declarations from Cargo metadata. The resolver handles default and all features, optional dependencies, dependency feature requests, target-specific dependencies, and feature propagation among selected workspace packages. Unqualified feature names apply to selected packages that declare them; `PACKAGE/FEATURE` can target a particular selected package. A package-qualified feature must name a selected package.
 
 The CLI `--all-features` option is not a TOML field. Use it when all features should be enabled for a particular run.
+
+Unlike earlier versions, `[[cfg]]` and `--cfg` never choose Cargo dependencies. For example, setting `custom_link` enables `#[cfg(custom_link)]` in source, but does not prove that Cargo selected `[target.'cfg(custom_link)'.dependencies]`. The scanner does not forward these overrides to rustc. Only verified platform facts can prove a manifest predicate; use an optional dependency and Cargo features for feature selection.
 
 In `[[cfg]]`, `name` is the cfg flag or key and `value` is its optional string value. `package` and `target` can be set independently or together; `target` matches either the Cargo target name or target triple. An entry with no scope applies to every selected package/target. Repeated entries can provide multiple values for the same key. Repeat `--cfg name` or `--cfg 'name="value"'` on the CLI; each key provided on the command line replaces all configured values for that key and applies globally. An unprovided custom cfg remains Unknown, emits an `unknown_cfg` warning, and makes the scan status `partial`. The tool does not execute build scripts to discover custom cfg values.
 

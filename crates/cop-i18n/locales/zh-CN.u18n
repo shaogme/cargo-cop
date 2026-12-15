@@ -40,6 +40,7 @@ message rule.use_group_visibility.private = "私有";
 message rule.cfg_inside_use_tree = "use tree 花括号内部不能嵌套 cfg 属性";
 message rule.no_pub_in_visibility = "禁止使用显式 pub(in path) 可见性";
 message analysis.cfg_dependency_unknown = "依赖 {dependency} 的 target 条件无法静态确定";
+message analysis.dependency_plan_mismatch = "编译计划与当前目标的依赖声明不一致";
 message analysis.include_dynamic_input = "include! 会在编译时引入源码，静态模块图无法确认其内容";
 message analysis.macro_generated_module = "项级宏 {name} 未展开，可能生成模块声明";
 message analysis.macro_definition_malformed = "本地 macro_rules! 定义的 matcher 结构不完整或格式错误";

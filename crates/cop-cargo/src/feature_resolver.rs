@@ -15,6 +15,7 @@ pub struct FeatureSelection {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ResolvedFeatures {
     enabled: BTreeSet<String>,
+    requested_dependencies: BTreeSet<String>,
     activated_dependencies: BTreeSet<String>,
     dependency_features: BTreeMap<String, BTreeSet<String>>,
     feature_dependency_features: BTreeMap<String, BTreeSet<String>>,
@@ -56,6 +57,10 @@ impl FeatureSelection {
 impl ResolvedFeatures {
     pub fn enabled(&self) -> &BTreeSet<String> {
         &self.enabled
+    }
+
+    pub(crate) fn requests_dependency(&self, key: &str) -> bool {
+        self.requested_dependencies.contains(key)
     }
 
     pub fn activated_dependencies(&self) -> &BTreeSet<String> {
@@ -126,13 +131,6 @@ impl FeatureResolver {
             .iter()
             .map(|dependency| dependency.dependency_key().to_owned())
             .collect::<BTreeSet<_>>();
-        for dependency in package.dependencies().dependencies() {
-            if !dependency.is_optional() {
-                resolved
-                    .activated_dependencies
-                    .insert(dependency.dependency_key().to_owned());
-            }
-        }
         let mut weak_features = Vec::new();
         while let Some(feature) = pending.pop_front() {
             let Some(references) = definitions.get(&feature) else {
@@ -153,6 +151,7 @@ impl FeatureResolver {
             }
         }
 
+        Self::add_declared_dependency_features(package, active_declarations, &mut resolved);
         for (dependency, feature) in weak_features {
             if resolved.activated_dependencies.contains(&dependency) {
                 resolved
@@ -167,7 +166,6 @@ impl FeatureResolver {
                     .insert(feature);
             }
         }
-        Self::add_declared_dependency_features(package, active_declarations, &mut resolved);
         Ok(resolved)
     }
 }
@@ -177,7 +175,7 @@ impl FeatureExpansion<'_> {
         if let Some(dependency) = reference.strip_prefix("dep:") {
             if self.dependency_names.contains(dependency) {
                 self.resolved
-                    .activated_dependencies
+                    .requested_dependencies
                     .insert(dependency.to_owned());
             }
             return;
@@ -193,13 +191,8 @@ impl FeatureExpansion<'_> {
                     .push((dependency.to_owned(), feature.to_owned()));
             } else {
                 self.resolved
-                    .activated_dependencies
+                    .requested_dependencies
                     .insert(dependency.to_owned());
-                self.resolved
-                    .dependency_features
-                    .entry(dependency.to_owned())
-                    .or_default()
-                    .insert(feature.to_owned());
                 self.resolved
                     .feature_dependency_features
                     .entry(dependency.to_owned())
@@ -212,7 +205,7 @@ impl FeatureExpansion<'_> {
             self.pending.push_back(reference.to_owned());
         } else if self.dependency_names.contains(reference) {
             self.resolved
-                .activated_dependencies
+                .requested_dependencies
                 .insert(reference.to_owned());
         }
     }
@@ -229,9 +222,7 @@ impl FeatureResolver {
                 continue;
             }
             let name = dependency.dependency_key();
-            let active =
-                !dependency.is_optional() || resolved.activated_dependencies.contains(name);
-            if !active {
+            if !dependency.optional_activated(resolved) {
                 continue;
             }
             resolved.activated_dependencies.insert(name.to_owned());
@@ -239,6 +230,9 @@ impl FeatureResolver {
                 .dependency_features
                 .entry(name.to_owned())
                 .or_default();
+            if let Some(forwarded) = resolved.feature_dependency_features.get(name) {
+                features.extend(forwarded.iter().cloned());
+            }
             if dependency.uses_default_features() {
                 features.insert("default".to_owned());
             }

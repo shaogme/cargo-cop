@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use cop_cfg::{CfgContext, CfgDecision, CfgEvaluator, CfgExpression, CfgValue, ScopedCfgValue};
+use cop_cfg::{CfgValue, ScopedCfgValue};
 use cop_model::ToolErrorKind;
 use toml::{from_str, Value};
 
@@ -50,32 +50,6 @@ impl TargetConfiguration {
                     .map(|override_| override_.value().clone()),
             )
             .collect()
-    }
-
-    pub(super) fn target_condition_decision(
-        condition: &str,
-        target_triple: &str,
-        values: &[CfgValue],
-    ) -> Result<CfgDecision, CargoFailure> {
-        let condition = condition.trim();
-        if !condition.starts_with("cfg(") {
-            return Ok(if condition == target_triple {
-                CfgDecision::True
-            } else {
-                CfgDecision::False
-            });
-        }
-        let expression = CfgExpression::parse(condition).map_err(|_| {
-            match t!(
-                name: "cargo.target_cfg_invalid",
-                args: { condition: condition }
-            ) {
-                Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message),
-                Err(error) => CargoFailure::Render(error),
-            }
-        })?;
-        let context = CfgContext::new(values, None);
-        Ok(CfgEvaluator::new(&context).evaluate(&expression))
     }
 
     pub(super) fn resolve_target_triples(

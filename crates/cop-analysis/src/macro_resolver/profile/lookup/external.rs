@@ -406,55 +406,50 @@ impl ExternalMacroResolver {
     ) -> ExternalMacroIdentity {
         let candidates = context
             .module
-            .workspace_macro_dependency_entries()
-            .filter(|candidate| candidate.dependency.rust_name() == dependency_name)
-            .collect::<Vec<_>>();
-        let first = candidates.first().copied();
+            .workspace_macro_dependencies_for_alias(dependency_name);
+        let first = candidates.first();
         let package_name = first.map_or_else(
             || dependency_name.to_owned(),
-            |candidate| candidate.dependency.package_name().to_owned(),
+            |candidate| candidate.dependency().package_name().to_owned(),
         );
         let provider = first.map_or(WorkspaceDependencyProvider::Unknown, |candidate| {
-            candidate.provider.clone()
+            candidate.provider().clone()
         });
         let dependency_declaration_id = if candidates.len() == 1 {
-            first.map(|candidate| candidate.dependency.declaration_id().to_owned())
+            first.map(|candidate| candidate.dependency().declaration_id().to_owned())
         } else {
             None
         };
         let dependency_key = if candidates.len() == 1 {
-            first.map(|candidate| candidate.dependency.dependency_key().to_owned())
+            first.map(|candidate| candidate.dependency().dependency_key().to_owned())
         } else {
             None
         };
         let dependency_kind = first.map_or_else(
             || DependencyKind::Other("unknown".to_owned()),
-            |candidate| candidate.dependency.kind().clone(),
+            |candidate| candidate.dependency().kind().clone(),
         );
         let target_condition =
-            first.map_or(CfgDecision::Unknown, |candidate| candidate.target_condition);
+            first.map_or(CfgDecision::Unknown, |candidate| candidate.availability());
         let provider_compilation_unit_id =
-            first.and_then(|candidate| candidate.provider_compilation_unit_id.clone());
+            first.and_then(|candidate| candidate.to().map(|unit| unit.as_str().to_owned()));
         let candidates_have_one_provider = first.is_some_and(|first| {
             candidates.iter().all(|candidate| {
-                candidate.provider == first.provider
-                    && candidate.target_condition == CfgDecision::True
-                    && candidate.provider_compilation_unit_id == first.provider_compilation_unit_id
-                    && candidate.dependency.package_name() == first.dependency.package_name()
-                    && candidate.dependency.source() == first.dependency.source()
-                    && candidate.dependency.package_path() == first.dependency.package_path()
-                    && candidate.dependency.resolved_package()
-                        == first.dependency.resolved_package()
+                candidate.provider() == first.provider()
+                    && candidate.availability() == CfgDecision::True
+                    && candidate.to() == first.to()
+                    && candidate.dependency().package_name() == first.dependency().package_name()
+                    && candidate.dependency().source() == first.dependency().source()
+                    && candidate.dependency().package_path() == first.dependency().package_path()
+                    && candidate.dependency().resolved_package()
+                        == first.dependency().resolved_package()
             })
         });
         let identity_uncertain = !candidates_have_one_provider
             || target_condition == CfgDecision::Unknown
             || provider == WorkspaceDependencyProvider::Unknown
-            || first.is_some_and(|candidate| {
-                candidate.has_compilation_plan
-                    && matches!(&provider, WorkspaceDependencyProvider::Selected { .. })
-                    && provider_compilation_unit_id.is_none()
-            });
+            || (matches!(&provider, WorkspaceDependencyProvider::Selected { .. })
+                && provider_compilation_unit_id.is_none());
         ExternalMacroIdentity {
             dependency: package_name,
             dependency_alias: dependency_name.to_owned(),

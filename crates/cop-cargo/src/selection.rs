@@ -12,9 +12,10 @@ use cop_cfg::{CfgValue, ScopedCfgValue};
 use cop_model::ToolErrorKind;
 
 use crate::{
-    compilation_plan::WorkspaceCompilationPlan, CargoDiscovery, CargoError, CargoFailure,
-    CargoPackage, CargoResolverSource, CargoResolverVersion, CargoTarget, DependencyIndex,
-    FeatureSelection, ResolvedFeatures,
+    compilation_plan::{CompilationDependencyEdge, WorkspaceCompilationPlan},
+    platform::DependencyPlatforms,
+    CargoDiscovery, CargoError, CargoFailure, CargoPackage, CargoResolverSource,
+    CargoResolverVersion, CargoTarget, DependencyIndex, FeatureSelection, ResolvedFeatures,
 };
 
 use self::feature_context::{
@@ -39,6 +40,7 @@ pub struct CargoSelection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetContext {
     compilation_unit_id: String,
+    dependency_edges: Vec<CompilationDependencyEdge>,
     feature_context_ids: BTreeSet<String>,
     name: String,
     kind: Vec<String>,
@@ -198,6 +200,10 @@ impl TargetContext {
         &self.compilation_unit_id
     }
 
+    pub fn dependency_edges(&self) -> &[CompilationDependencyEdge] {
+        &self.dependency_edges
+    }
+
     pub(crate) fn feature_context_ids(&self) -> &BTreeSet<String> {
         &self.feature_context_ids
     }
@@ -275,7 +281,7 @@ impl TargetSelector {
             ));
         }
         validate_unique_packages(&selection.packages)?;
-        let selected_packages = Self::select_packages(&discovery, &selection)?;
+        let mut selected_packages = Self::select_packages(&discovery, &selection)?;
         let resolver = discovery.resolver_version();
         let selected_package_ids = selected_packages
             .iter()
@@ -291,6 +297,9 @@ impl TargetSelector {
             .iter()
             .filter(|package| workspace_member_ids.contains(package.id()))
             .collect::<Vec<_>>();
+        for package in &mut selected_packages {
+            package.resolve_workspace_providers(&workspace_packages, &selected_package_ids);
+        }
         let feature_selection = selection
             .features
             .unwrap_or_else(|| FeatureSelection::new(Vec::new(), false, true));
@@ -343,6 +352,11 @@ impl TargetSelector {
                 );
             }
         }
+        let platforms = DependencyPlatforms::new(&selected_packages, &cfg_by_target)?;
+        let proc_macro_host = selected_packages
+            .iter()
+            .any(CargoPackage::has_proc_macro)
+            .then(|| platforms.get(&rustc.host));
         let mut context_roots = BTreeMap::<FeatureContextKey, FeatureContextRoots>::new();
         for (package_index, target) in &selected_targets {
             let effective_triples = if target_uses_host(target) {
@@ -360,12 +374,6 @@ impl TargetSelector {
                 for cfg_test in target_test_modes(target, selection.all_targets) {
                     let key = FeatureContextKey::new(FeatureContextKeyOptions {
                         target_triple: effective_triple.to_owned(),
-                        target_name: target_scoped_override_name(
-                            selected_packages[*package_index].name(),
-                            target.name(),
-                            effective_triple,
-                            &selection.cfg_overrides,
-                        ),
                         host_target: target_uses_host(target),
                         cfg_test,
                         development_target: development_target(target, cfg_test),
@@ -373,11 +381,6 @@ impl TargetSelector {
                     });
                     let roots = context_roots.entry(key).or_default();
                     roots.root_packages.insert(*package_index);
-                    roots
-                        .target_names
-                        .entry(*package_index)
-                        .or_default()
-                        .insert(target.name().to_owned());
                 }
             }
         }
@@ -389,20 +392,16 @@ impl TargetSelector {
             let mut merged_features = vec![BTreeSet::new(); selected_packages.len()];
             let mut merged_uncertainty = vec![false; selected_packages.len()];
             for (key, roots) in &feature_context_roots {
-                let cfg_values = cfg_by_target.get(key.target_triple()).ok_or_else(|| {
-                    CargoFailure::from_message(
-                        ToolErrorKind::CargoMetadata,
-                        t!(name: "cargo.target_cfg_missing", args: { target: key.target_triple() }),
-                    )
-                })?;
                 let context = FeatureContext {
-                    target_triple: key.target_triple(),
-                    cfg_values,
-                    cfg_overrides: &selection.cfg_overrides,
+                    platform: platforms.get(key.target_triple()),
+                    proc_macro_host: if key.host_target() {
+                        None
+                    } else {
+                        proc_macro_host
+                    },
                     development_target: key.development_target(),
                     build_script: key.build_script(),
                     root_packages: &roots.root_packages,
-                    target_names: &roots.target_names,
                 };
                 let resolved_features = FeatureContextResolver::resolve_workspace_features(
                     &selected_packages,
@@ -411,7 +410,14 @@ impl TargetSelector {
                     &unified_features,
                     &unified_uncertainty,
                 )?;
-                for (package_index, resolved) in resolved_features.iter().enumerate() {
+                for (package_index, resolved) in
+                    resolved_features.packages.iter().enumerate().chain(
+                        resolved_features
+                            .host_dependencies
+                            .iter()
+                            .map(|(index, features)| (*index, features)),
+                    )
+                {
                     merged_features[package_index].extend(resolved.enabled().iter().cloned());
                     merged_uncertainty[package_index] |= !resolved.is_certain();
                 }
@@ -456,12 +462,6 @@ impl TargetSelector {
                     for cfg_test in target_test_modes(target, selection.all_targets) {
                         let key = FeatureContextKey::new(FeatureContextKeyOptions {
                             target_triple: effective_triple.to_owned(),
-                            target_name: target_scoped_override_name(
-                                package.name(),
-                                target.name(),
-                                effective_triple,
-                                &selection.cfg_overrides,
-                            ),
                             host_target: target_uses_host(target),
                             cfg_test,
                             development_target: development_target(target, cfg_test),
@@ -470,7 +470,7 @@ impl TargetSelector {
                         let feature_context_id = key.stable_id();
                         let features = feature_contexts
                             .get(&key)
-                            .and_then(|features| features.get(package_index))
+                            .and_then(|features| features.packages.get(package_index))
                             .ok_or_else(|| {
                                 CargoFailure::from_message(
                                     ToolErrorKind::CargoMetadata,
@@ -500,47 +500,61 @@ impl TargetSelector {
                 }
             }
             for (key, features_by_package) in &feature_contexts {
-                let Some(features) = features_by_package.get(package_index) else {
-                    continue;
-                };
-                let Some(cfg_values) = cfg_by_target.get(key.target_triple()) else {
-                    continue;
-                };
                 let feature_context_id = key.stable_id();
-                for target in package
-                    .targets()
-                    .iter()
-                    .filter(|target| target.kind().iter().any(|kind| kind == "lib"))
+                let regular = (
+                    &features_by_package.packages[package_index],
+                    key.target_triple(),
+                );
+                let host = features_by_package
+                    .host_dependencies
+                    .get(&package_index)
+                    .map(|features| (features, rustc.host.as_str()));
+                for (bank, (features, triple)) in
+                    [Some(regular), host].into_iter().flatten().enumerate()
                 {
-                    if target_required_features_are_enabled(target, features) {
-                        targets.push(make_target_context(TargetContextOptions {
-                            package_id: package.id(),
-                            package_name: package.name(),
-                            resolver,
-                            rustc: &rustc,
-                            target,
-                            library_crate_name: package.library_crate_name(),
-                            target_triple: key.target_triple(),
-                            feature_context_id: &feature_context_id,
-                            host_target: key.host_target(),
-                            features,
-                            cfg_values,
-                            cfg_test: false,
-                            development_target: false,
-                            scan_required: false,
-                            cfg_overrides: &selection.cfg_overrides,
-                        }));
+                    let host_target = key.host_target() || bank == 1;
+                    for target in package.targets().iter().filter(|target| {
+                        target
+                            .kind()
+                            .iter()
+                            .any(|kind| kind == "lib" || (host_target && kind == "proc-macro"))
+                    }) {
+                        if target_required_features_are_enabled(target, features) {
+                            targets.push(make_target_context(TargetContextOptions {
+                                package_id: package.id(),
+                                package_name: package.name(),
+                                resolver,
+                                rustc: &rustc,
+                                target,
+                                library_crate_name: package.library_crate_name(),
+                                target_triple: triple,
+                                feature_context_id: &feature_context_id,
+                                host_target,
+                                features,
+                                cfg_values: &cfg_by_target[triple],
+                                cfg_test: false,
+                                development_target: false,
+                                scan_required: false,
+                                cfg_overrides: &selection.cfg_overrides,
+                            }));
+                        }
                     }
                 }
             }
             let targets = merge_target_contexts(targets);
-            let mut package = package;
-            package.resolve_workspace_providers(&workspace_packages, &selected_package_ids);
             packages.push(SelectedPackage::from_package(package, targets));
         }
         let resolver_source = discovery.resolver_source();
         let compilation_plan =
-            WorkspaceCompilationPlan::build(&packages, resolver, resolver_source);
+            WorkspaceCompilationPlan::build(&packages, resolver, resolver_source, &platforms);
+        for package in &mut packages {
+            for target in &mut package.targets {
+                target.dependency_edges = compilation_plan
+                    .edges_for(target)
+                    .expect("the plan includes every selected target")
+                    .to_vec();
+            }
+        }
         Ok(CargoProject {
             workspace_root: discovery.workspace_root().to_path_buf(),
             resolver,
@@ -753,6 +767,7 @@ fn make_target_context(options: TargetContextOptions<'_>) -> TargetContext {
             options.features,
             cfg_values
         ),
+        dependency_edges: Vec::new(),
         feature_context_ids: BTreeSet::from([options.feature_context_id.to_owned()]),
         name: options.target.name().to_owned(),
         kind: options.target.kind().to_vec(),
@@ -797,22 +812,4 @@ fn development_target(target: &CargoTarget, cfg_test: bool) -> bool {
             .kind()
             .iter()
             .any(|kind| matches!(kind.as_str(), "test" | "bench" | "example"))
-}
-
-fn target_scoped_override_name(
-    package_name: &str,
-    target_name: &str,
-    target_triple: &str,
-    overrides: &[ScopedCfgValue],
-) -> Option<String> {
-    overrides
-        .iter()
-        .any(|override_| {
-            override_
-                .package()
-                .is_none_or(|package| package == package_name)
-                && override_.target() == Some(target_name)
-                && target_name != target_triple
-        })
-        .then(|| target_name.to_owned())
 }
