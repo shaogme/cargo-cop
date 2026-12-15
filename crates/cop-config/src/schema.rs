@@ -441,7 +441,7 @@ fn is_cfg_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
         && characters.all(|character| character == '_' || character.is_ascii_alphanumeric())
-        && !CfgValue::is_builtin_name(name)
+        && CfgValue::can_override(name)
 }
 
 fn check_fields(

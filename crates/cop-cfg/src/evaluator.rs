@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 
-use crate::{CfgCondition, CfgExpression};
+use crate::{CfgCondition, CfgCoverage, CfgExpression, TargetCfgFacts};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CfgValue {
     name: String,
     value: Option<String>,
-    known: bool,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -17,7 +16,9 @@ pub struct ScopedCfgValue {
 }
 
 pub struct CfgContext<'a> {
+    facts: Option<&'a TargetCfgFacts>,
     values: &'a [CfgValue],
+    feature_coverage: CfgCoverage,
     features: Option<&'a BTreeSet<String>>,
     test: Option<bool>,
     proc_macro: Option<bool>,
@@ -39,15 +40,6 @@ impl CfgValue {
         Self {
             name: name.into(),
             value,
-            known: true,
-        }
-    }
-
-    pub fn unknown(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            value: None,
-            known: false,
         }
     }
 
@@ -59,18 +51,40 @@ impl CfgValue {
         self.value.as_deref()
     }
 
+    pub fn is_atomic_width(value: &str) -> bool {
+        value == "ptr"
+            || (!value.starts_with('0')
+                && value
+                    .parse::<u32>()
+                    .is_ok_and(|bits| bits >= 8 && bits.is_power_of_two())
+                && value.bytes().all(|byte| byte.is_ascii_digit()))
+    }
+
+    pub fn can_override(name: &str) -> bool {
+        !Self::is_builtin_name(name) && !matches!(name, "true" | "false")
+    }
+
     pub fn is_builtin_name(name: &str) -> bool {
         matches!(
             name,
             "all"
                 | "any"
+                | "contract_checks"
                 | "debug_assertions"
+                | "fmt_debug"
+                | "overflow_checks"
+                | "relocation_model"
+                | "sanitize"
+                | "sanitizer_cfi_generalize_pointers"
+                | "sanitizer_cfi_normalize_integers"
+                | "ub_checks"
                 | "feature"
                 | "not"
                 | "panic"
                 | "proc_macro"
                 | "target_abi"
                 | "target_arch"
+                | "target_c_int"
                 | "target_endian"
                 | "target_env"
                 | "target_family"
@@ -79,6 +93,13 @@ impl CfgValue {
                 | "target_has_atomic_equal_alignment"
                 | "target_has_atomic_load_store"
                 | "target_has_atomic_primitive_alignment"
+                | "target_has_reliable_f16"
+                | "target_has_reliable_f16_math"
+                | "target_has_reliable_f16b"
+                | "target_has_reliable_f128"
+                | "target_has_reliable_f128_math"
+                | "target_has_threads"
+                | "target_object_format"
                 | "target_os"
                 | "target_pointer_width"
                 | "target_thread_local"
@@ -123,13 +144,41 @@ impl ScopedCfgValue {
 }
 
 impl<'a> CfgContext<'a> {
+    /// A list of manually supplied values has no proof of completeness for
+    /// compiler predicates. Explicit custom names retain their set semantics.
     pub fn new(values: &'a [CfgValue], features: Option<&'a BTreeSet<String>>) -> Self {
         Self {
+            facts: None,
             values,
             features,
+            feature_coverage: CfgCoverage::Complete,
             test: None,
             proc_macro: None,
         }
+    }
+
+    pub fn from_target_facts(
+        facts: &'a TargetCfgFacts,
+        features: Option<&'a BTreeSet<String>>,
+    ) -> Self {
+        Self {
+            facts: Some(facts),
+            ..Self::new(&[], features)
+        }
+    }
+
+    pub fn with_overrides(mut self, values: &'a [CfgValue]) -> Self {
+        self.values = values;
+        self
+    }
+
+    pub fn with_feature_certainty(mut self, certain: bool) -> Self {
+        self.feature_coverage = if certain {
+            CfgCoverage::Complete
+        } else {
+            CfgCoverage::PositiveOnly
+        };
+        self
     }
 
     pub fn with_test(mut self, test: Option<bool>) -> Self {
@@ -221,13 +270,10 @@ impl<'context, 'values> CfgEvaluator<'context, 'values> {
     fn evaluate_atom(&self, name: &str, expected: Option<&str>) -> CfgDecision {
         if name == "feature" {
             return match (expected, self.context.features()) {
-                (Some(feature), Some(features)) => {
-                    if features.contains(feature) {
-                        CfgDecision::True
-                    } else {
-                        CfgDecision::False
-                    }
-                }
+                (Some(feature), Some(features)) => self
+                    .context
+                    .feature_coverage
+                    .decide(features.contains(feature)),
                 _ => CfgDecision::Unknown,
             };
         }
@@ -237,37 +283,28 @@ impl<'context, 'values> CfgEvaluator<'context, 'values> {
         if name == "proc_macro" {
             return self.context_boolean(self.context.proc_macro(), expected);
         }
-        if !is_known_cfg_name(name)
-            && !self
-                .context
-                .values()
-                .iter()
-                .any(|value| value.name() == name)
-        {
-            return CfgDecision::Unknown;
+        if let Some(facts) = self.context.facts {
+            if !CfgValue::can_override(name) {
+                return facts.evaluate(name, expected);
+            }
         }
-        if self
+        let mut named = self
             .context
             .values()
             .iter()
-            .any(|value| value.known && value.name() == name && value.value() == expected)
-        {
-            CfgDecision::True
-        } else if self
-            .context
-            .values()
-            .iter()
-            .any(|value| !value.known && value.name() == name)
-        {
-            CfgDecision::Unknown
+            .filter(|value| value.name() == name)
+            .peekable();
+        let coverage = if CfgValue::can_override(name) && named.peek().is_some() {
+            CfgCoverage::Complete
         } else {
-            CfgDecision::False
-        }
+            CfgCoverage::PositiveOnly
+        };
+        coverage.decide(named.any(|value| value.value() == expected))
     }
 
     fn context_boolean(&self, actual: Option<bool>, expected: Option<&str>) -> CfgDecision {
         if expected.is_some() {
-            return CfgDecision::False;
+            return CfgDecision::Unknown;
         }
         match actual {
             Some(true) => CfgDecision::True,
@@ -275,10 +312,6 @@ impl<'context, 'values> CfgEvaluator<'context, 'values> {
             None => CfgDecision::Unknown,
         }
     }
-}
-
-fn is_known_cfg_name(name: &str) -> bool {
-    CfgValue::is_builtin_name(name)
 }
 
 #[cfg(test)]
@@ -305,7 +338,7 @@ mod tests {
         );
         assert_eq!(
             evaluator.evaluate(&CfgExpression::parse("target_vendor = \"none\"").expect("cfg")),
-            CfgDecision::False
+            CfgDecision::Unknown
         );
         assert_eq!(
             evaluator.evaluate(&CfgExpression::parse("feature = \"enabled\"").expect("cfg")),
@@ -319,6 +352,27 @@ mod tests {
             evaluator.evaluate(&CfgExpression::parse("proc_macro").expect("cfg")),
             CfgDecision::False
         );
+    }
+
+    #[test]
+    fn incomplete_units_only_prove_enabled_features() {
+        let features = BTreeSet::from(["one".to_owned()]);
+        let context = CfgContext::new(&[], Some(&features)).with_feature_certainty(false);
+        let evaluator = CfgEvaluator::new(&context);
+        for (source, expected) in [
+            ("feature = \"one\"", CfgDecision::True),
+            ("feature = \"two\"", CfgDecision::Unknown),
+            ("proc_macro", CfgDecision::Unknown),
+            ("test", CfgDecision::Unknown),
+            ("target_has_atomic=\"ptr\"", CfgDecision::Unknown),
+            ("not(target_thread_local)", CfgDecision::Unknown),
+        ] {
+            assert_eq!(
+                evaluator.evaluate(&CfgExpression::parse(source).unwrap()),
+                expected,
+                "{source}"
+            );
+        }
     }
 
     #[test]
