@@ -1,13 +1,15 @@
 use std::ops::Range;
 
+use cop_i18n::t;
+
 use crate::{
-    ast::{ExpressionSyntax, TypeSyntax},
+    ast::{AstFactory, ExpressionSyntax, ParseIssue, ParseIssueKind, TypeSyntax},
     parser::{
         expression::SyntaxCollector,
         patterns::{PatternParseContext, PatternParser},
         token_cursor::{SyntaxError, SyntaxErrorKind, TokenCursor},
         types::TypeParser,
-        use_tree::UseTreeParser,
+        use_tree::ParsedUseTree,
     },
     Delimiter, SourceFile, Token, TokenKind,
 };
@@ -18,10 +20,9 @@ pub(super) struct ParsedTypeAnnotation {
     pub(super) token_bounds: Range<usize>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum StatementForm {
     Let,
-    Use,
+    Use(ParsedUseTree),
     Expression,
 }
 
@@ -46,16 +47,31 @@ impl StatementParser {
         tokens: &[Token],
         start: usize,
         end: usize,
-    ) -> Result<ParsedStatement, SyntaxError> {
+    ) -> Result<ParsedStatement, ParseIssue> {
         let mut cursor = TokenCursor::from_token_range(tokens, start..end)
-            .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::UnexpectedToken, 0..0))?;
+            .ok_or_else(|| Self::issue(SyntaxError::new(SyntaxErrorKind::UnexpectedToken, 0..0)))?;
+        if cursor.consume_identifier("use") {
+            return Self::parse_use(source, &mut cursor);
+        }
         if cursor.at_identifier("let") {
-            return Self::parse_let(source, &mut cursor);
+            return Self::parse_let(source, &mut cursor).map_err(Self::issue);
         }
-        if cursor.at_identifier("use") {
-            return Self::parse_use(&mut cursor);
-        }
-        Self::parse_expression(source, &mut cursor)
+        Self::parse_expression(source, &mut cursor).map_err(Self::issue)
+    }
+
+    fn issue(error: SyntaxError) -> ParseIssue {
+        let unclosed = error.kind() == SyntaxErrorKind::UnclosedDelimiter;
+        let issue_kind = if unclosed {
+            ParseIssueKind::UnclosedDelimiter
+        } else {
+            ParseIssueKind::UnexpectedToken
+        };
+        AstFactory::parse_issue_with_boundary(
+            issue_kind,
+            error.bounds(),
+            t!("syntax.unexpected_token"),
+            unclosed,
+        )
     }
 
     fn parse_let(
@@ -113,13 +129,15 @@ impl StatementParser {
         })
     }
 
-    fn parse_use(cursor: &mut TokenCursor<'_>) -> Result<ParsedStatement, SyntaxError> {
-        cursor.consume_identifier("use");
-        Self::parse_use_tree(cursor)?;
+    fn parse_use(
+        source: &SourceFile,
+        cursor: &mut TokenCursor<'_>,
+    ) -> Result<ParsedStatement, ParseIssue> {
+        let tree = ParsedUseTree::parse(source, cursor)?;
         let has_semicolon = cursor.consume_punctuation(";");
         Ok(ParsedStatement {
             end: cursor.index(),
-            form: StatementForm::Use,
+            form: StatementForm::Use(tree),
             has_semicolon,
             is_tail: false,
             block_like: false,
@@ -129,81 +147,6 @@ impl StatementParser {
             expression_syntax: None,
             let_else_block: None,
         })
-    }
-
-    fn parse_use_tree(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {
-        Self::skip_use_tree_attributes(cursor)?;
-        cursor.consume_punctuation("::");
-        if cursor.at_open_delimiter(Delimiter::Brace) {
-            return Self::parse_use_group(cursor);
-        }
-
-        Self::consume_use_path_segment(cursor)?;
-        loop {
-            if !cursor.consume_punctuation("::") {
-                break;
-            }
-            if cursor.at_open_delimiter(Delimiter::Brace) {
-                return Self::parse_use_group(cursor);
-            }
-            if cursor.consume_punctuation("*") {
-                return Ok(());
-            }
-            Self::consume_use_path_segment(cursor)?;
-        }
-
-        if cursor.consume_identifier("as") {
-            let Some(alias) = cursor.peek().and_then(|token| token.kind().identifier()) else {
-                return Err(Self::error(cursor));
-            };
-            if alias != "_" && !UseTreeParser::is_use_path_identifier(alias) {
-                return Err(Self::error(cursor));
-            }
-            cursor.consume();
-        }
-        Ok(())
-    }
-
-    fn consume_use_path_segment(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {
-        let Some(identifier) = cursor.peek().and_then(|token| token.kind().identifier()) else {
-            return Err(Self::error(cursor));
-        };
-        if !UseTreeParser::is_use_path_identifier(identifier) {
-            return Err(Self::error(cursor));
-        }
-        cursor.consume();
-        Ok(())
-    }
-
-    fn parse_use_group(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {
-        cursor.consume_open_delimiter(Delimiter::Brace);
-        if cursor.consume_close_delimiter(Delimiter::Brace) {
-            return Err(Self::error(cursor));
-        }
-        loop {
-            Self::parse_use_tree(cursor)?;
-            if cursor.consume_close_delimiter(Delimiter::Brace) {
-                return Ok(());
-            }
-            if !cursor.consume_punctuation(",") {
-                return Err(Self::error(cursor));
-            }
-            if cursor.consume_close_delimiter(Delimiter::Brace) {
-                return Ok(());
-            }
-        }
-    }
-
-    fn skip_use_tree_attributes(cursor: &mut TokenCursor<'_>) -> Result<(), SyntaxError> {
-        while cursor.consume_punctuation("#") {
-            if cursor.consume_punctuation("!") || !cursor.at_open_delimiter(Delimiter::Bracket) {
-                return Err(Self::error(cursor));
-            }
-            cursor
-                .skip_delimited_group()
-                .ok_or_else(|| Self::error(cursor))?;
-        }
-        Ok(())
     }
 
     fn parse_expression(

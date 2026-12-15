@@ -24,11 +24,12 @@ use std::{
 use cop_cargo::{DependencyKind, SelectedPackage};
 
 use cop_model::SourceSpan;
-use cop_syntax::{AstNodeId, ForeignItemSyntaxKind, ItemSyntaxKind, SyntaxNode, SyntaxNodeKind};
+use cop_syntax::{ForeignItemSyntaxKind, ItemSyntaxKind, SyntaxNode, SyntaxNodeKind};
 
 use crate::{
     cfg_eval::{CfgDecision, CfgEvaluator},
     module_graph::ModuleNode,
+    use_leaf::UseLeaf,
 };
 use prelude::{PreludeConfig, PreludeProvider};
 
@@ -281,7 +282,6 @@ struct NodeSymbolRecord {
 pub(crate) struct SymbolIndexBuilder {
     index: SymbolIndex,
     module_conditions: BTreeMap<(usize, Vec<String>), Option<String>>,
-    use_prefixes: BTreeMap<AstNodeId, Vec<String>>,
     pending_associated: Vec<PendingAssociatedSymbol>,
 }
 
@@ -290,7 +290,6 @@ impl SymbolIndexBuilder {
         let mut builder = Self {
             index: SymbolIndex::default(),
             module_conditions: BTreeMap::new(),
-            use_prefixes: BTreeMap::new(),
             pending_associated: Vec::new(),
         };
         for module in modules {
@@ -310,7 +309,6 @@ impl SymbolIndexBuilder {
     }
 
     pub(crate) fn begin_module(&mut self) {
-        self.use_prefixes.clear();
         self.index.local_bindings_mut().begin_module();
     }
 
@@ -476,29 +474,13 @@ impl SymbolIndexBuilder {
     }
 
     fn collect_use_tree(&mut self, module: &ModuleNode, node: &SyntaxNode) {
-        let Some(tree) = node.use_tree() else {
+        let Some(leaf) = UseLeaf::project(module.parse_output(), node) else {
             return;
         };
-        let mut path = node
-            .parent()
-            .and_then(|parent| self.use_prefixes.get(&parent).cloned())
-            .unwrap_or_default();
-        path.extend(tree.path().iter().cloned());
-        self.use_prefixes.insert(node.id(), path.clone());
-        let Some(root_item) = global_use_item(module, node) else {
+        let Some(root_item) = leaf.module_item(module) else {
             return;
         };
-        if has_use_tree_children(module, node) || tree.is_glob() || path.is_empty() {
-            return;
-        }
-        if path.last().is_some_and(|segment| segment == "self") {
-            path.pop();
-        }
-        let Some(name) = tree
-            .alias()
-            .map(str::to_owned)
-            .or_else(|| path.last().cloned())
-        else {
+        let Some((name, path)) = leaf.into_binding() else {
             return;
         };
         let Some(root_data) = root_item.item_syntax() else {
@@ -797,34 +779,4 @@ fn configured_condition(module: &ModuleNode, node: &SyntaxNode) -> Option<String
         .and_then(|configured| configured.availability_condition())
         .map(str::to_owned)
         .or_else(|| module.cfg_condition().map(str::to_owned))
-}
-
-fn global_use_item<'a>(module: &'a ModuleNode, node: &'a SyntaxNode) -> Option<&'a SyntaxNode> {
-    let output = module.parse_output();
-    let mut current = node.parent();
-    while let Some(id) = current {
-        let ancestor = output.node(id)?;
-        if ancestor.kind() == SyntaxNodeKind::UseTree {
-            current = ancestor.parent();
-            continue;
-        }
-        if ancestor
-            .item_syntax()
-            .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Use))
-            && ancestor.parent() == Some(module.scope_id())
-        {
-            return Some(ancestor);
-        }
-        return None;
-    }
-    None
-}
-
-fn has_use_tree_children(module: &ModuleNode, node: &SyntaxNode) -> bool {
-    node.children().iter().any(|id| {
-        module
-            .parse_output()
-            .node(*id)
-            .is_some_and(|child| child.kind() == SyntaxNodeKind::UseTree)
-    })
 }

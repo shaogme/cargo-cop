@@ -20,7 +20,7 @@ use crate::{
         expression::{SyntaxCollector, SyntaxRequest},
         parameters::{ParameterInput, ParameterParser},
         types::{TypeInput, TypeParser},
-        use_tree::{UseTreeInput, UseTreeParser},
+        use_tree::ParsedUseTree,
         where_clause::{WhereClauseInput, WhereClauseParser},
     },
     recovery::Recovery,
@@ -44,33 +44,31 @@ pub(super) struct ItemSyntaxParser;
 
 impl ItemSyntaxParser {
     pub(super) fn parse_use(mut context: ParserContext<'_, '_>, parent: AstNodeId) -> Option<()> {
-        let start = Self::current_start(&context);
         *context.cursor += 1;
-        let start_index = *context.cursor;
-        let Some(terminator) = Recovery::semicolon(context.tokens, *context.cursor) else {
-            let bounds = start..Self::current_end(&context);
+        let mut cursor =
+            TokenCursor::from_token_range(context.tokens, *context.cursor..context.tokens.len())?;
+        let tree = match ParsedUseTree::parse(context.source, &mut cursor) {
+            Ok(tree) => tree,
+            Err(issue) => {
+                context.issues.push(issue);
+                Self::recover_item(&mut context);
+                return None;
+            }
+        };
+        let end = cursor.consumed_offset();
+        let terminated = cursor.consume_punctuation(";");
+        *context.cursor = cursor.index();
+        if !terminated {
             Self::push_issue(
                 &mut context,
                 ParseIssueKind::UnexpectedToken,
-                bounds,
+                end..end,
                 t!("syntax.use_missing_semicolon"),
             );
-            Self::recover_item(&mut context);
             return None;
-        };
-        let (parsed, _) = UseTreeParser::parse(
-            UseTreeInput {
-                source: context.source,
-                tokens: context.tokens,
-                start: start_index,
-                limit: terminator,
-                parent,
-            },
-            context.ast_nodes,
-            context.issues,
-        );
-        *context.cursor = terminator + 1;
-        parsed.then_some(())
+        }
+        tree.publish(parent, context.ast_nodes);
+        Some(())
     }
 
     pub(super) fn parse_extern_crate(mut context: ParserContext<'_, '_>) -> ExternCrateItem {

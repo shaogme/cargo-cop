@@ -6,7 +6,9 @@ use cop_syntax::{
     StatementSyntaxKind, SyntaxNode, SyntaxNodeKind,
 };
 
-use crate::{CfgDecision, LexicalDefinitionRecord, LocalBindingId, ModuleNode, SymbolKind};
+use crate::{
+    use_leaf::UseLeaf, CfgDecision, LexicalDefinitionRecord, LocalBindingId, ModuleNode, SymbolKind,
+};
 
 use super::definition::LexicalDefinitionData;
 
@@ -69,7 +71,6 @@ pub(super) struct LocalBindingMatch {
 pub(crate) struct LocalBindings {
     bindings: Vec<LocalBinding>,
     definitions: Vec<LexicalDefinitionRecord>,
-    use_prefixes: BTreeMap<AstNodeId, Vec<String>>,
     special_pattern_scopes: BTreeMap<(usize, usize), PatternScopeRequest>,
     pattern_seeds: Vec<PatternBindingSeed>,
 }
@@ -96,7 +97,6 @@ impl LocalBindingMatch {
 
 impl LocalBindings {
     pub(crate) fn begin_module(&mut self) {
-        self.use_prefixes.clear();
         self.special_pattern_scopes.clear();
         self.pattern_seeds.clear();
     }
@@ -142,49 +142,37 @@ impl LocalBindings {
                 }
             }
         }
-        if let Some(tree) = node.use_tree() {
-            let mut path = node
-                .parent()
-                .and_then(|parent| self.use_prefixes.get(&parent).cloned())
-                .unwrap_or_default();
-            path.extend(tree.path().iter().cloned());
-            self.use_prefixes.insert(node.id(), path.clone());
-            if is_use_tree_leaf(module, node) {
-                if let Some(statement) = nearest_use_statement(module, node) {
-                    if let Some(scope) = nearest_lexical_scope(module, statement) {
-                        if !tree.is_glob() && !path.is_empty() {
-                            if path.last().is_some_and(|segment| segment == "self") {
-                                path.pop();
-                            }
-                            if let Some(name) = tree
-                                .alias()
-                                .map(str::to_owned)
-                                .or_else(|| path.last().cloned())
-                            {
-                                self.push_binding(LocalBindingInput {
-                                    module,
-                                    node,
-                                    name: name.clone(),
-                                    target_path: Some(path.clone()),
-                                    scope: &scope,
-                                    visible_from: statement.end(),
-                                });
-                                self.push_definition(
-                                    module,
-                                    node,
-                                    LocalDefinitionInput {
-                                        name,
-                                        kind: SymbolKind::UseAlias,
-                                        scope,
-                                        visible_from: statement.end(),
-                                        target_path: Some(path),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+        if node.use_tree().is_some_and(|tree| tree.is_import_leaf()) {
+            let Some(statement) = nearest_use_statement(module, node) else {
+                return;
+            };
+            let Some(scope) = nearest_lexical_scope(module, statement) else {
+                return;
+            };
+            let Some((name, path)) =
+                UseLeaf::project(module.parse_output(), node).and_then(UseLeaf::into_binding)
+            else {
+                return;
+            };
+            self.push_binding(LocalBindingInput {
+                module,
+                node,
+                name: name.clone(),
+                target_path: Some(path.clone()),
+                scope: &scope,
+                visible_from: statement.end(),
+            });
+            self.push_definition(
+                module,
+                node,
+                LocalDefinitionInput {
+                    name,
+                    kind: SymbolKind::UseAlias,
+                    scope,
+                    visible_from: statement.end(),
+                    target_path: Some(path),
+                },
+            );
         }
     }
 
@@ -622,15 +610,6 @@ fn nearest_use_statement<'a>(
         current = ancestor.parent();
     }
     None
-}
-
-fn is_use_tree_leaf(module: &ModuleNode, node: &SyntaxNode) -> bool {
-    node.children().iter().all(|id| {
-        module
-            .parse_output()
-            .node(*id)
-            .is_none_or(|child| child.kind() != SyntaxNodeKind::UseTree)
-    })
 }
 
 fn node_is_potentially_enabled(module: &ModuleNode, node: &SyntaxNode) -> bool {

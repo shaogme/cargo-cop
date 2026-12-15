@@ -4,10 +4,10 @@ use cop_cargo::{SelectedPackage, TargetContext, WorkspaceDependencyProvider};
 use cop_model::ScanStatus;
 use cop_syntax::{
     AstNodeId, CoverageStatus, ItemSyntaxKind, MacroDefinition, MacroMatcherBinding, ParseOutput,
-    RustEdition, SyntaxNode, UseTreeSyntaxData, VisibilityKind,
+    RustEdition, SyntaxNode, VisibilityKind,
 };
 
-use crate::{cfg_eval::CfgDecision, ModuleNode};
+use crate::{cfg_eval::CfgDecision, use_leaf::UseLeaf, ModuleNode};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct WorkspaceMacroContext {
@@ -441,18 +441,13 @@ impl WorkspaceMacroCatalog {
         node: &SyntaxNode,
         provider: &mut WorkspaceMacroProvider,
     ) {
-        let Some(tree) = node.use_tree() else {
+        let Some(leaf) = UseLeaf::project(module.parse_output(), node) else {
             return;
         };
-        if node.children().iter().any(|id| {
-            module
-                .parse_output()
-                .node(*id)
-                .is_some_and(|child| child.use_tree().is_some())
-        }) {
+        if leaf.is_self_import() || leaf.alias() == Some("_") {
             return;
         }
-        let Some(use_item) = Self::containing_use_item(module, node) else {
+        let Some(use_item) = leaf.module_item(module) else {
             return;
         };
         if !matches!(
@@ -464,24 +459,23 @@ impl WorkspaceMacroCatalog {
         match Self::module_path_visibility(modules, module) {
             CfgDecision::False => return,
             CfgDecision::Unknown => {
-                Self::mark_unknown_reexport(tree, provider);
+                Self::mark_unknown_reexport(leaf.alias(), provider);
                 return;
             }
             CfgDecision::True => {}
         }
         let Some(configured) = module.configured_ast().node(node.id()) else {
-            Self::mark_unknown_reexport(tree, provider);
+            Self::mark_unknown_reexport(leaf.alias(), provider);
             return;
         };
         let target_condition = configured.availability_decision();
         if target_condition == CfgDecision::False {
             return;
         }
-        let mut source_path = Self::use_path(module, node);
-        if source_path.is_empty() {
-            Self::mark_unknown_reexport(tree, provider);
-            return;
-        }
+        let glob = leaf.is_glob();
+        let export_name = leaf.binding_name().map(str::to_owned);
+        let alias = leaf.alias();
+        let mut source_path = leaf.into_path();
         source_path.retain(|segment| segment != "::");
         let mut provider_compilation_unit_id = None;
         let mut provider_context_unknown = false;
@@ -502,59 +496,32 @@ impl WorkspaceMacroCatalog {
             },
             None => Some(WorkspaceDependencyProvider::Unknown),
         };
-        let export_name = if tree.is_glob() {
-            None
-        } else {
-            tree.alias()
-                .map(str::to_owned)
-                .or_else(|| source_path.last().cloned())
-        };
         if target_condition != CfgDecision::True
             || provider_context_unknown
             || provider_identity
                 .as_ref()
                 .is_some_and(|identity| matches!(identity, WorkspaceDependencyProvider::Unknown))
-            || !tree.is_glob() && export_name.is_none()
+            || !glob && export_name.is_none()
         {
-            Self::mark_unknown_reexport(tree, provider);
+            Self::mark_unknown_reexport(alias, provider);
         }
         provider.reexports.push(WorkspaceMacroReexport {
             namespace: module.namespace().to_vec(),
             source_path,
             alias: export_name,
-            glob: tree.is_glob(),
+            glob,
             provider: provider_identity,
             provider_compilation_unit_id,
             target_condition,
         });
     }
 
-    fn mark_unknown_reexport(tree: &UseTreeSyntaxData, provider: &mut WorkspaceMacroProvider) {
-        if let Some(alias) = tree.alias() {
+    fn mark_unknown_reexport(alias: Option<&str>, provider: &mut WorkspaceMacroProvider) {
+        if let Some(alias) = alias {
             provider.unknown_definitions.insert(alias.to_owned());
         } else {
             provider.complete = false;
         }
-    }
-
-    fn containing_use_item<'a>(
-        module: &'a ModuleNode,
-        node: &'a SyntaxNode,
-    ) -> Option<&'a SyntaxNode> {
-        let output = module.parse_output();
-        let mut current = Some(node.id());
-        while let Some(id) = current {
-            let candidate = output.node(id)?;
-            if candidate
-                .item_syntax()
-                .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Use))
-                && candidate.parent() == Some(module.scope_id())
-            {
-                return Some(candidate);
-            }
-            current = candidate.parent();
-        }
-        None
     }
 
     fn module_path_visibility(modules: &[&ModuleNode], module: &ModuleNode) -> CfgDecision {
@@ -602,23 +569,6 @@ impl WorkspaceMacroCatalog {
             }
         }
         CfgDecision::True
-    }
-
-    fn use_path(module: &ModuleNode, node: &SyntaxNode) -> Vec<String> {
-        let output = module.parse_output();
-        let mut path_nodes = Vec::new();
-        let mut current = Some(node.id());
-        while let Some(id) = current {
-            let Some(candidate) = output.node(id) else {
-                break;
-            };
-            if let Some(tree) = candidate.use_tree() {
-                path_nodes.push(tree.path().to_vec());
-            }
-            current = candidate.parent();
-        }
-        path_nodes.reverse();
-        path_nodes.into_iter().flatten().collect()
     }
 
     fn merge_provider(target: &mut WorkspaceMacroProvider, source: &WorkspaceMacroProvider) {

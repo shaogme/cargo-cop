@@ -189,7 +189,7 @@ Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 defau
 | `parameter_limit` | 函数、方法和闭包的参数数量最多为 5 个；带 `extern` 修饰符的函数项除外。extern 函数体内的闭包仍受限制。 |
 | `tuple_arity` | tuple 类型和表达式最多包含 2 个元素。 |
 | `no_inline_qualified_path` | 报告代码中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或显式模块路径 `crate::`、`self::`、`super::` 为根的限定路径；使用前应导入所需名称。 |
-| `no_glob_imports` | 禁止所有可解析且受支持的 `use` tree glob 叶子，包括嵌套、block 级及不同可见性的导入。`*` 隐去导入名称，可能扩大宏候选集并增加宏身份解析和静态分析的不确定性；请显式导入名称。 |
+| `no_glob_imports` | 禁止所有可解析且受支持的 `use` tree glob 叶子，包括嵌套、block 级及不同可见性的导入。在 `Option::{self, *}` 中，`*` 继承 `Option` 路径，诊断只标记星号；`Option::{}` 是空组，不导入名称。`*` 隐去导入名称，可能扩大宏候选集并增加宏身份解析和静态分析的不确定性；请显式导入名称。 |
 | `merge_common_prefix_imports` | 合并路径有共同前缀且可见性和有效 `cfg` 条件相同的导入；模块作用域中的导入不要求相邻。 |
 | `extern_crate_at_scope_start` | 每个模块作用域中的 `extern crate` 声明必须位于开头。 |
 | `imports_at_scope_start` | 模块作用域中的 `use` 位于外部模块声明之后、其他 item 之前；block 导入放在其他语句之前。 |

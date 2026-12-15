@@ -8,7 +8,7 @@ use super::{
     standard::StandardPathResolver,
     visibility::MacroVisibility,
 };
-use crate::cfg_eval::CfgDecision;
+use crate::{cfg_eval::CfgDecision, macro_resolver::index::MacroResolverIndex};
 
 enum RootAliasResolution {
     Absent,
@@ -324,8 +324,7 @@ impl PathResolver {
                 return None;
             }
         }
-        let uses = entries.uses.get(&name)?;
-        for usage in uses {
+        for usage in MacroResolverIndex::named_macro_imports(entries, &name) {
             let imported_path = usage.path.as_deref()?;
             let node = output.node(usage.node_id)?;
             if !MacroVisibility::is_reexport_accessible(context, target, output, node) {

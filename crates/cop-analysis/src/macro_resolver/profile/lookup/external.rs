@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     cfg_eval::{CfgDecision, CfgEvaluator},
-    macro_resolver::index::{IndexedMacroUseKind, IndexedUse},
+    macro_resolver::index::{IndexedMacroUseKind, IndexedUse, MacroResolverIndex},
     ConfiguredNode,
 };
 
@@ -60,7 +60,7 @@ impl ExternalMacroResolver {
             let Some(entries) = context.index.scope(*scope) else {
                 continue;
             };
-            for usage in entries.uses.get(name).into_iter().flatten() {
+            for usage in MacroResolverIndex::named_macro_imports(entries, name) {
                 if MacroAvailability::availability(context, usage.node_id) == CfgDecision::False {
                     continue;
                 }

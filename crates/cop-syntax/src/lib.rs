@@ -25,8 +25,8 @@ pub use ast::{
     ParseOutput, PathSegmentSyntax, PathSyntax, PatternFieldSyntax, PatternSyntax,
     PatternSyntaxKind, StatementSyntaxKind, SyntaxNode, SyntaxNodeData, SyntaxNodeKind,
     TokioMacroProfile, TracingMacroProfile, TraitBoundKind, TraitBoundSyntax, TypeSyntax,
-    TypeSyntaxKind, UnaryOperator, UnsupportedConstructKind, UseTreeSyntaxData, Visibility,
-    VisibilityKind, WhereClauseSyntax, WherePredicateKind, WherePredicateSyntax,
+    TypeSyntaxKind, UnaryOperator, UnsupportedConstructKind, UseTreeSyntaxData, UseTreeTail,
+    Visibility, VisibilityKind, WhereClauseSyntax, WherePredicateKind, WherePredicateSyntax,
 };
 pub use lexer::{
     Delimiter, LexIssue, LexOutput, LiteralKind, RustEdition, RustLexer, Token, TokenKind, Trivia,

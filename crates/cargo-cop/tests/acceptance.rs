@@ -1111,6 +1111,115 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 }
 
 #[test]
+fn grouped_globs_are_linted_at_the_star_with_the_effective_path() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("grouped_globs"));
+    for source in [
+        "use core::option::Option::{self, *};\n",
+        "pub use core::option::Option::{{*}};\n",
+        "pub(crate) use core::option::Option::{*};\n",
+        "fn local() { use core::option::Option::{self as Alias, /* keep */ *,}; }\n",
+    ] {
+        fixture.write("src/lib.rs", source);
+        let output = fixture.run(&["--format", "json", "--locale", "en-US"]);
+        assert_eq!(output.status, 1, "{}", output.stdout);
+        let globs = rule_diagnostics(&output, "no_glob_imports");
+        assert_eq!(globs.len(), 1, "{}", output.stdout);
+        assert_eq!(diagnostic_excerpt(source, &globs[0]), "*");
+        assert!(diagnostic_message(&globs[0]).contains("core::option::Option hides"));
+        let disabled = fixture.run(&["--format", "json", "--disable-rule", "no_glob_imports"]);
+        assert_eq!(disabled.status, 0, "{}", disabled.stdout);
+    }
+}
+
+#[test]
+fn grouped_globs_preserve_siblings_and_bind_only_explicit_names() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("use_leaf_projection"));
+    let source = "use core::{fmt, option::{Option::{self, *},}, result::Result};\n\
+        use core::marker::{};\n\
+        use core::hash::Hash as _;\n\
+        #[cfg(any())] use core::iter::{*};\n\
+        fn f() { use core::option::Option::*; use core::result::Result::{self as R, *}; use core::mem::{}; }\n";
+    fixture.write("src/lib.rs", source);
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let imports = snapshot
+        .facts()
+        .use_references_for_module(root)
+        .collect::<Vec<_>>();
+    assert!(imports.iter().all(|reference| reference.is_supported()));
+    let paths = imports
+        .iter()
+        .map(|reference| (reference.segments().join("::"), reference.is_glob()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            ("core::fmt".to_owned(), false),
+            ("core::option::Option::self".to_owned(), false),
+            ("core::option::Option".to_owned(), true),
+            ("core::result::Result".to_owned(), false),
+            ("core::hash::Hash".to_owned(), false),
+            ("core::option::Option".to_owned(), true),
+            ("core::result::Result::self".to_owned(), false),
+            ("core::result::Result".to_owned(), true),
+        ]
+    );
+    assert_eq!(
+        imports
+            .iter()
+            .filter(|reference| reference.is_glob())
+            .map(|reference| &source[reference.bounds()])
+            .collect::<Vec<_>>(),
+        ["*", "core::option::Option::*", "*"]
+    );
+    let mut bindings = snapshot
+        .symbols()
+        .definitions()
+        .iter()
+        .filter(|definition| definition.kind() == SymbolKind::UseAlias)
+        .map(|definition| definition.name())
+        .collect::<Vec<_>>();
+    bindings.sort_unstable();
+    assert_eq!(bindings, ["Option", "R", "Result", "fmt"]);
+}
+
+#[test]
+fn empty_and_anonymous_imports_do_not_shadow_standard_macro_profiles() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("empty_macro_imports"));
+    fixture.write(
+        "src/lib.rs",
+        "use core::{};\nuse std::{fmt::Debug as _};\nfn local() { use core::{}; core::assert!(true); std::assert!(true); }\n",
+    );
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let calls = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|status| matches!(status, MacroInputParseResult::Parsed(_))),
+        "{calls:?}"
+    );
+}
+
+#[test]
 fn reports_supported_glob_use_leaves_with_precise_spans_and_configuration() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("glob_imports"));

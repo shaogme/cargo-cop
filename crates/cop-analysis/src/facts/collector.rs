@@ -1,13 +1,13 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 
 use cop_syntax::{
-    AssociatedRelationSyntax, AstNodeId, ExpressionSyntax, ExpressionSyntaxKind,
-    GenericArgumentSyntax, ItemSyntaxKind, MacroCaptureCoverage, MacroInputParseResult,
-    MacroMatcherOutcome, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind,
-    TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, WherePredicateKind,
+    AssociatedRelationSyntax, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax,
+    ItemSyntaxKind, MacroCaptureCoverage, MacroInputParseResult, MacroMatcherOutcome, PathSyntax,
+    PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax,
+    TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
 
-use crate::{CfgDecision, ModuleNode, PathNamespace};
+use crate::{use_leaf::UseLeaf, CfgDecision, ModuleNode, PathNamespace};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferenceKind {
@@ -43,7 +43,6 @@ enum TypedSyntaxOwnership {
 #[derive(Clone, Debug, Default)]
 pub(super) struct SyntaxFactCollector {
     references: Vec<RawReference>,
-    use_prefixes: BTreeMap<AstNodeId, Vec<String>>,
 }
 
 impl SyntaxFactCollector {
@@ -125,26 +124,11 @@ impl SyntaxFactCollector {
                 glob: false,
             });
         }
-        if let Some(tree) = node.use_tree() {
-            let Some(configured) = module.configured_ast().node(node.id()) else {
+        if let Some(leaf) = UseLeaf::project(module.parse_output(), node) {
+            let Some(configured) = module.configured_ast().node(leaf.id()) else {
                 return;
             };
-            if configured.availability_decision() == CfgDecision::False {
-                return;
-            }
-            let mut path = node
-                .parent()
-                .and_then(|parent| self.use_prefixes.get(&parent).cloned())
-                .unwrap_or_default();
-            path.extend(tree.path().iter().cloned());
-            self.use_prefixes.insert(node.id(), path.clone());
-            let has_child_tree = node.children().iter().any(|id| {
-                module
-                    .parse_output()
-                    .node(*id)
-                    .is_some_and(|child| child.kind() == SyntaxNodeKind::UseTree)
-            });
-            if !has_child_tree
+            if configured.availability_decision() != CfgDecision::False
                 && module.configured_ast().is_supported_range(
                     module.parse_output(),
                     node.start(),
@@ -154,12 +138,12 @@ impl SyntaxFactCollector {
                 self.references.push(RawReference {
                     kind: ReferenceKind::Use,
                     namespace: PathNamespace::Import,
-                    segments: path,
-                    bounds: node.start()..node.end(),
+                    bounds: leaf.bounds(),
                     condition: configured.availability_condition().map(str::to_owned),
                     supported: true,
-                    alias: tree.alias().map(str::to_owned),
-                    glob: tree.is_glob(),
+                    alias: leaf.alias().map(str::to_owned),
+                    glob: leaf.is_glob(),
+                    segments: leaf.into_path(),
                 });
             }
         }

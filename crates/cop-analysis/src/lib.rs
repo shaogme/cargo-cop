@@ -8,6 +8,7 @@ mod macro_resolver;
 mod module_graph;
 mod symbol_index;
 mod syntax_facts;
+mod use_leaf;
 
 pub use analysis::{AnalysisRequest, AnalysisSnapshot, ProjectAnalyzer, WorkspaceMacroCatalog};
 pub use cfg_eval::CfgDecision;
