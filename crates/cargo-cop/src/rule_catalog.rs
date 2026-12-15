@@ -72,124 +72,100 @@ impl RuleCatalog {
     fn summary(rule_id: RuleId, locale: Locale) -> Result<Cow<'static, str>, RenderError> {
         match rule_id {
             RuleId::ModuleFileLayout => t!(
-                "rule_catalog.module_file_layout.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.module_file_layout.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoLintRelaxation => t!(
-                "rule_catalog.no_lint_relaxation.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_lint_relaxation.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ItemSpacing => t!(
-                "rule_catalog.item_spacing.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.item_spacing.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildModuleVisibility => t!(
-                "rule_catalog.child_module_visibility.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_module_visibility.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoParentPathAttribute => t!(
-                "rule_catalog.no_parent_path_attribute.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_parent_path_attribute.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoParentPrivateDependency => t!(
-                "rule_catalog.no_parent_private_dependency.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_parent_private_dependency.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildModuleLineCount => t!(
-                "rule_catalog.child_module_line_count.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_module_line_count.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ImplLocality => t!(
-                "rule_catalog.impl_locality.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.impl_locality.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::TraitImplLocality => t!(
-                "rule_catalog.trait_impl_locality.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.trait_impl_locality.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::PrivateFieldsForBehaviorTypes => t!(
-                "rule_catalog.private_fields_for_behavior_types.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.private_fields_for_behavior_types.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildPublicFreeFunctions => t!(
-                "rule_catalog.child_public_free_functions.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_public_free_functions.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::DeclarationBeforeUse => t!(
-                "rule_catalog.declaration_before_use.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.declaration_before_use.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ParameterLimit => t!(
-                "rule_catalog.parameter_limit.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.parameter_limit.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::TupleArity => t!(
-                "rule_catalog.tuple_arity.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.tuple_arity.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoInlineQualifiedPath => t!(
-                "rule_catalog.no_inline_qualified_path.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_inline_qualified_path.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoGlobImports => t!(
-                "rule_catalog.no_glob_imports.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_glob_imports.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::MergeCommonPrefixImports => t!(
-                "rule_catalog.merge_common_prefix_imports.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.merge_common_prefix_imports.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ExternCrateAtScopeStart => t!(
-                "rule_catalog.extern_crate_at_scope_start.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.extern_crate_at_scope_start.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ImportsAtScopeStart => t!(
-                "rule_catalog.imports_at_scope_start.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.imports_at_scope_start.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::OutOfLineModulesAtScopeStart => t!(
-                "rule_catalog.out_of_line_modules_at_scope_start.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.out_of_line_modules_at_scope_start.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::UseGroupSpacing => t!(
-                "rule_catalog.use_group_spacing.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.use_group_spacing.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::CfgInsideUseTree => t!(
-                "rule_catalog.cfg_inside_use_tree.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.cfg_inside_use_tree.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::UnnecessaryPubCrate => t!(
-                "rule_catalog.unnecessary_pub_crate.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.unnecessary_pub_crate.summary",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoPubInVisibility => t!(
-                "rule_catalog.no_pub_in_visibility.summary",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_pub_in_visibility.summary",
+                locale: locale.as_tag().as_locale(),
             ),
         }
     }
@@ -197,124 +173,100 @@ impl RuleCatalog {
     fn description(rule_id: RuleId, locale: Locale) -> Result<Cow<'static, str>, RenderError> {
         match rule_id {
             RuleId::ModuleFileLayout => t!(
-                "rule_catalog.module_file_layout.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.module_file_layout.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoLintRelaxation => t!(
-                "rule_catalog.no_lint_relaxation.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_lint_relaxation.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ItemSpacing => t!(
-                "rule_catalog.item_spacing.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.item_spacing.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildModuleVisibility => t!(
-                "rule_catalog.child_module_visibility.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_module_visibility.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoParentPathAttribute => t!(
-                "rule_catalog.no_parent_path_attribute.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_parent_path_attribute.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoParentPrivateDependency => t!(
-                "rule_catalog.no_parent_private_dependency.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_parent_private_dependency.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildModuleLineCount => t!(
-                "rule_catalog.child_module_line_count.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_module_line_count.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ImplLocality => t!(
-                "rule_catalog.impl_locality.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.impl_locality.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::TraitImplLocality => t!(
-                "rule_catalog.trait_impl_locality.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.trait_impl_locality.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::PrivateFieldsForBehaviorTypes => t!(
-                "rule_catalog.private_fields_for_behavior_types.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.private_fields_for_behavior_types.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildPublicFreeFunctions => t!(
-                "rule_catalog.child_public_free_functions.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.child_public_free_functions.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::DeclarationBeforeUse => t!(
-                "rule_catalog.declaration_before_use.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.declaration_before_use.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ParameterLimit => t!(
-                "rule_catalog.parameter_limit.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.parameter_limit.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::TupleArity => t!(
-                "rule_catalog.tuple_arity.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.tuple_arity.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoInlineQualifiedPath => t!(
-                "rule_catalog.no_inline_qualified_path.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_inline_qualified_path.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoGlobImports => t!(
-                "rule_catalog.no_glob_imports.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_glob_imports.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::MergeCommonPrefixImports => t!(
-                "rule_catalog.merge_common_prefix_imports.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.merge_common_prefix_imports.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ExternCrateAtScopeStart => t!(
-                "rule_catalog.extern_crate_at_scope_start.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.extern_crate_at_scope_start.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::ImportsAtScopeStart => t!(
-                "rule_catalog.imports_at_scope_start.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.imports_at_scope_start.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::OutOfLineModulesAtScopeStart => t!(
-                "rule_catalog.out_of_line_modules_at_scope_start.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.out_of_line_modules_at_scope_start.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::UseGroupSpacing => t!(
-                "rule_catalog.use_group_spacing.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.use_group_spacing.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::CfgInsideUseTree => t!(
-                "rule_catalog.cfg_inside_use_tree.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.cfg_inside_use_tree.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::UnnecessaryPubCrate => t!(
-                "rule_catalog.unnecessary_pub_crate.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.unnecessary_pub_crate.description",
+                locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoPubInVisibility => t!(
-                "rule_catalog.no_pub_in_visibility.description",
-                locale = locale.as_tag().as_locale(),
-                {}
+                name: "rule_catalog.no_pub_in_visibility.description",
+                locale: locale.as_tag().as_locale(),
             ),
         }
     }
@@ -348,22 +300,20 @@ impl RuleQuery {
         let mut output = String::new();
         if list {
             output.push_str(&t!(
-                "rule_catalog.list_title",
-                locale = locale.as_tag().as_locale(),
-                { count: entries.len() }
+                name: "rule_catalog.list_title",
+                locale: locale.as_tag().as_locale(),
+                args: { count: entries.len() }
             )?);
             for entry in entries {
                 let enabled = if entry.default_enabled() {
                     t!(
-                        "rule_catalog.enabled",
-                        locale = locale.as_tag().as_locale(),
-                        {}
+                        name: "rule_catalog.enabled",
+                        locale: locale.as_tag().as_locale(),
                     )?
                 } else {
                     t!(
-                        "rule_catalog.disabled",
-                        locale = locale.as_tag().as_locale(),
-                        {}
+                        name: "rule_catalog.disabled",
+                        locale: locale.as_tag().as_locale(),
                     )?
                 };
                 output.push('\n');
@@ -381,52 +331,45 @@ impl RuleQuery {
         output.push_str(entry.rule_id().as_str());
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.summary_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.summary_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(": ");
         output.push_str(entry.summary());
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.description_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.description_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(": ");
         output.push_str(entry.description());
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.default_enabled_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.default_enabled_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(": ");
         output.push_str(&t!(
-            "rule_catalog.enabled",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.enabled",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.default_severity_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.default_severity_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(": ");
         output.push_str(entry.default_severity());
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.configuration_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.configuration_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(&format!(": [rules.{}]", entry.rule_id().as_str()));
         output.push('\n');
         output.push_str(&t!(
-            "rule_catalog.overrides_label",
-            locale = locale.as_tag().as_locale(),
-            {}
+            name: "rule_catalog.overrides_label",
+            locale: locale.as_tag().as_locale(),
         )?);
         output.push_str(&format!(
             ": --disable-rule {}; --severity {}=warning|error",

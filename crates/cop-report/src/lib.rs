@@ -128,19 +128,19 @@ fn render_human(
             heading.push_str(&format!(": {detail}"));
         }
         if let Some(namespace) = diagnostic.namespace() {
-            let label = t!("report.namespace_label", locale = locale, {})?;
+            let label = t!(name: "report.namespace_label", locale: locale)?;
             heading.push_str(&format!(" [{label}: {namespace}]"));
         }
         if let Some(condition) = diagnostic.cfg_condition() {
-            let label = t!("report.cfg_label", locale = locale, {})?;
+            let label = t!(name: "report.cfg_label", locale: locale)?;
             heading.push_str(&format!(" [{label}: {condition}]"));
         }
         lines.push(heading);
     }
     let summary = t!(
-        "report.summary",
-        locale = locale,
-        {
+        name: "report.summary",
+        locale: locale,
+        args: {
             status: result.status().as_str(),
             errors: PluralCount::new(result.error_count() as u64),
             warnings: PluralCount::new(result.warning_count() as u64),
@@ -268,9 +268,9 @@ mod tests {
         let end = SourceLocation::new(path, 1, line, 2)?;
         let span = SourceSpan::new(start, end)?;
         let message = t!(
-            "rule.item_spacing",
-            locale = Locale::ZH_CN,
-            { expected: 1, actual: PluralCount::new(0) }
+            name: "rule.item_spacing",
+            locale: Locale::ZH_CN,
+            args: { expected: 1, actual: PluralCount::new(0) }
         )?;
         Ok(
             Diagnostic::rule(RuleId::ItemSpacing, Severity::Error, message)
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn renders_human_namespace_and_cfg_context() -> Result<(), Box<dyn Error>> {
-        let message = t!("rule.module_file_layout", locale = Locale::ZH_CN, {})?;
+        let message = t!(name: "rule.module_file_layout", locale: Locale::ZH_CN)?;
         let diagnostic = Diagnostic::rule(RuleId::ModuleFileLayout, Severity::Warning, message)
             .with_namespace("crate::child")
             .with_cfg_condition(r#"feature = "extra""#);
@@ -344,11 +344,11 @@ mod tests {
     fn keeps_borrowed_and_parameterized_messages_consistent_in_both_formats(
     ) -> Result<(), Box<dyn Error>> {
         for locale in [Locale::EN_US, Locale::ZH_CN] {
-            let borrowed: RenderedMessage = t!("rule.module_file_layout", locale = locale, {})?;
+            let borrowed: RenderedMessage = t!(name: "rule.module_file_layout", locale: locale)?;
             let owned: RenderedMessage = t!(
-                "rule.item_spacing",
-                locale = locale,
-                { expected: 1, actual: PluralCount::new(2) }
+                name: "rule.item_spacing",
+                locale: locale,
+                args: { expected: 1, actual: PluralCount::new(2) }
             )?;
             assert!(matches!(&borrowed, Cow::Borrowed(_)));
             assert!(matches!(&owned, Cow::Owned(_)));
@@ -410,9 +410,9 @@ mod tests {
     fn keeps_error_details_separate_from_the_localized_json_message() -> Result<(), Box<dyn Error>>
     {
         let message = t!(
-            "config.file_read_error",
-            locale = Locale::EN_US,
-            { path: "cargo-cop.toml" }
+            name: "config.file_read_error",
+            locale: Locale::EN_US,
+            args: { path: "cargo-cop.toml" }
         )?;
         let diagnostic = Diagnostic::tool(ToolErrorKind::Configuration, message)
             .with_detail("permission denied");

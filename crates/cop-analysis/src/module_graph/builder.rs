@@ -334,7 +334,7 @@ impl<'a> GraphBuilder<'a> {
             self.issues.report(IssueRequest {
                 kind: AnalysisIssueKind::ModuleCycle,
                 severity: Severity::Error,
-                message: t!("analysis.module_cycle", { name: name })?,
+                message: t!(name: "analysis.module_cycle", args: { name: name })?,
                 span: declared_at,
                 namespace: Some(ScopeSupport::module_namespace(&namespace)),
                 cfg_condition,
@@ -674,7 +674,7 @@ impl<'a> GraphBuilder<'a> {
                 self.issues.report(IssueRequest {
                     kind: AnalysisIssueKind::AmbiguousModule,
                     severity: Severity::Error,
-                    message: t!("analysis.module_layout_ambiguous", { name: request.name })?,
+                    message: t!(name: "analysis.module_layout_ambiguous", args: { name: request.name })?,
                     span: request.declaration_span,
                     namespace: Some(ScopeSupport::module_namespace(&scope.namespace)),
                     cfg_condition: request.cfg_condition,
@@ -693,7 +693,7 @@ impl<'a> GraphBuilder<'a> {
                 self.issues.report(IssueRequest {
                     kind: AnalysisIssueKind::MissingModule,
                     severity: Severity::Error,
-                    message: t!("analysis.module_missing", { name: request.name })?,
+                    message: t!(name: "analysis.module_missing", args: { name: request.name })?,
                     span: request.declaration_span,
                     namespace: Some(ScopeSupport::module_namespace(&scope.namespace)),
                     cfg_condition: request.cfg_condition,
@@ -714,7 +714,7 @@ impl<'a> GraphBuilder<'a> {
             Ok(text) => text,
             Err(error) => {
                 self.issues.report_tool_io(
-                    t!("analysis.module_source_read_error", { path: path_display.as_str() })?,
+                    t!(name: "analysis.module_source_read_error", args: { path: path_display.as_str() })?,
                     &error,
                 );
                 return Ok(None);
@@ -735,7 +735,7 @@ impl<'a> GraphBuilder<'a> {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(false)),
             Err(error) => {
                 self.issues.report_tool_io(
-                    t!("analysis.module_file_metadata_error", { path: path_display.as_str() })?,
+                    t!(name: "analysis.module_file_metadata_error", args: { path: path_display.as_str() })?,
                     &error,
                 );
                 Ok(None)

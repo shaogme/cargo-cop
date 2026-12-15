@@ -150,7 +150,7 @@ impl MacroMatcherEmitter {
             } => context.issues.push(AstFactory::macro_input_issue(
                 ParseIssueCode::LocalMacroMatchLimited,
                 bounds.clone(),
-                t!("analysis.macro_matcher_fragment_limited", {
+                t!(name: "analysis.macro_matcher_fragment_limited", args: {
                     name: name.as_str(),
                     fragment: fragment.as_str(),
                 }),

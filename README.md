@@ -34,7 +34,7 @@ cargo test --workspace --locked
 
 ## Requirements
 
-- Rust and Cargo 1.85 or later (the workspace MSRV is Rust 1.85).
+- Rust and Cargo 1.88 or later (the workspace MSRV is Rust 1.88).
 - `cargo` and `rustc` available on `PATH`.
 
 At runtime the tool queries Cargo metadata and Rust target `cfg` information. It does not build the inspected package or its dependencies.
@@ -263,4 +263,4 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
-The cargo-cop workspace uses Rust 2021 edition and has an MSRV of 1.85. Diagnostic messages are compiled from English and Simplified Chinese catalogs with u18n. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for license terms.
+The cargo-cop workspace uses Rust 2021 edition and has an MSRV of 1.88. Diagnostic messages are compiled from English and Simplified Chinese catalogs with u18n. Run the full acceptance suite with current stable Rust: tests that inspect the standard `cfg_select!` macro require Rust 1.95 or later. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for license terms.

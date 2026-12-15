@@ -75,7 +75,7 @@ impl<'a> TraitImplTargetContext<'a> {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::TraitImplLocality,
-                                t!("rule.impl_target_outside_scope", {
+                                t!(name: "rule.impl_target_outside_scope", args: {
                                     target: anchor.definition().name()
                                 })?,
                                 Some(anchor.bounds()),
@@ -109,7 +109,7 @@ impl<'a> TraitImplTargetContext<'a> {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::TraitImplLocality,
-                                t!("rule.impl_trait_definition_outside_scope", {
+                                t!(name: "rule.impl_trait_definition_outside_scope", args: {
                                     trait_name: trait_symbol.name(),
                                     target: target.as_str()
                                 })?,
@@ -151,7 +151,7 @@ impl<'a> TraitImplTargetContext<'a> {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::TraitImplLocality,
-                                t!("rule.impl_target_outside_scope", {
+                                t!(name: "rule.impl_target_outside_scope", args: {
                                     target: anchor.definition().name()
                                 })?,
                                 Some(anchor.bounds()),
@@ -204,7 +204,7 @@ fn report_external_target_outside_scope(
         diagnostics,
         RuleReport::new(
             RuleId::TraitImplLocality,
-            t!("rule.impl_target_outside_scope", { target: target.as_str() })?,
+            t!(name: "rule.impl_target_outside_scope", args: { target: target.as_str() })?,
             Some(bounds),
         ),
     );
@@ -228,7 +228,7 @@ fn push_unknown_type_issue(
         .unwrap_or_else(|| {
             TypeOriginResolver::implementation_target_name(module, implementation, &bounds)
         });
-    let message = t!("rule.impl_target_unresolved", { target: target.as_str() })?;
+    let message = t!(name: "rule.impl_target_unresolved", args: { target: target.as_str() })?;
     let mut issue = Diagnostic::analysis(
         AnalysisIssueKind::ParserCoverage,
         Severity::Warning,

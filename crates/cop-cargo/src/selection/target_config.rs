@@ -67,8 +67,8 @@ impl TargetConfiguration {
         }
         let expression = CfgExpression::parse(condition).map_err(|_| {
             match t!(
-                "cargo.target_cfg_invalid",
-                { condition: condition }
+                name: "cargo.target_cfg_invalid",
+                args: { condition: condition }
             ) {
                 Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message),
                 Err(error) => CargoFailure::Render(error),
@@ -87,7 +87,7 @@ impl TargetConfiguration {
             if configured_targets.is_empty() {
                 return Err(CargoError::from_localized(
                     ToolErrorKind::Arguments,
-                    t!("cargo.target_triple_empty", { target: "<empty list>" })?,
+                    t!(name: "cargo.target_triple_empty", args: { target: "<empty list>" })?,
                 ));
             }
             (configured_targets.to_vec(), ToolErrorKind::Arguments)
@@ -106,7 +106,7 @@ impl TargetConfiguration {
             if target.is_empty() {
                 return Err(CargoError::from_localized(
                     error_kind,
-                    t!("cargo.target_triple_empty", { target: target })?,
+                    t!(name: "cargo.target_triple_empty", args: { target: target })?,
                 ));
             }
             let target = if target == "host" {
@@ -183,7 +183,7 @@ impl TargetConfiguration {
             .arg(target)
             .output()
             .map_err(
-                |error| match t!("cargo.target_cfg_query_error", { target: target }) {
+                |error| match t!(name: "cargo.target_cfg_query_error", args: { target: target }) {
                     Ok(message) => CargoError::from_localized(error_kind, message)
                         .with_detail(error.to_string()),
                     Err(render_error) => CargoFailure::Render(render_error),
@@ -192,7 +192,7 @@ impl TargetConfiguration {
         if !output.status.success() {
             return Err(CargoError::from_localized(
                 error_kind,
-                t!("cargo.target_cfg_query_error", { target: target })?,
+                t!(name: "cargo.target_cfg_query_error", args: { target: target })?,
             )
             .with_detail(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
@@ -251,14 +251,14 @@ impl TargetConfiguration {
         };
         let path_display = path.display().to_string();
         let contents = fs::read_to_string(&path).map_err(|error| {
-            match t!("cargo.operation_error", { path: path_display.as_str() }) {
+            match t!(name: "cargo.operation_error", args: { path: path_display.as_str() }) {
                 Ok(message) => CargoError::from_localized(ToolErrorKind::Io, message)
                     .with_detail(error.to_string()),
                 Err(render_error) => CargoFailure::Render(render_error),
             }
         })?;
         let value = from_str::<Value>(&contents).map_err(|error| {
-            match t!("cargo.operation_error", { path: path_display.as_str() }) {
+            match t!(name: "cargo.operation_error", args: { path: path_display.as_str() }) {
                 Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message)
                     .with_detail(error.to_string()),
                 Err(render_error) => CargoFailure::Render(render_error),
@@ -271,7 +271,7 @@ impl TargetConfiguration {
         configured
             .map(|configured| {
                 configured.as_str().map(str::to_owned).ok_or_else(|| {
-                    match t!("cargo.config_target_type", { path: path_display.as_str() }) {
+                    match t!(name: "cargo.config_target_type", args: { path: path_display.as_str() }) {
                         Ok(message) => {
                             CargoError::from_localized(ToolErrorKind::Configuration, message)
                         }

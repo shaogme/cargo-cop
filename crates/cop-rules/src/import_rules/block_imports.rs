@@ -171,7 +171,7 @@ fn check_block_common_prefixes(
                 diagnostics,
                 RuleReport::new(
                     RuleId::MergeCommonPrefixImports,
-                    t!("rule.merge_block_import_prefix", { line: line_of(module.parse_output(), previous.bounds.start) as i64, prefix: prefix.as_str() })?,
+                    t!(name: "rule.merge_block_import_prefix", args: { line: line_of(module.parse_output(), previous.bounds.start) as i64, prefix: prefix.as_str() })?,
                     Some(current.bounds.clone()),
                 ),
             );

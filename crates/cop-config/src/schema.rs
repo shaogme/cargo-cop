@@ -102,14 +102,14 @@ impl ConfigDocument {
         let value = from_str::<Value>(contents).map_err(|error| {
             ConfigError::from_message(
                 path.to_path_buf(),
-                t!("config.parse_error", { path: path_display.as_str() }),
+                t!(name: "config.parse_error", args: { path: path_display.as_str() }),
             )
             .with_detail(error.to_string())
         })?;
         let root = value.as_table().ok_or_else(|| {
             ConfigError::from_message(
                 path.to_path_buf(),
-                t!("config.invalid_root", { path: path_display.as_str() }),
+                t!(name: "config.invalid_root", args: { path: path_display.as_str() }),
             )
         })?;
 
@@ -125,13 +125,13 @@ impl ConfigDocument {
             .ok_or_else(|| {
                 ConfigError::from_message(
                     path.to_path_buf(),
-                    t!("config.version_type", { path: path_display.as_str() }),
+                    t!(name: "config.version_type", args: { path: path_display.as_str() }),
                 )
             })?;
         if version != 4 {
             return Err(ConfigError::from_localized(
                 path.to_path_buf(),
-                t!("config.unsupported_version", { path: path_display.as_str(), version: version, supported: 4 })?,
+                t!(name: "config.unsupported_version", args: { path: path_display.as_str(), version: version, supported: 4 })?,
             ));
         }
 
@@ -172,14 +172,14 @@ impl ConfigDocument {
         let value = from_str::<Value>(contents).map_err(|error| {
             ConfigError::from_message(
                 path.to_path_buf(),
-                t!("config.parse_error", { path: path_display.as_str() }),
+                t!(name: "config.parse_error", args: { path: path_display.as_str() }),
             )
             .with_detail(error.to_string())
         })?;
         let root = value.as_table().ok_or_else(|| {
             ConfigError::from_message(
                 path.to_path_buf(),
-                t!("config.invalid_root", { path: path_display.as_str() }),
+                t!(name: "config.invalid_root", args: { path: path_display.as_str() }),
             )
         })?;
         parse_locale(path, root.get("i18n"))
@@ -477,7 +477,7 @@ fn field_error(path: &Path, field: &str, reason: &str, value: &str) -> ConfigFai
     let reason = reason.replace('-', "_");
     ConfigError::from_message(
         path.to_path_buf(),
-        t!("config.invalid_field", { path: path_display.as_str(), field: field, reason: reason.as_str(), value: value }),
+        t!(name: "config.invalid_field", args: { path: path_display.as_str(), field: field, reason: reason.as_str(), value: value }),
     )
 }
 

@@ -34,7 +34,7 @@ cargo test --workspace --locked
 
 ## 环境要求
 
-- Rust 和 Cargo 1.85 或更高版本（workspace 的最低支持版本为 Rust 1.85）。
+- Rust 和 Cargo 1.88 或更高版本（workspace 的最低支持版本为 Rust 1.88）。
 - `cargo` 和 `rustc` 可从 `PATH` 调用。
 
 运行时工具会查询 Cargo 元数据和 Rust target 的 `cfg` 信息，但不会构建被检查的 package 或其依赖。
@@ -262,4 +262,4 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
-cargo-cop workspace 使用 Rust 2021 edition，最低支持 Rust 1.85。诊断消息通过 u18n 在构建时从英文和简体中文目录编译生成。许可证条款见 [LICENSE-MIT](LICENSE-MIT) 和 [LICENSE-APACHE](LICENSE-APACHE)。
+cargo-cop workspace 使用 Rust 2021 edition，最低支持 Rust 1.88。诊断消息通过 u18n 在构建时从英文和简体中文目录编译生成。完整验收测试请使用当前稳定版 Rust：检查标准库 `cfg_select!` 宏的用例要求 Rust 1.95 或更高。许可证条款见 [LICENSE-MIT](LICENSE-MIT) 和 [LICENSE-APACHE](LICENSE-APACHE)。

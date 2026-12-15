@@ -115,7 +115,7 @@ impl SyntaxRuleSet {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::ParameterLimit,
-                                t!("rule.closure_parameter_limit", { actual: parameter_count as i64, maximum: 5 })?,
+                                t!(name: "rule.closure_parameter_limit", args: { actual: parameter_count as i64, maximum: 5 })?,
                                 Some(bounds),
                             )
                             .with_cfg_condition(closure_parameter_condition(parameters)),
@@ -129,7 +129,7 @@ impl SyntaxRuleSet {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::TupleArity,
-                                t!("rule.tuple_arity", { actual: *arity as i64, maximum: 2 })?,
+                                t!(name: "rule.tuple_arity", args: { actual: *arity as i64, maximum: 2 })?,
                                 Some(bounds),
                             ),
                         );
@@ -145,7 +145,7 @@ impl SyntaxRuleSet {
                             diagnostics,
                             RuleReport::new(
                                 RuleId::ParameterLimit,
-                                t!("rule.function_parameter_limit", { actual: *parameter_count as i64, maximum: 5 })?,
+                                t!(name: "rule.function_parameter_limit", args: { actual: *parameter_count as i64, maximum: 5 })?,
                                 Some(bounds),
                             ),
                         );
@@ -256,7 +256,7 @@ fn check_ordered_path(
         diagnostics,
         RuleReport::new(
             RuleId::DeclarationBeforeUse,
-            t!("rule.declaration_before_use", { name: symbol.name() })?,
+            t!(name: "rule.declaration_before_use", args: { name: symbol.name() })?,
             Some(bounds),
         ),
     );
