@@ -41,6 +41,8 @@ At runtime the tool queries Cargo metadata and Rust target `cfg` information. It
 
 `#[cfg(...)]` controls source availability. Confirmed built-in, `core::cfg!`, and `std::cfg!` calls are boolean expressions: their values are recorded without removing code, so both branches of `if cfg!(...)` remain in normal analysis. `cfg_select!` analyzes payloads in first-matching-branch order. The tool does not execute build scripts, so custom cfg values injected by a build script must be supplied with repeated `--cfg name` or `--cfg 'name="value"'` options, or with `[[cfg]]` entries in the config file. An unprovided custom value remains Unknown.
 
+Source evaluation distinguishes absence from lack of evidence. For example, on Rust 1.100 built-in targets, `target_has_atomic = "ptr"` is true on x86-64 Linux but false on `thumbv6m-none-eabi`, even though the latter reports the corresponding atomic alignment. Absence implies false only for exhaustively reported forms. The baseline probe does not establish the actual build’s `target_feature`, `debug_assertions`, or `panic` settings. See [configuration](docs/config.md#evidence-for-built-in-cfg).
+
 ## Install
 
 ```sh
@@ -169,6 +171,10 @@ JSON schema 5 accepts additional analysis issue codes. In particular, `analysis:
 Target triple selection precedence is one or more CLI `--target` values (which replace the configured list), `scan.target_triples`, `CARGO_BUILD_TARGET`, Cargo's `build.target` setting, then the Rust host triple. Proc-macro and build-script targets use only the host triple and share one host analysis context. Cross-platform selection queries Cargo metadata and `rustc --print cfg`; it does not compile the project or require the target standard library to be installed. Build scripts are not executed, so their custom cfg values must be declared explicitly with `--cfg` or `[[cfg]]`.
 
 Feature selection follows Cargo feature definitions for selected packages, including default features, optional dependencies, and workspace package feature propagation. The `--features` option replaces the configured feature list when supplied.
+
+Cargo dependency conditions are evaluated on the requesting unit's platform. A normal or development dependency of a cross-compiled target uses the requested target, even if it provides a proc macro. The proc macro's own dependencies and build-script dependencies use the host. A dependency still has to pass its kind and optional-feature checks. The unfiltered Cargo graph is used for package identity, not to decide which declarations are active.
+
+**Compatibility change:** `--cfg` and `[[cfg]]` configure Rust source only. They no longer activate `[target.'cfg(...)'.dependencies]`. Source `cfg(test)`, `cfg(proc_macro)` and package features are not inputs to that table either. When a predicate depends on unverified facts (for example a custom flag or an unmodeled compiler option), `analysis:unknown_cfg` names the dependency as Rust sees it and reports the normalized predicate in `cfg_condition`, not the dependency key.
 
 ## Rules
 

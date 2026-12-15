@@ -41,6 +41,8 @@ cargo test --workspace --locked
 
 `#[cfg(...)]` 控制源码可用性；已确认身份的 builtin、`core::cfg!` 或 `std::cfg!` 是布尔表达式，只记录求值结果，不删除代码，因此 `if cfg!(...)` 的两个分支都会继续接受常规分析。`cfg_select!` 则按首个匹配的分支分析其 payload。工具不会执行 build script；build script 注入的自定义 cfg 值需通过重复的 `--cfg name`、`--cfg 'name="value"'` 参数或配置文件中的 `[[cfg]]` 显式提供。未提供的自定义值会报告为 Unknown。
 
+源码求值会区分“确定不存在”和“没有证据”。例如，使用 Rust 1.100 的内置目标时，`target_has_atomic = "ptr"` 在 x86-64 Linux 成立、在 `thumbv6m-none-eabi` 不成立，后者仍可能支持相应的原子对齐。只有编译器能完整报告的形态才按缺席判假；基线查询不能证明实际构建的 `target_feature`、`debug_assertions` 或 `panic`。详见[配置说明](docs/config_CN.md#内置-cfg-的证据边界)。
+
 ## 构建与安装
 
 ```sh
@@ -168,6 +170,10 @@ JSON schema 5 的分析代码可扩展。`analysis:macro_expansion_limited` 表�
 Target triple 选择优先级依次为：一项或多项 CLI `--target`（整体替代配置列表）、配置中的 `scan.target_triples`、`CARGO_BUILD_TARGET`、Cargo 的 `build.target` 设置、Rust host triple。proc-macro 和 build-script targets 只使用 host triple，并在 host 上下文中分析一次。跨平台选择只查询 Cargo metadata 和 `rustc --print cfg`，不编译项目，也不要求安装目标平台的标准库。工具不会执行 build script；脚本提供的自定义 cfg 需通过 `--cfg` 或 `[[cfg]]` 显式声明。
 
 Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 default features、可选依赖和 workspace package 间的 feature 传递。如果命令行提供了 `--features`，它会替代配置中的 feature 列表。
+
+Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和开发依赖使用请求的目标平台，即便该依赖提供过程宏；过程宏自身的依赖以及构建脚本的依赖使用 host。条件成立后仍要分别检查依赖种类和可选依赖是否已启用。未过滤的 Cargo 解析图只用于核对包身份，不代表每个单元实际启用的依赖。
+
+**兼容性变化：** `--cfg` 与 `[[cfg]]` 只配置 Rust 源码，不再激活 `[target.'cfg(...)'.dependencies]`。源码的 `cfg(test)`、`cfg(proc_macro)` 和 package features 也不代入这类条件。对于自定义标记、未建模的编译选项等无法核实的条件，`analysis:unknown_cfg` 在消息中使用 Rust 引用名，`cfg_condition` 则给出规范化的真实谓词，不再填依赖键。
 
 ## 规则
 

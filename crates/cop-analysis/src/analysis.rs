@@ -4,16 +4,11 @@ pub use self::workspace_macro_catalog::WorkspaceMacroCatalog;
 
 pub(crate) use self::workspace_macro_catalog::{WorkspaceMacroLookup, WorkspaceMacroLookupRequest};
 
-use cop_cargo::{DependencyKind, SelectedPackage, WorkspaceCompilationPlan};
-use cop_i18n::{t, RenderError};
-use cop_model::{AnalysisIssueKind, Diagnostic, ScanStatus, Severity};
+use cop_cargo::{SelectedPackage, WorkspaceCompilationPlan};
+use cop_i18n::RenderError;
+use cop_model::{Diagnostic, ScanStatus};
 
-use crate::{
-    cfg_eval::{CfgDecision, CfgEvaluator},
-    facts::AnalysisFacts,
-    module_graph::ModuleGraph,
-    ModuleNode, SymbolIndex,
-};
+use crate::{facts::AnalysisFacts, module_graph::ModuleGraph, ModuleNode, SymbolIndex};
 
 pub struct AnalysisRequest<'a> {
     package: &'a SelectedPackage,
@@ -87,65 +82,6 @@ impl ProjectAnalyzer {
             let (mut target_modules, mut target_diagnostics) = graph.into_parts();
             modules.append(&mut target_modules);
             diagnostics.append(&mut target_diagnostics);
-            if let Some(compilation_plan) = request.compilation_plan {
-                for edge in compilation_plan.dependency_edges().iter().filter(|edge| {
-                    edge.from().as_str() == target.compilation_unit_id()
-                        && edge.is_dependency_kind_active()
-                        && edge.is_optional_activated()
-                        && edge.target_condition() == CfgDecision::Unknown
-                }) {
-                    diagnostics.push(
-                        Diagnostic::analysis(
-                            AnalysisIssueKind::UnknownCfg,
-                            Severity::Warning,
-                            t!(name: "analysis.cfg_dependency_unknown", args: { dependency: edge.rust_name() })?,
-                        )
-                        .with_package(request.package.name())
-                        .with_package_manifest_path(request.package.manifest_path())
-                        .with_target(target.name())
-                        .with_target_kind(target.kind().to_vec())
-                        .with_target_triple(target.target_triple())
-                        .with_cfg_condition(edge.dependency_key()),
-                    );
-                }
-            } else {
-                let evaluator = CfgEvaluator::new(target);
-                let build_script = target.kind().iter().any(|kind| kind == "custom-build");
-                for dependency in request.package.dependencies().dependencies() {
-                    let dependency_kind_is_active = match dependency.kind() {
-                        DependencyKind::Normal => !build_script,
-                        DependencyKind::Build => build_script,
-                        DependencyKind::Development => target.is_development_target(),
-                        DependencyKind::Other(_) => false,
-                    };
-                    if !dependency_kind_is_active
-                        || (dependency.is_optional()
-                            && !target
-                                .features()
-                                .activated_dependencies()
-                                .contains(dependency.dependency_key()))
-                    {
-                        continue;
-                    }
-                    if let Some(condition) = dependency.target_condition() {
-                        if evaluator.dependency_condition(condition) == CfgDecision::Unknown {
-                            diagnostics.push(
-                                Diagnostic::analysis(
-                                    AnalysisIssueKind::UnknownCfg,
-                                    Severity::Warning,
-                                    t!(name: "analysis.cfg_dependency_unknown", args: { dependency: dependency.rust_name() })?,
-                                )
-                                .with_package(request.package.name())
-                                .with_package_manifest_path(request.package.manifest_path())
-                                .with_target(target.name())
-                                .with_target_kind(target.kind().to_vec())
-                                .with_target_triple(target.target_triple())
-                                .with_cfg_condition(evaluator.normalized_condition(condition)),
-                            );
-                        }
-                    }
-                }
-            }
         }
         sort_modules(&mut modules);
         sort_diagnostics(&mut diagnostics);
@@ -225,6 +161,7 @@ fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
             })
             .then_with(|| format!("{:?}", left.kind()).cmp(&format!("{:?}", right.kind())))
             .then_with(|| left.message().cmp(right.message()))
+            .then_with(|| left.cfg_condition().cmp(&right.cfg_condition()))
     });
 }
 

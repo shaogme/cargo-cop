@@ -665,7 +665,7 @@ fn cfg_unknown_macro_use_import_keeps_provider_matcher_uncertain() {
 }
 
 #[test]
-fn target_scoped_cfg_override_does_not_activate_another_target_dependency() {
+fn target_scoped_cfg_override_changes_source_but_never_selects_a_cargo_dependency() {
     let fixture = Fixture::new();
     fixture.write(
         "Cargo.toml",
@@ -731,20 +731,24 @@ fn target_scoped_cfg_override_does_not_activate_another_target_dependency() {
         .find(|edge| edge.from() == without_override.id() && edge.dependency_key() == "base")
         .expect("dependency edge for target without override");
 
-    assert_eq!(enabled_edge.target_condition(), CfgDecision::True);
-    assert_eq!(uncertain_edge.target_condition(), CfgDecision::Unknown);
-    let enabled_provider_id = enabled_edge.to().expect("enabled provider unit");
-    let enabled_provider = plan
-        .units()
-        .iter()
-        .find(|unit| unit.id() == enabled_provider_id)
-        .expect("provider unit");
-    assert!(enabled_provider.features().contains("exports"));
-    assert!(uncertain_edge.to().is_none());
+    for edge in [enabled_edge, uncertain_edge] {
+        assert_eq!(edge.target_condition(), CfgDecision::Unknown);
+        assert_eq!(edge.condition_text(), Some("cop_target_override"));
+        assert!(edge.to().is_none());
+    }
+    for target in app.targets() {
+        assert_eq!(
+            target
+                .cfg_values()
+                .iter()
+                .any(|value| value.name() == "cop_target_override"),
+            target.name() == "with_override"
+        );
+    }
     assert!(plan
         .units()
         .iter()
-        .filter(|unit| unit.package_id() == base.id() && unit.id() != enabled_provider.id())
+        .filter(|unit| unit.package_id() == base.id())
         .all(|unit| !unit.features().contains("exports")));
 }
 

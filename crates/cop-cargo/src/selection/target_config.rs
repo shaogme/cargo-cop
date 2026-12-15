@@ -4,78 +4,51 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    str,
 };
 
-use cop_cfg::{CfgContext, CfgDecision, CfgEvaluator, CfgExpression, CfgValue, ScopedCfgValue};
+use cop_cfg::{CfgValue, ScopedCfgValue, TargetCfgFacts};
 use cop_model::ToolErrorKind;
 use toml::{from_str, Value};
 
 use crate::metadata::{CargoError, CargoFailure};
 
-const UNMODELED_CFG_NAMES: [&str; 7] = [
-    "debug_assertions",
-    "panic",
-    "target_feature",
-    "target_has_atomic",
-    "target_has_atomic_equal_alignment",
-    "target_has_atomic_load_store",
-    "target_has_atomic_primitive_alignment",
-];
+use super::cfg_probe::CfgProbe;
 
 pub(super) struct RustcInfo {
     pub(super) host: String,
     pub(super) version: [u32; 3],
     pub(super) channel: String,
+    pub(super) commit_hash: Option<String>,
 }
 
 pub(super) struct TargetConfiguration;
 
 impl TargetConfiguration {
     pub(super) fn cfg_values_for_package(
-        rustc_values: &[CfgValue],
+        rustc_values: &TargetCfgFacts,
         overrides: &[ScopedCfgValue],
         package_name: &str,
         target_name: &str,
         target_triple: &str,
     ) -> Vec<CfgValue> {
-        rustc_values
+        let mut values = rustc_values
+            .active()
             .iter()
             .cloned()
             .chain(
                 overrides
                     .iter()
                     .filter(|override_| {
-                        override_.applies_to(package_name, target_name, target_triple)
+                        CfgValue::can_override(override_.value().name())
+                            && override_.applies_to(package_name, target_name, target_triple)
                     })
                     .map(|override_| override_.value().clone()),
             )
-            .collect()
-    }
-
-    pub(super) fn target_condition_decision(
-        condition: &str,
-        target_triple: &str,
-        values: &[CfgValue],
-    ) -> Result<CfgDecision, CargoFailure> {
-        let condition = condition.trim();
-        if !condition.starts_with("cfg(") {
-            return Ok(if condition == target_triple {
-                CfgDecision::True
-            } else {
-                CfgDecision::False
-            });
-        }
-        let expression = CfgExpression::parse(condition).map_err(|_| {
-            match t!(
-                name: "cargo.target_cfg_invalid",
-                args: { condition: condition }
-            ) {
-                Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message),
-                Err(error) => CargoFailure::Render(error),
-            }
-        })?;
-        let context = CfgContext::new(values, None);
-        Ok(CfgEvaluator::new(&context).evaluate(&expression))
+            .collect::<Vec<_>>();
+        values.sort();
+        values.dedup();
+        values
     }
 
     pub(super) fn resolve_target_triples(
@@ -140,21 +113,28 @@ impl TargetConfiguration {
             )
             .with_detail(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
-        let version = String::from_utf8_lossy(&output.stdout);
-        Self::parse_rustc_info(&version).ok_or_else(|| match t!("cargo.error") {
-            Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message)
-                .with_detail("rustc -vV did not return a valid host and release".to_owned()),
-            Err(error) => CargoFailure::Render(error),
-        })
+        str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(Self::parse_rustc_info)
+            .ok_or_else(|| match t!("cargo.error") {
+                Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message)
+                    .with_detail("rustc -vV did not return a valid host and release".to_owned()),
+                Err(error) => CargoFailure::Render(error),
+            })
     }
 
     pub(super) fn parse_rustc_info(output: &str) -> Option<RustcInfo> {
-        let host = output
+        let mut hosts = output
             .lines()
-            .find_map(|line| line.strip_prefix("host: "))?;
-        let release = output
+            .filter_map(|line| line.strip_prefix("host: "));
+        let mut releases = output
             .lines()
-            .find_map(|line| line.strip_prefix("release: "))?;
+            .filter_map(|line| line.strip_prefix("release: "));
+        let host = hosts.next()?;
+        let release = releases.next()?;
+        if hosts.next().is_some() || releases.next().is_some() {
+            return None;
+        }
         let (version, channel) = release.split_once('-').unwrap_or((release, "stable"));
         let mut components = version.split('.');
         let version = [
@@ -162,20 +142,31 @@ impl TargetConfiguration {
             components.next()?.parse().ok()?,
             components.next()?.parse().ok()?,
         ];
-        if components.next().is_some() || host.is_empty() || channel.is_empty() {
+        if components.next().is_some()
+            || host.is_empty()
+            || host.chars().any(char::is_whitespace)
+            || channel.is_empty()
+            || output.contains('\u{fffd}')
+        {
             return None;
         }
         Some(RustcInfo {
             host: host.to_owned(),
             version,
             channel: channel.to_owned(),
+            commit_hash: output
+                .lines()
+                .find_map(|line| line.strip_prefix("commit-hash: "))
+                .filter(|value| !value.is_empty() && *value != "unknown")
+                .map(str::to_owned),
         })
     }
 
     pub(super) fn query_cfg(
         target: &str,
         error_kind: ToolErrorKind,
-    ) -> Result<Vec<CfgValue>, CargoFailure> {
+        rustc: &RustcInfo,
+    ) -> Result<TargetCfgFacts, CargoFailure> {
         let output = Self::rustc_command()
             .arg("--print")
             .arg("cfg")
@@ -196,18 +187,14 @@ impl TargetConfiguration {
             )
             .with_detail(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
-        let mut cfg_values = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(Self::parse_cfg_value)
-            .collect::<Vec<_>>();
-        cfg_values.retain(|value| !UNMODELED_CFG_NAMES.contains(&value.name()));
-        cfg_values.extend(
-            UNMODELED_CFG_NAMES
-                .iter()
-                .map(|name| CfgValue::unknown(*name)),
-        );
-        cfg_values.sort();
-        Ok(cfg_values)
+        CfgProbe::interpret(rustc, target, &output.stdout).map_err(|detail| {
+            match t!(name: "cargo.target_cfg_query_error", args: { target: target }) {
+                Ok(message) => {
+                    CargoError::from_localized(error_kind, message).with_detail(detail.to_owned())
+                }
+                Err(render_error) => CargoFailure::Render(render_error),
+            }
+        })
     }
 
     fn cargo_config_target(current_directory: &Path) -> Result<Option<String>, CargoFailure> {
@@ -282,20 +269,6 @@ impl TargetConfiguration {
             .transpose()
     }
 
-    fn parse_cfg_value(line: &str) -> Option<CfgValue> {
-        if let Some((name, value)) = line.split_once('=') {
-            let value = value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .unwrap_or(value);
-            Some(CfgValue::new(name, Some(value.to_owned())))
-        } else if !line.is_empty() {
-            Some(CfgValue::new(line, None))
-        } else {
-            None
-        }
-    }
-
     fn rustc_command() -> Command {
         match env::var_os("RUSTC") {
             Some(rustc) => Command::new(rustc),
@@ -314,9 +287,13 @@ mod tests {
     #[test]
     fn parses_host_release_and_channel_from_one_rustc_query() {
         let info = TargetConfiguration::parse_rustc_info(
-            "rustc 1.100.1\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\n",
+            "rustc 1.100.1\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\n",
         )
         .unwrap();
+        assert_eq!(
+            info.commit_hash.as_deref(),
+            Some("20ddd01716a87c0fcf06ae4752d85a4abc15bcdf")
+        );
         assert_eq!(info.host, "x86_64-unknown-linux-gnu");
         assert_eq!(info.version, [1, 100, 1]);
         assert_eq!(info.channel, "stable");
@@ -334,16 +311,25 @@ mod tests {
     #[test]
     fn keeps_profile_and_target_flag_cfgs_unknown_without_a_cargo_unit() {
         let rustc = TargetConfiguration::rustc_info().expect("rustc info");
-        let values = TargetConfiguration::query_cfg(&rustc.host, ToolErrorKind::CargoMetadata)
-            .expect("target cfg");
-        let context = CfgContext::new(&values, None);
+        let values =
+            TargetConfiguration::query_cfg(&rustc.host, ToolErrorKind::CargoMetadata, &rustc)
+                .expect("target cfg");
+        let context = CfgContext::from_target_facts(&values, None);
         let evaluator = CfgEvaluator::new(&context);
 
         for predicate in [
             "debug_assertions",
             "panic = \"unwind\"",
             "target_feature = \"sse2\"",
-            "target_has_atomic = \"64\"",
+            "target_has_atomic",
+            "target_has_atomic_load_store = \"ptr\"",
+            "target_has_atomic_equal_alignment = \"ptr\"",
+            "target_thread_local",
+            "target_has_threads",
+            "target_object_format = \"elf\"",
+            "test",
+            "proc_macro",
+            "feature = \"arc\"",
         ] {
             let expression = CfgExpression::parse(predicate).expect("cfg predicate");
             assert_eq!(
@@ -352,5 +338,48 @@ mod tests {
                 "{predicate}"
             );
         }
+    }
+
+    #[test]
+    fn reads_atomic_and_alignment_widths_independently_without_target_libraries() {
+        let rustc = TargetConfiguration::rustc_info().unwrap();
+        let query = |target| {
+            TargetConfiguration::query_cfg(target, ToolErrorKind::CargoMetadata, &rustc).unwrap()
+        };
+        let linux = query("x86_64-unknown-linux-gnu");
+        let thumb = query("thumbv6m-none-eabi");
+        let i686 = query("i686-unknown-linux-gnu");
+        let wasm = query("wasm32-unknown-emscripten");
+        let cas = "target_has_atomic";
+        let align = "target_has_atomic_primitive_alignment";
+        if rustc.channel != "stable" || !([1, 91, 0]..[1, 101, 0]).contains(&rustc.version) {
+            assert_eq!(linux.evaluate(cas, Some("ptr")), CfgDecision::Unknown);
+            assert_eq!(thumb.evaluate(cas, Some("ptr")), CfgDecision::Unknown);
+            return;
+        }
+        assert_eq!(linux.evaluate(cas, Some("ptr")), CfgDecision::True);
+        assert_eq!(thumb.evaluate(cas, Some("ptr")), CfgDecision::False);
+        assert_eq!(thumb.evaluate("target_env", Some("")), CfgDecision::True);
+        assert_eq!(
+            thumb.evaluate("target_family", Some("unix")),
+            CfgDecision::False
+        );
+        assert_eq!(i686.evaluate(cas, Some("64")), CfgDecision::True);
+        if rustc.version >= [1, 100, 0] {
+            assert_eq!(linux.evaluate(align, Some("ptr")), CfgDecision::True);
+            assert_eq!(thumb.evaluate(align, Some("ptr")), CfgDecision::True);
+            assert_eq!(i686.evaluate(align, Some("64")), CfgDecision::False);
+        } else {
+            assert_eq!(i686.evaluate(align, Some("64")), CfgDecision::Unknown);
+        }
+        assert_eq!(
+            wasm.evaluate("target_family", Some("unix")),
+            CfgDecision::True
+        );
+        assert_eq!(
+            wasm.evaluate("target_family", Some("wasm")),
+            CfgDecision::True
+        );
+        assert_eq!(wasm.evaluate("unix", None), CfgDecision::True);
     }
 }

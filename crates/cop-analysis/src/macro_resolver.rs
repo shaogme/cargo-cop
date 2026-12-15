@@ -7,7 +7,7 @@ pub(crate) use self::index::{MacroResolverCatalog, MacroResolverIndex};
 
 use std::collections::BTreeSet;
 
-use cop_cargo::{CargoDependency, TargetContext, WorkspaceDependencyProvider};
+use cop_cargo::TargetContext;
 use cop_syntax::AstNodeId;
 
 use crate::{
@@ -18,15 +18,6 @@ use crate::{
 };
 
 pub(crate) struct MacroResolver;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WorkspaceMacroDependency {
-    pub(crate) dependency: CargoDependency,
-    pub(crate) provider: WorkspaceDependencyProvider,
-    pub(crate) target_condition: CfgDecision,
-    pub(crate) provider_compilation_unit_id: Option<String>,
-    pub(crate) has_compilation_plan: bool,
-}
 
 impl MacroResolver {
     pub(crate) fn profile_bindings(

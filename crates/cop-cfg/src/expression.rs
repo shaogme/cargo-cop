@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::CfgDecision;
+use crate::{CfgDecision, CfgValue};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CfgExpression {
@@ -69,6 +69,29 @@ impl CfgExpression {
     pub fn parse_predicate_at(source: &str, absolute_offset: usize) -> Result<Self, CfgParseError> {
         let leading = source.len() - source.trim_start().len();
         Self::parse_expression_at(source.trim(), absolute_offset + leading)
+    }
+
+    /// Parse a single rustc --print cfg line without accepting source-only
+    /// constructs (comments, wrappers, compound predicates or trailing tokens).
+    pub fn parse_rustc_atom(source: &str) -> Result<CfgValue, CfgParseError> {
+        let mut parser = ExpressionParser {
+            source,
+            cursor: 0,
+            base_offset: 0,
+        };
+        let name = parser.parse_identifier()?;
+        let value = if parser.consume(b'=') {
+            if source.as_bytes().get(parser.cursor) != Some(&b'"') {
+                return Err(parser.error());
+            }
+            Some(parser.parse_string()?)
+        } else {
+            None
+        };
+        if parser.cursor != source.len() {
+            return Err(parser.error());
+        }
+        Ok(CfgValue::new(name, value))
     }
 
     fn parse_expression_at(expression: &str, base_offset: usize) -> Result<Self, CfgParseError> {

@@ -153,12 +153,22 @@ struct MetadataDto {
 }
 
 #[derive(Deserialize)]
+struct ResolutionTargetDto {
+    name: String,
+    kind: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct ResolutionPackageDto {
     id: String,
     name: String,
     version: String,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    manifest_path: Option<PathBuf>,
+    #[serde(default)]
+    targets: Vec<ResolutionTargetDto>,
     #[serde(default)]
     dependencies: Vec<DependencyDto>,
 }
@@ -199,6 +209,7 @@ struct ResolutionMetadataDto {
 
 struct ResolvedDependency {
     declaration: DependencyDto,
+    rust_name: String,
     identity: ResolvedPackageIdentity,
     features: Option<Vec<String>>,
 }
@@ -276,6 +287,12 @@ impl CargoPackage {
         &self.manifest_path
     }
 
+    pub(crate) fn has_proc_macro(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|target| target.kind.iter().any(|kind| kind == "proc-macro"))
+    }
+
     pub(crate) fn library_crate_name(&self) -> Option<&str> {
         self.library_crate_name.as_deref()
     }
@@ -303,9 +320,8 @@ impl CargoPackage {
         workspace_packages: &[&CargoPackage],
         selected_package_ids: &BTreeSet<String>,
     ) {
-        let mut dependencies = self.dependencies.clone();
-        dependencies.resolve_workspace_providers(workspace_packages, selected_package_ids);
-        self.dependencies = dependencies;
+        self.dependencies
+            .resolve_workspace_providers(workspace_packages, selected_package_ids);
     }
 }
 
@@ -493,12 +509,14 @@ impl CargoProjectLoader {
             if let Some(resolved) = resolved_dependencies.get(&package.id) {
                 for ResolvedDependency {
                     declaration,
+                    rust_name,
                     identity,
                     features,
                 } in resolved
                 {
                     package.dependencies.attach_resolved_package(
                         declaration,
+                        rust_name,
                         identity.clone(),
                         features.clone(),
                     );
@@ -576,21 +594,13 @@ impl CargoProjectLoader {
         let Some(resolve) = metadata.resolve.as_ref() else {
             return BTreeMap::new();
         };
-        let package_identities = metadata
-            .packages
-            .iter()
-            .map(|package| {
-                (
-                    package.id.clone(),
-                    ResolvedPackageIdentity::new(
-                        package.id.clone(),
-                        package.name.clone(),
-                        package.version.clone(),
-                        package.source.clone(),
-                    ),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
+        let mut packages_by_id = BTreeMap::new();
+        for package in &metadata.packages {
+            packages_by_id
+                .entry(package.id.as_str())
+                .and_modify(|value| *value = None)
+                .or_insert(Some(package));
+        }
         let mut features_by_package = BTreeMap::new();
         for node in &resolve.nodes {
             features_by_package
@@ -600,6 +610,9 @@ impl CargoProjectLoader {
         }
         let mut resolved = BTreeMap::new();
         for package in &metadata.packages {
+            if !matches!(packages_by_id.get(package.id.as_str()), Some(Some(_))) {
+                continue;
+            }
             let node_candidates = resolve
                 .nodes
                 .iter()
@@ -613,9 +626,12 @@ impl CargoProjectLoader {
                 let candidate_edges = node
                     .dependencies
                     .iter()
-                    .filter(|edge| Self::edge_matches(declaration, edge))
+                    .filter_map(|edge| {
+                        let provider = packages_by_id.get(edge.pkg.as_str()).copied().flatten()?;
+                        Self::edge_matches(declaration, edge, provider).then_some((edge, provider))
+                    })
                     .collect::<Vec<_>>();
-                let [edge] = candidate_edges.as_slice() else {
+                let [(edge, provider)] = candidate_edges.as_slice() else {
                     continue;
                 };
                 let declaration_matches = package
@@ -626,15 +642,15 @@ impl CargoProjectLoader {
                 if declaration_matches != 1 {
                     continue;
                 }
-                let Some(identity) = package_identities.get(&edge.pkg) else {
-                    continue;
-                };
-                if identity.name() != declaration.name() {
-                    continue;
-                }
                 dependencies.push(ResolvedDependency {
                     declaration: declaration.clone(),
-                    identity: identity.clone(),
+                    rust_name: edge.name.clone(),
+                    identity: ResolvedPackageIdentity::new(
+                        provider.id.clone(),
+                        provider.name.clone(),
+                        provider.version.clone(),
+                        provider.source.clone(),
+                    ),
                     features: features_by_package
                         .get(edge.pkg.as_str())
                         .cloned()
@@ -646,18 +662,64 @@ impl CargoProjectLoader {
         resolved
     }
 
-    fn edge_matches(declaration: &DependencyDto, edge: &ResolveDependencyDto) -> bool {
-        let dependency_key = declaration.rename().unwrap_or_else(|| declaration.name());
-        let normalized_dependency_key = dependency_key.replace('-', "_");
-        let normalized_package_name = declaration.name().replace('-', "_");
-        (edge.name == dependency_key
-            || edge.name == declaration.name()
-            || edge.name == normalized_dependency_key
-            || edge.name == normalized_package_name)
-            && edge.kinds.iter().any(|kind| {
+    fn edge_matches(
+        declaration: &DependencyDto,
+        edge: &ResolveDependencyDto,
+        provider: &ResolutionPackageDto,
+    ) -> bool {
+        if provider.name != declaration.name()
+            || !edge.kinds.iter().any(|kind| {
                 kind.kind.as_deref().unwrap_or("normal") == declaration.kind().unwrap_or("normal")
                     && kind.target.as_deref() == declaration.target()
             })
+        {
+            return false;
+        }
+        if let Some(source) = declaration.source() {
+            let Some(resolved) = provider.source.as_deref() else {
+                return false;
+            };
+            if source != resolved
+                && !(source.starts_with("git+")
+                    && resolved
+                        .split_once('#')
+                        .is_some_and(|(url, _)| url == source))
+            {
+                return false;
+            }
+        }
+        if let Some(path) = declaration.path() {
+            let Some(root) = provider.manifest_path.as_deref().and_then(Path::parent) else {
+                return false;
+            };
+            if provider.source.is_some()
+                || !path
+                    .canonicalize()
+                    .ok()
+                    .zip(root.canonicalize().ok())
+                    .is_some_and(|(declared, resolved)| declared == resolved)
+            {
+                return false;
+            }
+        }
+        // An explicit alias wins even when the package has a custom lib name.
+        // A same-named package cannot stand in for a missing or different alias.
+        if let Some(rename) = declaration.rename() {
+            return edge.name == rename.replace('-', "_");
+        }
+        let mut libraries = provider.targets.iter().filter(|target| {
+            target
+                .kind
+                .iter()
+                .any(|kind| matches!(kind.as_str(), "lib" | "proc-macro" | "rlib" | "dylib"))
+        });
+        match (libraries.next(), libraries.next()) {
+            (Some(library), None) => library.name == edge.name,
+            (None, None) if provider.targets.is_empty() => {
+                edge.name == declaration.name().replace('-', "_")
+            }
+            _ => false,
+        }
     }
 
     fn same_resolve_declaration(left: &DependencyDto, right: &DependencyDto) -> bool {
@@ -1046,11 +1108,12 @@ fn resolved_edges_keep_package_source_and_target_identity() {
         DependencyIndex::from_metadata(base.packages.into_iter().next().unwrap().dependencies);
     for ResolvedDependency {
         declaration,
+        rust_name,
         identity,
         features,
     } in dependencies
     {
-        index.attach_resolved_package(declaration, identity.clone(), features.clone());
+        index.attach_resolved_package(declaration, rust_name, identity.clone(), features.clone());
     }
 
     let json = index.find_rust_name("json");
@@ -1136,4 +1199,73 @@ fn ambiguous_resolve_edges_do_not_guess_a_package() {
 
     let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
     assert!(resolved["root 0.1.0 (path+file:///workspace)"].is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn resolution_requires_the_alias_source_and_matching_kind_target_pair() {
+    for mismatch in ["missing", "alias", "source", "pair", "duplicate_id"] {
+        let mut metadata = resolved_metadata();
+        let id = metadata.packages[0].id.clone();
+        let node = &mut metadata.resolve.as_mut().unwrap().nodes[0];
+        match mismatch {
+            "missing" => metadata.resolve = None,
+            "alias" => node.dependencies[0].name = "serde_json".to_owned(),
+            "source" => {
+                metadata.packages[0].dependencies[0].source =
+                    Some("git+https://example.invalid/serde_json".to_owned());
+            }
+            "pair" => {
+                node.dependencies[0].kinds = vec![
+                    ResolveDependencyKindDto {
+                        kind: None,
+                        target: Some("cfg(unix)".to_owned()),
+                    },
+                    ResolveDependencyKindDto {
+                        kind: Some("dev".to_owned()),
+                        target: None,
+                    },
+                ];
+            }
+            "duplicate_id" => metadata.packages[2].id = metadata.packages[1].id.clone(),
+            _ => unreachable!(),
+        }
+        let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
+        assert!(
+            resolved
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .all(|edge| edge.declaration.name() != "serde_json"),
+            "{mismatch}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn filtered_resolve_is_only_identity_evidence_for_the_remaining_declaration() {
+    let mut metadata = resolved_metadata();
+    let id = metadata.packages[0].id.clone();
+    metadata.resolve.as_mut().unwrap().nodes[0]
+        .dependencies
+        .pop();
+    let mut index = DependencyIndex::from_metadata(metadata.packages[0].dependencies.clone());
+    let resolved = CargoProjectLoader::resolved_dependencies_from_metadata(metadata);
+    for edge in &resolved[&id] {
+        index.attach_resolved_package(
+            &edge.declaration,
+            &edge.rust_name,
+            edge.identity.clone(),
+            edge.features.clone(),
+        );
+    }
+    let declarations = index.find_rust_name("log");
+    assert_eq!(declarations.len(), 2);
+    for declaration in declarations {
+        assert_eq!(
+            declaration.resolved_package().is_some(),
+            declaration.target_condition() == Some("cfg(unix)")
+        );
+    }
 }

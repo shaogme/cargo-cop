@@ -284,11 +284,11 @@ impl MacroPathResolver {
             .iter()
             .map(|dependency| {
                 let source = dependency
-                    .dependency
+                    .dependency()
                     .resolved_package()
                     .and_then(|identity| identity.source())
-                    .or_else(|| dependency.dependency.source());
-                (dependency.dependency.package_name(), source)
+                    .or_else(|| dependency.dependency().source());
+                (dependency.dependency().package_name(), source)
             });
         Self::third_party_dependency_for_unknown_identity(
             has_unique_identity,

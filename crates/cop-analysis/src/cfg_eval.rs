@@ -75,12 +75,6 @@ impl<'a> CfgEvaluator<'a> {
         SharedCfgEvaluator::new(&context).evaluate_expression(expression)
     }
 
-    pub(crate) fn normalized_condition(&self, condition: &str) -> String {
-        CfgExpression::parse(condition)
-            .map(|expression| expression.normalized())
-            .unwrap_or_else(|_| condition.trim().to_owned())
-    }
-
     pub(crate) fn evaluate_attributes(
         &self,
         attributes: &[Attribute],
@@ -101,18 +95,6 @@ impl<'a> CfgEvaluator<'a> {
             self.apply_attribute(attribute.meta(), &mut context);
         }
         effects
-    }
-
-    pub(crate) fn dependency_condition(&self, condition: &str) -> CfgDecision {
-        let condition = condition.trim();
-        if !condition.starts_with("cfg(") {
-            return if condition == self.target.target_triple() {
-                CfgDecision::True
-            } else {
-                CfgDecision::False
-            };
-        }
-        self.evaluate_condition(condition)
     }
 
     fn apply_attribute(&self, meta: &AttributeMeta, context: &mut AttributeParseContext<'_>) {
@@ -249,17 +231,7 @@ impl<'a> CfgEvaluator<'a> {
     }
 
     fn cfg_context(&self) -> CfgContext<'_> {
-        CfgContext::new(
-            self.target.cfg_values(),
-            Some(self.target.features().enabled()),
-        )
-        .with_test(Some(self.target.cfg_test()))
-        .with_proc_macro(Some(
-            self.target
-                .crate_types()
-                .iter()
-                .any(|kind| kind == "proc-macro"),
-        ))
+        self.target.source_cfg_context()
     }
 
     fn evaluate_cfg_condition(&self, condition: &CfgCondition) -> CfgDecision {

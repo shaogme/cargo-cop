@@ -21,16 +21,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cop_cargo::{DependencyKind, SelectedPackage};
+use cop_cargo::SelectedPackage;
 
 use cop_model::SourceSpan;
 use cop_syntax::{ForeignItemSyntaxKind, ItemSyntaxKind, SyntaxNode, SyntaxNodeKind};
 
-use crate::{
-    cfg_eval::{CfgDecision, CfgEvaluator},
-    module_graph::ModuleNode,
-    use_leaf::UseLeaf,
-};
+use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, use_leaf::UseLeaf};
 use prelude::{PreludeConfig, PreludeProvider};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -677,45 +673,22 @@ impl SymbolIndexBuilder {
 
     fn add_extern_prelude_crates(&mut self, package: &SelectedPackage, modules: &[ModuleNode]) {
         for (context_index, target) in package.targets().iter().enumerate() {
-            let evaluator = CfgEvaluator::new(target);
-            let build_script = target.kind().iter().any(|kind| kind == "custom-build");
             let crates = self
                 .index
                 .extern_prelude_crates_mut()
                 .entry(context_index)
                 .or_default();
-            for dependency in package.dependencies().dependencies() {
-                let dependency_kind_is_active = match dependency.kind() {
-                    DependencyKind::Normal => !build_script,
-                    DependencyKind::Build => build_script,
-                    DependencyKind::Development => target.is_development_target(),
-                    DependencyKind::Other(_) => false,
-                };
-                if !dependency_kind_is_active
-                    || (dependency.is_optional()
-                        && !target
-                            .features()
-                            .activated_dependencies()
-                            .contains(dependency.dependency_key()))
-                {
-                    continue;
+            if target.edition() != "2015" {
+                for edge in target.dependency_edges() {
+                    if edge.availability() == CfgDecision::True {
+                        crates.insert(edge.rust_name().to_owned());
+                    }
                 }
-                if dependency.target_condition().is_some_and(|condition| {
-                    evaluator.dependency_condition(condition) != CfgDecision::True
-                }) {
-                    continue;
-                }
-                if target.edition() != "2015" {
-                    crates.insert(dependency.rust_name().to_owned());
-                }
-            }
-            let package_library_is_linked = target
-                .kind()
-                .iter()
-                .any(|kind| matches!(kind.as_str(), "bin" | "example" | "test" | "bench"));
-            if package_library_is_linked {
-                if let Some(crate_name) = target.library_crate_name() {
-                    crates.insert(crate_name.to_owned());
+                // An unknown alternative can change what an otherwise active name binds.
+                for edge in target.dependency_edges() {
+                    if edge.availability() == CfgDecision::Unknown {
+                        crates.remove(edge.rust_name());
+                    }
                 }
             }
             crates.insert("core".to_owned());

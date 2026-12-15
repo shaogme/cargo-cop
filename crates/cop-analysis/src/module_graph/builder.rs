@@ -9,7 +9,8 @@ use std::{
 };
 
 use cop_cargo::{
-    ResolvedPackageIdentity, SelectedPackage, TargetContext, WorkspaceCompilationPlan,
+    CompilationDependencyEdge, ResolvedPackageIdentity, SelectedPackage, TargetContext,
+    WorkspaceCompilationPlan,
 };
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity};
@@ -17,7 +18,7 @@ use cop_syntax::{
     ItemSyntaxKind, ParseOptions, ParseOutput, RustParser, SourceFile, SyntaxNode, SyntaxNodeKind,
 };
 
-use self::dependencies::DependencyContext;
+use self::dependencies::DependencyCollector;
 use super::{
     issue_reporter::GraphIssueReporter,
     lint_attributes::LintAttributeCollector,
@@ -29,7 +30,7 @@ use super::{
 };
 use crate::{
     cfg_eval::CfgDecision,
-    macro_resolver::{MacroResolver, MacroResolverCatalog, WorkspaceMacroDependency},
+    macro_resolver::{MacroResolver, MacroResolverCatalog},
     ConfiguredAst, ResolvedMacroInput, WorkspaceMacroCatalog,
 };
 
@@ -41,7 +42,7 @@ pub(super) struct GraphBuilder<'a> {
     nodes: Vec<ModuleNode>,
     issues: GraphIssueReporter<'a>,
     macro_dependency_identities: BTreeMap<String, ResolvedPackageIdentity>,
-    workspace_macro_dependencies: BTreeMap<String, Vec<WorkspaceMacroDependency>>,
+    workspace_macro_dependencies: BTreeMap<String, Vec<CompilationDependencyEdge>>,
     parsed: BTreeMap<PathBuf, Arc<ParseOutput>>,
     configured: BTreeMap<usize, ConfiguredAst>,
     active_files: BTreeSet<PathBuf>,
@@ -57,23 +58,32 @@ impl<'a> GraphBuilder<'a> {
         workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
         compilation_plan: Option<&'a WorkspaceCompilationPlan>,
     ) -> Result<(Vec<ModuleNode>, Vec<Diagnostic>), RenderError> {
-        let dependency_context = DependencyContext::new(package, target, compilation_plan);
-        Self {
+        let dependencies = DependencyCollector::collect(package, target, compilation_plan)?;
+        let mut diagnostics = dependencies.diagnostics;
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity() == Severity::Error)
+        {
+            return Ok((Vec::new(), diagnostics));
+        }
+        let (nodes, issues) = Self {
             package,
             target,
             workspace_macro_catalog,
             context_index,
             nodes: Vec::new(),
             issues: GraphIssueReporter::new(package, target),
-            macro_dependency_identities: dependency_context.macro_dependency_identities().clone(),
-            workspace_macro_dependencies: dependency_context.workspace_macro_dependencies().clone(),
+            macro_dependency_identities: dependencies.identities,
+            workspace_macro_dependencies: dependencies.candidates,
             parsed: BTreeMap::new(),
             configured: BTreeMap::new(),
             active_files: BTreeSet::new(),
             visited_declarations: BTreeSet::new(),
             source_instances: BTreeMap::new(),
         }
-        .build()
+        .build()?;
+        diagnostics.extend(issues);
+        Ok((nodes, diagnostics))
     }
 
     fn build(mut self) -> Result<(Vec<ModuleNode>, Vec<Diagnostic>), RenderError> {

@@ -65,7 +65,7 @@ severity = "error"
 | `[scan].target_triples` | 非空且不重复的字符串数组 | 未设置 | 一个或多个 target triple；`"host"` 表示 host triple。空数组和空字符串无效。重复的 CLI `--target` 会整体替代此列表。 |
 | `[scan].features` | 非空且不重复的字符串数组 | `[]` | 为所选根 package 请求启用的 features。若提供命令行 `--features`，命令行列表会替代此列表。 |
 | `[scan].default_features` | 布尔值 | `true` | 是否启用所选根 package 的 `default` feature。命令行 `--no-default-features` 可以将其关闭。 |
-| `[[cfg]]` | 表数组 | `[]` | 为 `cfg!`、`#[cfg]`、`cfg_attr` 和 target-specific dependency 提供自定义 cfg 值。每项支持 `package`、`target`、`name` 和可选 `value`。 |
+| `[[cfg]]` | 表数组 | `[]` | 只为源码中的 `cfg!`、`#[cfg]` 和 `cfg_attr` 提供自定义 cfg 值。每项支持 `package`、`target`、`name` 和可选 `value`。 |
 | `[rules.<ID>].enabled` | 布尔值 | `true` | 是否运行该规则。命令行 `--disable-rule <ID>` 可将其关闭。 |
 | `[rules.<ID>].severity` | `"warning"` 或 `"error"` | `"error"` | 该规则诊断的级别。命令行 `--severity ID=LEVEL` 优先。 |
 
@@ -107,7 +107,18 @@ Feature 请求根据 Cargo metadata 中的 feature 定义和依赖声明解析�
 
 `--all-features` 仅有命令行选项，没有对应 TOML 字段。需要在某次运行启用全部 features 时使用该选项。
 
+与旧版不同，`[[cfg]]` 与 `--cfg` 不再选择 Cargo 依赖。例如，设置 `custom_link` 可启用源码中的 `#[cfg(custom_link)]`，但不能证明 Cargo 已选择 `[target.'cfg(custom_link)'.dependencies]`。扫描器不会将这些覆盖项传给 rustc。清单条件只依据已核实的平台事实；若需随 feature 选择依赖，请使用可选依赖与 Cargo features。
+
 `[[cfg]]` 的 `name` 表示 cfg flag 或 key，`value` 表示可选的字符串值。`package` 和 `target` 可单独或同时指定；`target` 可填写 Cargo target 名或 target triple。未指定作用域时，该值应用于所有选中的 package/target。重复 `[[cfg]]` 条目可为同一个 key 配置多个值。CLI 可重复传入 `--cfg name` 或 `--cfg 'name="value"'`；CLI 中出现的 key 会替换该 key 的全部配置文件值，并作为全局值应用。未提供的自定义 cfg 保持 Unknown，产生 `unknown_cfg` warning 并使扫描状态为 `partial`。工具不会运行 build script 来发现自定义 cfg。
+
+### 内置 cfg 的证据边界
+
+每次扫描按目标查询 `rustc --print cfg --target …`。解析失败、输出损坏或关键字段缺失属于工具错误，不会改用 host。裸标记与带值的键独立判定；`target_env = ""` 是值，`target_family` 可以有多个值，也可以没有。
+
+- 对内置目标，稳定版 Rust 1.91 至 1.100 的 `target_has_atomic = "…"` 和 1.100 的 `target_has_atomic_primitive_alignment = "…"` 分别按各自的完整值集判定。即便某个集合为空，也能判定未命中的值为假。工具不从指针宽度、对齐或另一族的取值推断 CAS。
+- 自定义目标、设置了 `RUST_TARGET_PATH` 的环境、未验证的编译器版本及 nightly 不用默认 CPU 推断上述能力。裸 `target_has_atomic`、`target_has_atomic_load_store` 和 `target_thread_local` 保持 Unknown。
+- `feature`、`test`、`proc_macro` 属于源码编译单元。特性传播不完整时，已启用的特性仍可判真，其余不作假设。基线探针不转发项目 rustflags，不能借其默认值推断 `debug_assertions`、`panic` 或 `target_feature`。
+- `--cfg` 和 `[[cfg]]` 不允许覆盖编译器保留项或上述单元信息。工具或项目提供的 `miri`、`loom` 等仍可显式指定。
 
 ## 内置默认值
 

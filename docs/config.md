@@ -65,7 +65,7 @@ Use [`cargo cop --list-rules`](../README.md#command-line-options) or `cargo cop 
 | `[scan].target_triples` | array of unique non-empty strings | Unset | One or more target triples; `"host"` selects the host triple. Empty arrays and strings are invalid. Repeated CLI `--target` values replace this list. |
 | `[scan].features` | array of unique non-empty strings | `[]` | Features requested for selected root packages. CLI `--features` replaces this list when supplied. |
 | `[scan].default_features` | boolean | `true` | Whether selected root packages enable their `default` feature. CLI `--no-default-features` can turn this off. |
-| `[[cfg]]` | array of tables | `[]` | Custom cfg values shared by `cfg!`, `#[cfg]`, `cfg_attr`, and target-specific dependencies. Each entry accepts `package`, `target`, `name`, and optional `value`. |
+| `[[cfg]]` | array of tables | `[]` | Source-only cfg values for `cfg!`, `#[cfg]` and `cfg_attr`. Each entry accepts `package`, `target`, `name`, and optional `value`. |
 | `[rules.<ID>].enabled` | boolean | `true` | Whether the named rule runs. CLI `--disable-rule <ID>` can turn it off. |
 | `[rules.<ID>].severity` | `"warning"` or `"error"` | `"error"` | Severity assigned to diagnostics from the named rule. CLI `--severity ID=LEVEL` takes precedence. |
 
@@ -107,7 +107,18 @@ Feature requests are resolved using feature definitions and dependency declarati
 
 The CLI `--all-features` option is not a TOML field. Use it when all features should be enabled for a particular run.
 
+Unlike earlier versions, `[[cfg]]` and `--cfg` never choose Cargo dependencies. For example, setting `custom_link` enables `#[cfg(custom_link)]` in source, but does not prove that Cargo selected `[target.'cfg(custom_link)'.dependencies]`. The scanner does not forward these overrides to rustc. Only verified platform facts can prove a manifest predicate; use an optional dependency and Cargo features for feature selection.
+
 In `[[cfg]]`, `name` is the cfg flag or key and `value` is its optional string value. `package` and `target` can be set independently or together; `target` matches either the Cargo target name or target triple. An entry with no scope applies to every selected package/target. Repeated entries can provide multiple values for the same key. Repeat `--cfg name` or `--cfg 'name="value"'` on the CLI; each key provided on the command line replaces all configured values for that key and applies globally. An unprovided custom cfg remains Unknown, emits an `unknown_cfg` warning, and makes the scan status `partial`. The tool does not execute build scripts to discover custom cfg values.
+
+### Evidence for built-in cfg
+
+Each scan queries `rustc --print cfg --target …` by target. A failed probe, malformed output or a missing required field is a tool error, not a reason to fall back to the host. Flags and key/value predicates are distinct. An empty `target_env = ""` is a value; `target_family` may have multiple values or none.
+
+- For built-in targets the scanner treats the value sets of `target_has_atomic = "…"` (stable Rust 1.91 through 1.100) and `target_has_atomic_primitive_alignment = "…"` (stable 1.100) as independently complete. A missing value is false even when the set is empty. Pointer width and alignment are not evidence for compare-and-swap support.
+- For custom targets, environments with `RUST_TARGET_PATH`, unaudited compiler versions and nightly, the default CPU does not establish those capabilities. Bare `target_has_atomic`, `target_has_atomic_load_store` and `target_thread_local` stay Unknown.
+- Source `feature`, `test` and `proc_macro` come from the compilation unit. If feature propagation is incomplete, enabled features remain known but missing ones are uncertain. The probe does not forward project rustflags or use baseline defaults to decide `debug_assertions`, `panic` or `target_feature`.
+- Neither `--cfg` nor `[[cfg]]` can override reserved compiler or unit predicates. Tool and project names such as `miri` and `loom` can still be supplied explicitly.
 
 ## Built-in defaults
 

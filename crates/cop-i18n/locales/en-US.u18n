@@ -40,6 +40,7 @@ message rule.use_group_visibility.private = "private";
 message rule.cfg_inside_use_tree = "Do not nest cfg attributes inside braces of a use tree";
 message rule.no_pub_in_visibility = "Do not use explicit pub(in path) visibility";
 message analysis.cfg_dependency_unknown = "Could not statically determine the target condition for dependency {dependency}";
+message analysis.dependency_plan_mismatch = "The provided compilation plan does not match this target’s dependency declarations";
 message analysis.include_dynamic_input = "include! brings source code in at compile time, so the static module graph cannot determine its contents";
 message analysis.macro_generated_module = "The item macro {name} was not expanded and may generate a module declaration";
 message analysis.macro_definition_malformed = "The local macro_rules! definition has malformed matcher structure";
