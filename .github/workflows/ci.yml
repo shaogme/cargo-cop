@@ -38,3 +38,19 @@ jobs:
 
       - name: 运行 workspace 测试
         run: cargo test --workspace --locked
+
+  msrv:
+    name: 检查最低 Rust 版本
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装最低 Rust 工具链
+        uses: dtolnay/rust-toolchain@1.88.0
+
+      - name: 在最低 Rust 版本下检查 workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: 在最低 Rust 版本下验证诊断目录
+        run: cargo test --locked -p cop-i18n
