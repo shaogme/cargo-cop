@@ -5,13 +5,14 @@ use std::{
 
 use cop_syntax::{AstNodeId, ItemSyntaxKind, ParseOutput, SyntaxNode, SyntaxNodeKind};
 
-use crate::module_graph::ModuleNode;
+use crate::{module_graph::ModuleNode, use_leaf::UseLeaf};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct IndexedUse {
     pub(super) node_id: AstNodeId,
     pub(super) path: Option<Vec<String>>,
     pub(super) is_glob: bool,
+    pub(super) type_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,7 +41,6 @@ pub(super) struct ScopeMacroIndex {
     pub(super) root_shadows: BTreeMap<String, Vec<AstNodeId>>,
     pub(super) uses: BTreeMap<String, Vec<IndexedUse>>,
     pub(super) glob_uses: Vec<IndexedUse>,
-    pub(super) whole_uses: Vec<AstNodeId>,
     pub(super) macro_use_items: Vec<IndexedMacroUse>,
     pub(super) crate_imports: Vec<IndexedCrateImport>,
 }
@@ -195,50 +195,48 @@ impl MacroResolverIndex {
                         });
                     }
                 }
-                ItemSyntaxKind::Use if node.use_tree().is_none() => {
-                    entries.whole_uses.push(node.id());
-                }
                 _ => {}
             }
         }
-        if let Some(tree) = node.use_tree() {
-            let path = Self::use_path(output, node)
-                .map(|segments| segments.into_iter().map(str::to_owned).collect::<Vec<_>>());
-            let indexed = IndexedUse {
+        let Some(leaf) = UseLeaf::project(output, node) else {
+            return;
+        };
+        if leaf.is_glob() {
+            entries.glob_uses.push(IndexedUse {
                 node_id: node.id(),
-                path,
-                is_glob: tree.is_glob(),
-            };
-            if tree.is_glob() {
-                entries.glob_uses.push(indexed);
-            } else {
-                let import_name = tree.alias().map(str::to_owned).or_else(|| {
-                    indexed
-                        .path
-                        .as_ref()
-                        .and_then(|path| path.last().map(String::as_str).map(str::to_owned))
+                path: Some(leaf.into_path()),
+                is_glob: true,
+                type_only: false,
+            });
+        } else {
+            // A grouped `self` is a possible module prefix, never an unqualified macro.
+            let type_only = leaf.is_self_import();
+            if let Some((name, path)) = leaf.into_binding() {
+                entries
+                    .root_shadows
+                    .entry(name.clone())
+                    .or_default()
+                    .push(node.id());
+                entries.uses.entry(name).or_default().push(IndexedUse {
+                    node_id: node.id(),
+                    path: Some(path),
+                    is_glob: false,
+                    type_only,
                 });
-                let shadow_name = tree.alias().map(str::to_owned).or_else(|| {
-                    indexed.path.as_ref().and_then(|path| {
-                        if path.last().is_some_and(|segment| segment == "self") {
-                            path.get(path.len().saturating_sub(2)).cloned()
-                        } else {
-                            path.last().cloned()
-                        }
-                    })
-                });
-                if let Some(shadow_name) = shadow_name {
-                    entries
-                        .root_shadows
-                        .entry(shadow_name)
-                        .or_default()
-                        .push(node.id());
-                }
-                if let Some(import_name) = import_name {
-                    entries.uses.entry(import_name).or_default().push(indexed);
-                }
             }
         }
+    }
+
+    pub(super) fn named_macro_imports<'a>(
+        entries: &'a ScopeMacroIndex,
+        name: &str,
+    ) -> impl Iterator<Item = &'a IndexedUse> {
+        entries
+            .uses
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|usage| !usage.type_only)
     }
 
     pub(crate) fn macro_invocations(&self) -> &[AstNodeId] {
@@ -271,26 +269,79 @@ impl MacroResolverIndex {
         })
     }
 
-    fn use_path<'a>(output: &'a ParseOutput, node: &'a SyntaxNode) -> Option<Vec<&'a str>> {
-        let mut path_nodes = Vec::new();
-        let mut current = Some(node.id());
-        while let Some(id) = current {
-            let candidate = output.node(id)?;
-            if candidate.use_tree().is_some() {
-                path_nodes.push(candidate);
-            }
-            current = candidate.parent();
-        }
-        path_nodes.reverse();
-        let mut path = Vec::new();
-        for path_node in path_nodes {
-            let tree = path_node.use_tree()?;
-            path.extend(tree.path().iter().map(String::as_str));
-        }
-        Some(path)
-    }
-
     fn identifier_name(name: &str) -> &str {
         name.strip_prefix("r#").unwrap_or(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cop_syntax::{ParseOptions, RustParser, SourceFile, SyntaxNodeKind};
+
+    use super::{MacroResolverIndex, ScopeMacroIndex};
+
+    fn imports(text: &str) -> ScopeMacroIndex {
+        let output =
+            RustParser::parse(SourceFile::new("src/lib.rs", text), ParseOptions::default())
+                .expect("render parser diagnostics");
+        assert!(output.issues().is_empty(), "{text}");
+        let mut index = MacroResolverIndex::default();
+        for node in output.syntax_nodes() {
+            index.add_node(&output, node);
+        }
+        let root = output
+            .syntax_nodes()
+            .iter()
+            .find(|node| node.kind() == SyntaxNodeKind::Crate)
+            .expect("crate root");
+        index.scope(root.id()).expect("root scope").clone()
+    }
+
+    #[test]
+    fn grouped_and_direct_globs_index_the_same_path_but_no_named_candidates() {
+        for text in [
+            "use core::option::Option::*;",
+            "use core::option::Option::{*};",
+            "use core::{option::{Option::{{*}}}};",
+        ] {
+            let entries = imports(text);
+            assert!(entries.uses.is_empty());
+            assert!(entries.root_shadows.is_empty());
+            assert_eq!(entries.glob_uses.len(), 1);
+            assert_eq!(
+                entries.glob_uses[0].path.as_ref().expect("path"),
+                &["core", "option", "Option"]
+            );
+        }
+    }
+
+    #[test]
+    fn self_binds_a_prefix_but_is_not_a_bare_macro_candidate() {
+        let entries =
+            imports("pub use crate::{empty::{}, hidden as _, r#type::{self as Alias, *, call}};");
+        assert_eq!(
+            entries
+                .root_shadows
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["Alias", "call"]
+        );
+        assert_eq!(
+            entries.uses["Alias"][0].path.as_ref().expect("module path"),
+            &["crate", "r#type"]
+        );
+        assert_eq!(
+            entries.glob_uses[0].path.as_ref().expect("glob path"),
+            &["crate", "r#type"]
+        );
+        assert_eq!(
+            MacroResolverIndex::named_macro_imports(&entries, "Alias").count(),
+            0
+        );
+        assert_eq!(
+            MacroResolverIndex::named_macro_imports(&entries, "call").count(),
+            1
+        );
     }
 }

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     cfg_eval::CfgDecision,
-    macro_resolver::index::{IndexedMacroUseKind, IndexedUse, MacroResolverIndex},
+    macro_resolver::index::{IndexedMacroUseKind, MacroResolverIndex},
     ConfiguredAst,
 };
 
@@ -25,15 +25,8 @@ impl MacroImportResolver {
             let Some(entries) = context.index.scope(*scope) else {
                 continue;
             };
-            let mut uses = entries.uses.get(name).cloned().unwrap_or_default();
-            uses.extend(entries.glob_uses.iter().map(|usage| IndexedUse {
-                node_id: usage.node_id,
-                path: usage.path.clone(),
-                is_glob: true,
-            }));
-            if uses.is_empty() {
-                continue;
-            }
+            let uses =
+                MacroResolverIndex::named_macro_imports(entries, name).chain(&entries.glob_uses);
             let mut profiles = Vec::new();
             for usage in uses {
                 let decision = MacroAvailability::availability(context, usage.node_id);

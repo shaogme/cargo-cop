@@ -17,8 +17,7 @@ use super::{
     attributes::AttributeParser,
     expression::{SyntaxCollector, SyntaxRequest},
     items::Parser,
-    token_cursor::{SyntaxErrorKind, TokenCursor},
-    use_tree::{UseTreeInput, UseTreeParser},
+    token_cursor::TokenCursor,
 };
 
 use self::{
@@ -259,18 +258,8 @@ impl BlockParser {
                     cursor = start_index + 1;
                     continue;
                 }
-                Err(error) => {
-                    let issue_kind = if error.kind() == SyntaxErrorKind::UnclosedDelimiter {
-                        ParseIssueKind::UnclosedDelimiter
-                    } else {
-                        ParseIssueKind::UnexpectedToken
-                    };
-                    context.issues.push(AstFactory::parse_issue_with_boundary(
-                        issue_kind,
-                        error.bounds(),
-                        t!("syntax.unexpected_token"),
-                        error.kind() == SyntaxErrorKind::UnclosedDelimiter,
-                    ));
+                Err(issue) => {
+                    context.issues.push(issue);
                     cursor = Self::recover_statement(context.tokens, start_index, bounds.end);
                     continue;
                 }
@@ -288,10 +277,9 @@ impl BlockParser {
                 start..end,
                 attributes,
             );
-            let first = context.tokens[start_index].text(context.source);
-            let statement_kind = match parsed.form {
+            let statement_kind = match &parsed.form {
                 StatementForm::Let => StatementSyntaxKind::Let,
-                StatementForm::Use => StatementSyntaxKind::Use,
+                StatementForm::Use(_) => StatementSyntaxKind::Use,
                 StatementForm::Expression => StatementSyntaxKind::Expression {
                     has_semicolon: parsed.has_semicolon,
                     is_tail: parsed.is_tail,
@@ -302,7 +290,7 @@ impl BlockParser {
                 node_id,
                 SyntaxNodeData::Statement(statement_kind),
             );
-            if matches!(parsed.form, StatementForm::Let | StatementForm::Use)
+            if matches!(parsed.form, StatementForm::Let | StatementForm::Use(_))
                 && !parsed.has_semicolon
             {
                 let issue_offset = context.tokens.get(statement_end).map_or(end, Token::start);
@@ -327,23 +315,10 @@ impl BlockParser {
                     false,
                 ));
             }
-            if kind == SyntaxNodeKind::Statement && first == "use" {
-                let tree_end = if parsed.has_semicolon {
-                    statement_end - 1
-                } else {
-                    statement_end
-                };
-                UseTreeParser::parse(
-                    UseTreeInput {
-                        source: context.source,
-                        tokens: context.tokens,
-                        start: start_index + 1,
-                        limit: tree_end,
-                        parent: node_id,
-                    },
-                    context.ast_nodes,
-                    context.issues,
-                );
+            if let StatementForm::Use(tree) = parsed.form {
+                if parsed.has_semicolon {
+                    tree.publish(node_id, context.ast_nodes);
+                }
             } else {
                 if kind == SyntaxNodeKind::Statement && matches!(parsed.form, StatementForm::Let) {
                     if let Some(pattern) = parsed.pattern.clone() {

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     cfg_eval::CfgDecision,
-    macro_resolver::index::{IndexedMacroUseKind, IndexedUse},
+    macro_resolver::index::{IndexedMacroUseKind, IndexedUse, MacroResolverIndex},
     module_graph::ModuleNode,
 };
 
@@ -69,11 +69,8 @@ impl LocalMacroResolver {
             let Some(entries) = context.index.scope(*scope) else {
                 continue;
             };
-            let mut uses = entries.uses.get(name).cloned().unwrap_or_default();
-            uses.extend(entries.glob_uses.iter().cloned());
-            if uses.is_empty() {
-                continue;
-            }
+            let uses =
+                MacroResolverIndex::named_macro_imports(entries, name).chain(&entries.glob_uses);
             let mut candidates = Vec::new();
             let mut has_available_use = false;
             let mut has_external_candidate = false;
@@ -85,15 +82,15 @@ impl LocalMacroResolver {
                 has_available_use = true;
                 has_external_candidate |= ExternalMacroResolver::imported_candidate_is_external(
                     context,
-                    &usage,
+                    usage,
                     scope_chain,
                     name,
                 );
                 let resolve = || {
                     if usage.is_glob {
-                        Self::resolve_glob_use(context, &usage, name, 0, &mut BTreeSet::new())
+                        Self::resolve_glob_use(context, usage, name, 0, &mut BTreeSet::new())
                     } else {
-                        Self::resolve_use(context, &usage, 0, &mut BTreeSet::new())
+                        Self::resolve_use(context, usage, 0, &mut BTreeSet::new())
                     }
                 };
                 match availability {
@@ -253,42 +250,34 @@ impl LocalMacroResolver {
         let target_index = target_context.index;
         let entries = target_index.scope(target.scope_id())?;
         let mut candidates = Vec::new();
-        if let Some(uses) = entries.uses.get(terminal) {
-            for usage in uses {
-                let Some(node) = target_context.output.node(usage.node_id) else {
-                    continue;
-                };
-                if !MacroVisibility::is_reexport_accessible(
-                    context,
-                    target,
-                    target_context.output,
-                    node,
-                ) {
-                    continue;
-                }
-                match MacroAvailability::availability(target_context, usage.node_id) {
-                    CfgDecision::False => continue,
-                    CfgDecision::Unknown => {
-                        let mut candidate_visited = visited.clone();
-                        if let Some(binding) = Self::resolve_use(
-                            target_context,
-                            usage,
-                            depth + 1,
-                            &mut candidate_visited,
-                        ) {
-                            candidates.push(binding.with_uncertain_identity());
-                        }
+        for usage in MacroResolverIndex::named_macro_imports(entries, terminal) {
+            let Some(node) = target_context.output.node(usage.node_id) else {
+                continue;
+            };
+            if !MacroVisibility::is_reexport_accessible(
+                context,
+                target,
+                target_context.output,
+                node,
+            ) {
+                continue;
+            }
+            match MacroAvailability::availability(target_context, usage.node_id) {
+                CfgDecision::False => continue,
+                CfgDecision::Unknown => {
+                    let mut candidate_visited = visited.clone();
+                    if let Some(binding) =
+                        Self::resolve_use(target_context, usage, depth + 1, &mut candidate_visited)
+                    {
+                        candidates.push(binding.with_uncertain_identity());
                     }
-                    CfgDecision::True => {
-                        let mut candidate_visited = visited.clone();
-                        if let Some(binding) = Self::resolve_use(
-                            target_context,
-                            usage,
-                            depth + 1,
-                            &mut candidate_visited,
-                        ) {
-                            candidates.push(binding);
-                        }
+                }
+                CfgDecision::True => {
+                    let mut candidate_visited = visited.clone();
+                    if let Some(binding) =
+                        Self::resolve_use(target_context, usage, depth + 1, &mut candidate_visited)
+                    {
+                        candidates.push(binding);
                     }
                 }
             }

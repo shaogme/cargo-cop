@@ -165,10 +165,16 @@ pub enum StatementSyntaxKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UseTreeTail {
+    Group { braces: Range<usize> },
+    Name { alias: Option<String> },
+    Glob { star: Range<usize> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UseTreeSyntaxData {
     path: Vec<String>,
-    alias: Option<String>,
-    glob: bool,
+    tail: UseTreeTail,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -683,20 +689,40 @@ impl ItemSyntaxData {
 }
 
 impl UseTreeSyntaxData {
-    pub(crate) fn new(path: Vec<String>, alias: Option<String>, glob: bool) -> Self {
-        Self { path, alias, glob }
+    pub(crate) fn new(path: Vec<String>, tail: UseTreeTail) -> Self {
+        Self { path, tail }
     }
 
+    /// Only the segments spelled on this node. A leading `::` marks an absolute path.
     pub fn path(&self) -> &[String] {
         &self.path
     }
 
+    pub fn is_absolute(&self) -> bool {
+        self.path.first().is_some_and(|segment| segment == "::")
+    }
+
+    pub fn tail(&self) -> &UseTreeTail {
+        &self.tail
+    }
+
     pub fn alias(&self) -> Option<&str> {
-        self.alias.as_deref()
+        match &self.tail {
+            UseTreeTail::Name { alias } => alias.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn is_glob(&self) -> bool {
-        self.glob
+        matches!(self.tail, UseTreeTail::Glob { .. })
+    }
+
+    pub fn is_group(&self) -> bool {
+        matches!(self.tail, UseTreeTail::Group { .. })
+    }
+
+    pub fn is_import_leaf(&self) -> bool {
+        !self.is_group()
     }
 }
 

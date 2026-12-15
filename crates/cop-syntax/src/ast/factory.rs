@@ -231,12 +231,6 @@ impl AstFactory {
         }
     }
 
-    pub(crate) fn clear_ast_node_data(nodes: &mut [SyntaxNode], id: AstNodeId) {
-        if let Some(node) = nodes.get_mut(id.index()) {
-            node.set_data(None);
-        }
-    }
-
     pub(crate) fn set_ast_node_item_data(
         nodes: &mut [SyntaxNode],
         id: AstNodeId,
