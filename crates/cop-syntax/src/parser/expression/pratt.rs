@@ -123,7 +123,7 @@ impl PrattParser {
             if binding.left_power < min_binding_power {
                 break;
             }
-            cursor.consume();
+            cursor.consume_punctuation(&operator);
             let right = if binding.range && Self::is_expression_boundary(cursor) {
                 None
             } else {

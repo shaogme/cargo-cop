@@ -2351,6 +2351,132 @@ fn inherent_impls_reject_aliases_to_fundamental_wrappers() {
 }
 
 #[test]
+fn associated_constraints_collect_only_real_type_references() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("associated_constraints"));
+    let source = r#"
+pub struct Input;
+pub struct Output;
+pub struct Helper;
+pub trait Bound<T> {}
+pub trait Family {
+    type Out<T>;
+    type Other;
+}
+
+pub trait Use: Family<Out<Input>: Bound<Option<Output>> + Fn(&Helper) -> Input, Other = Output> {
+    type Error: Family<Out<Helper>: Bound<Self::Item>>;
+    type Item;
+}
+
+#[cfg(any())]
+pub trait Disabled: Family<Other: DisabledOnly = Output> {}
+"#;
+    fixture.write("src/lib.rs", source);
+    let snapshot = analyze_fixture(&fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let references = snapshot
+        .facts()
+        .references_for_module(module)
+        .collect::<Vec<_>>();
+    for (path, expected) in [
+        (
+            "Family<Out<Input>: Bound<Option<Output>> + Fn(&Helper) -> Input, Other = Output>",
+            1,
+        ),
+        ("Family<Out<Helper>: Bound<Self::Item>>", 1),
+        ("Bound<Option<Output>>", 1),
+        ("Option<Output>", 1),
+        ("Bound<Self::Item>", 1),
+        ("Self::Item", 1),
+        ("Fn", 1),
+        ("Input", 2),
+        ("Output", 2),
+        ("Helper", 2),
+    ] {
+        let matches = references
+            .iter()
+            .filter(|reference| {
+                reference.namespace() == PathNamespace::Type
+                    && reference.kind() == ReferenceKind::Path
+                    && &source[reference.bounds()] == path
+            })
+            .count();
+        assert_eq!(matches, expected, "{path}: {references:?}");
+    }
+    assert!(!references.iter().any(|reference| {
+        reference
+            .segments()
+            .iter()
+            .any(|name| matches!(name.as_str(), "Out" | "Other" | "DisabledOnly"))
+    }));
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        !output.stdout.contains("parser_coverage"),
+        "{}",
+        output.stdout
+    );
+    assert!(output.status <= 1, "{}", output.stdout);
+}
+
+#[test]
+fn associated_arguments_neither_bind_positional_parameters_nor_expose_their_owner() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("associated_owners"));
+    fixture.write(
+        "src/lib.rs",
+        r#"
+fn build() {
+    struct Owner;
+    struct Nested;
+    trait LocalTrait {}
+    trait Bound<T> {}
+    type Identity<T> = T;
+
+    impl LocalTrait for Identity<Owner, Item: Bound<Nested>> {}
+}
+"#,
+    );
+    let snapshot = analyze_fixture(&fixture);
+    let facts = snapshot.facts();
+    for (name, expected) in [("Owner", true), ("Nested", false)] {
+        let local = facts
+            .symbols()
+            .definitions()
+            .iter()
+            .find(|definition| definition.name() == name && definition.kind() == SymbolKind::Struct)
+            .expect("local definition");
+        assert_eq!(
+            facts.has_impl_for(local.definition_id(), None),
+            expected,
+            "{name}"
+        );
+    }
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "trait_impl_locality").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        !output
+            .stdout
+            .contains("Could not resolve the type ownership"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        !output.stdout.contains("parser_coverage"),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
 fn indexes_alias_owners_through_fundamental_wrappers_and_elided_lifetimes() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));

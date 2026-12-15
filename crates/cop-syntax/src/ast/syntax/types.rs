@@ -27,11 +27,16 @@ pub struct TraitBoundSyntax {
     lifetimes: Vec<String>,
     kind: TraitBoundKind,
     function_arguments: Option<FunctionTraitArgumentsSyntax>,
+    bounds: Range<usize>,
 }
 
 impl TypeSyntax {
     pub(crate) fn new(kind: TypeSyntaxKind, bounds: Range<usize>) -> Self {
         Self { kind, bounds }
+    }
+
+    pub(crate) fn into_kind(self) -> TypeSyntaxKind {
+        self.kind
     }
 
     pub fn kind(&self) -> &TypeSyntaxKind {
@@ -75,13 +80,20 @@ impl TraitBoundSyntax {
         lifetimes: Vec<String>,
         kind: TraitBoundKind,
         function_arguments: Option<FunctionTraitArgumentsSyntax>,
+        bounds: Range<usize>,
     ) -> Self {
         Self {
             maybe,
             lifetimes,
             kind,
             function_arguments,
+            bounds,
         }
+    }
+
+    /// Includes the binder, modifiers, and optional surrounding parentheses.
+    pub fn bounds(&self) -> Range<usize> {
+        self.bounds.clone()
     }
 
     pub fn is_maybe(&self) -> bool {
