@@ -4,6 +4,7 @@ mod compilation_plan;
 mod dependency_index;
 mod feature_resolver;
 mod metadata;
+mod platform;
 mod selection;
 
 pub use compilation_plan::{

@@ -7,9 +7,7 @@ use std::{
     str,
 };
 
-use cop_cfg::{
-    CfgContext, CfgDecision, CfgEvaluator, CfgExpression, CfgValue, ScopedCfgValue, TargetCfgFacts,
-};
+use cop_cfg::{CfgValue, ScopedCfgValue, TargetCfgFacts};
 use cop_model::ToolErrorKind;
 use toml::{from_str, Value};
 
@@ -51,33 +49,6 @@ impl TargetConfiguration {
         values.sort();
         values.dedup();
         values
-    }
-
-    pub(super) fn target_condition_decision(
-        condition: &str,
-        target_triple: &str,
-        facts: &TargetCfgFacts,
-        values: &[CfgValue],
-    ) -> Result<CfgDecision, CargoFailure> {
-        let condition = condition.trim();
-        if !condition.starts_with("cfg(") {
-            return Ok(if condition == target_triple {
-                CfgDecision::True
-            } else {
-                CfgDecision::False
-            });
-        }
-        let expression = CfgExpression::parse(condition).map_err(|_| {
-            match t!(
-                name: "cargo.target_cfg_invalid",
-                args: { condition: condition }
-            ) {
-                Ok(message) => CargoError::from_localized(ToolErrorKind::CargoMetadata, message),
-                Err(error) => CargoFailure::Render(error),
-            }
-        })?;
-        let context = CfgContext::from_target_facts(facts, None).with_overrides(values);
-        Ok(CfgEvaluator::new(&context).evaluate(&expression))
     }
 
     pub(super) fn resolve_target_triples(

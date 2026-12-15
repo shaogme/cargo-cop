@@ -585,7 +585,7 @@ fn malformed_builtin_cfg_predicate_reports_the_failing_source_position() {
 }
 
 #[test]
-fn scoped_custom_cfg_values_apply_to_target_specific_dependencies() {
+fn scoped_custom_cfg_values_are_not_proof_of_cargo_dependency_activation() {
     let fixture = Fixture::new();
     fixture.write(
         "Cargo.toml",
@@ -604,9 +604,12 @@ fn scoped_custom_cfg_values_apply_to_target_specific_dependencies() {
 
     let output = fixture.run(&["--format", "json", "--package", "app"]);
 
-    assert_eq!(output.status, 1, "{}", output.stdout);
-    assert!(output.has_rule("no_inline_qualified_path"));
-    assert!(!output.stdout.contains("\"analysis_issue\":\"unknown_cfg\""));
+    assert_eq!(output.status, 0, "{}", output.stdout);
+    assert!(!output.has_rule("no_inline_qualified_path"));
+    let report: Value = from_str(&output.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["analysis_issue"], "unknown_cfg");
+    assert_eq!(report["diagnostics"][0]["cfg_condition"], "custom_link");
+    assert!(report["diagnostics"][0]["path"].is_null());
 }
 
 #[test]

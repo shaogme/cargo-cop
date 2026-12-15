@@ -180,12 +180,12 @@ impl StandardPathResolver {
         if dependencies.is_empty()
             || dependencies
                 .iter()
-                .any(|edge| edge.target_condition != CfgDecision::True)
+                .any(|edge| edge.availability() != CfgDecision::True)
         {
             return CfgDecision::Unknown;
         }
         if dependencies.iter().any(|edge| {
-            edge.dependency
+            edge.dependency()
                 .features()
                 .iter()
                 .any(|value| value == feature)
@@ -193,7 +193,7 @@ impl StandardPathResolver {
             return CfgDecision::True;
         }
         if dependencies.iter().all(|edge| {
-            edge.dependency
+            edge.dependency()
                 .resolved_package_features()
                 .is_some_and(|features| features.iter().all(|value| value != feature))
         }) {

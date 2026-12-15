@@ -1,10 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    sync::Arc,
+};
 
-use cop_cfg::{CfgContext, CfgDecision, CfgEvaluator, CfgExpression};
+use cop_cfg::CfgDecision;
 
 use crate::{
-    CargoResolverSource, CargoResolverVersion, DependencyKind, SelectedPackage, TargetContext,
-    WorkspaceDependencyProvider,
+    platform::{DependencyPlatforms, PlatformCondition},
+    CargoDependency, CargoResolverSource, CargoResolverVersion, DependencyKind, SelectedPackage,
+    TargetContext, WorkspaceDependencyProvider,
 };
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -35,18 +40,17 @@ pub struct CompilationUnit {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CompilationDependencyEdge {
-    declaration_id: String,
-    dependency_key: String,
-    rust_name: String,
-    dependency_kind: DependencyKind,
-    provider: WorkspaceDependencyProvider,
+struct EdgeData {
+    dependency: CargoDependency,
     from: CompilationUnitId,
     to: Option<CompilationUnitId>,
-    target_condition: CfgDecision,
+    condition: PlatformCondition,
     dependency_kind_active: bool,
     optional_activated: bool,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompilationDependencyEdge(Arc<EdgeData>);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceCompilationPlan {
@@ -54,6 +58,7 @@ pub struct WorkspaceCompilationPlan {
     resolver_source: CargoResolverSource,
     units: Vec<CompilationUnit>,
     dependency_edges: Vec<CompilationDependencyEdge>,
+    edge_ranges: BTreeMap<String, Range<usize>>,
     topological_order: Option<Vec<CompilationUnitId>>,
 }
 
@@ -110,44 +115,60 @@ impl CompilationUnit {
 }
 
 impl CompilationDependencyEdge {
+    pub fn dependency(&self) -> &CargoDependency {
+        &self.0.dependency
+    }
+
     pub fn declaration_id(&self) -> &str {
-        &self.declaration_id
+        self.dependency().declaration_id()
     }
 
     pub fn dependency_key(&self) -> &str {
-        &self.dependency_key
+        self.dependency().dependency_key()
     }
 
     pub fn rust_name(&self) -> &str {
-        &self.rust_name
+        self.dependency().rust_name()
     }
 
     pub fn dependency_kind(&self) -> &DependencyKind {
-        &self.dependency_kind
+        self.dependency().kind()
     }
 
     pub fn provider(&self) -> &WorkspaceDependencyProvider {
-        &self.provider
+        self.dependency().workspace_provider()
     }
 
     pub fn from(&self) -> &CompilationUnitId {
-        &self.from
+        &self.0.from
     }
 
     pub fn to(&self) -> Option<&CompilationUnitId> {
-        self.to.as_ref()
+        self.0.to.as_ref()
+    }
+
+    pub fn condition_text(&self) -> Option<&str> {
+        self.0.condition.text.as_deref()
     }
 
     pub fn target_condition(&self) -> CfgDecision {
-        self.target_condition
+        self.0.condition.decision
     }
 
     pub fn is_dependency_kind_active(&self) -> bool {
-        self.dependency_kind_active
+        self.0.dependency_kind_active
     }
 
     pub fn is_optional_activated(&self) -> bool {
-        self.optional_activated
+        self.0.optional_activated
+    }
+
+    pub fn availability(&self) -> CfgDecision {
+        if self.is_dependency_kind_active() && self.is_optional_activated() {
+            self.target_condition()
+        } else {
+            CfgDecision::False
+        }
     }
 }
 
@@ -156,6 +177,7 @@ impl WorkspaceCompilationPlan {
         packages: &[SelectedPackage],
         resolver: CargoResolverVersion,
         resolver_source: CargoResolverSource,
+        platforms: &DependencyPlatforms,
     ) -> Self {
         let mut units = packages
             .iter()
@@ -186,99 +208,65 @@ impl WorkspaceCompilationPlan {
             .map(|package| (package.id(), package))
             .collect::<BTreeMap<_, _>>();
         let mut dependency_edges = Vec::new();
+        let mut edge_ranges = BTreeMap::new();
         for package in packages {
             for target in package.targets() {
                 let from = CompilationUnitId(target.compilation_unit_id().to_owned());
                 let build_script = target.kind().iter().any(|kind| kind == "custom-build");
-                for dependency in package.dependencies().dependencies() {
-                    let dependency_kind_active = match dependency.kind() {
-                        DependencyKind::Normal => !build_script,
-                        DependencyKind::Build => build_script,
-                        DependencyKind::Development => target.is_development_target(),
-                        DependencyKind::Other(_) => false,
-                    };
-                    let optional_activated = !dependency.is_optional()
-                        || target
-                            .features()
-                            .activated_dependencies()
-                            .contains(dependency.dependency_key());
-                    let target_condition = dependency
-                        .target_condition()
-                        .map_or(CfgDecision::True, |condition| {
-                            dependency_condition(target, condition)
-                        });
-                    let provider_id = match dependency.workspace_provider() {
-                        WorkspaceDependencyProvider::Selected { package_id }
-                            if dependency_kind_active
-                                && optional_activated
-                                && target_condition == CfgDecision::True =>
-                        {
-                            Some(package_id.as_str())
-                        }
-                        _ => None,
-                    };
-                    let to = provider_id.and_then(|package_id| {
-                        provider_library_unit(
-                            package_by_id.get(package_id).copied(),
-                            target.target_triple(),
-                            target.uses_host_target(),
-                            target.feature_context_ids(),
-                        )
-                    });
-                    dependency_edges.push(CompilationDependencyEdge {
-                        declaration_id: dependency.declaration_id().to_owned(),
-                        dependency_key: dependency.dependency_key().to_owned(),
-                        rust_name: dependency.rust_name().to_owned(),
-                        dependency_kind: dependency.kind().clone(),
-                        provider: dependency.workspace_provider().clone(),
-                        from: from.clone(),
-                        to,
-                        target_condition,
-                        dependency_kind_active,
-                        optional_activated,
-                    });
-                }
-                if target
+                let platform = platforms.get(target.target_triple());
+                let implicit = target
                     .kind()
                     .iter()
                     .any(|kind| matches!(kind.as_str(), "bin" | "example" | "test" | "bench"))
+                    .then(|| package.library_crate_name())
+                    .flatten()
+                    .map(|name| {
+                        CargoDependency::implicit_library_dependency(
+                            package.id(),
+                            package.name(),
+                            name,
+                        )
+                    });
+                let start = dependency_edges.len();
+                for dependency in package
+                    .dependencies()
+                    .dependencies()
+                    .iter()
+                    .chain(implicit.iter())
                 {
-                    if let Some(library_name) = package.library_crate_name() {
-                        let to = provider_library_unit(
-                            Some(package),
-                            target.target_triple(),
-                            target.uses_host_target(),
-                            target.feature_context_ids(),
-                        );
-                        dependency_edges.push(CompilationDependencyEdge {
-                            declaration_id: format!("implicit-library:{}", package.id()),
-                            dependency_key: library_name.to_owned(),
-                            rust_name: library_name.to_owned(),
-                            dependency_kind: DependencyKind::Normal,
-                            provider: WorkspaceDependencyProvider::Selected {
-                                package_id: package.id().to_owned(),
-                            },
-                            from,
-                            to,
-                            target_condition: CfgDecision::True,
-                            dependency_kind_active: true,
-                            optional_activated: true,
-                        });
+                    let dependency_kind_active = dependency
+                        .kind()
+                        .active_for(build_script, target.is_development_target());
+                    let optional_activated = dependency.optional_activated(target.features());
+                    let condition = platform.condition(dependency);
+                    let to = match dependency.workspace_provider() {
+                        WorkspaceDependencyProvider::Selected { package_id }
+                            if dependency_kind_active
+                                && optional_activated
+                                && condition.decision == CfgDecision::True =>
+                        {
+                            provider_library_unit(
+                                package_by_id.get(package_id.as_str()).copied(),
+                                target.target_triple(),
+                                target.uses_host_target(),
+                                target.feature_context_ids(),
+                            )
+                        }
+                        _ => None,
+                    };
+                    if let Some(index) = to.as_ref().and_then(|id| unit_indices.get(id)) {
+                        units[*index].provider_required = true;
                     }
+                    dependency_edges.push(CompilationDependencyEdge(Arc::new(EdgeData {
+                        dependency: dependency.clone(),
+                        from: from.clone(),
+                        to,
+                        condition,
+                        dependency_kind_active,
+                        optional_activated,
+                    })));
                 }
-            }
-        }
-        for edge in &dependency_edges {
-            if !edge.dependency_kind_active || !edge.optional_activated {
-                continue;
-            }
-            if edge.target_condition != CfgDecision::True {
-                continue;
-            }
-            if let Some(to) = edge.to() {
-                if let Some(index) = unit_indices.get(to) {
-                    units[*index].provider_required = true;
-                }
+                edge_ranges.insert(from.0, start..dependency_edges.len());
             }
         }
         let topological_order = topological_order(&units, &dependency_edges);
@@ -287,6 +275,7 @@ impl WorkspaceCompilationPlan {
             resolver_source,
             units,
             dependency_edges,
+            edge_ranges,
             topological_order,
         }
     }
@@ -305,6 +294,11 @@ impl WorkspaceCompilationPlan {
 
     pub fn dependency_edges(&self) -> &[CompilationDependencyEdge] {
         &self.dependency_edges
+    }
+
+    pub fn edges_for(&self, target: &TargetContext) -> Option<&[CompilationDependencyEdge]> {
+        let range = self.edge_ranges.get(target.compilation_unit_id())?;
+        Some(&self.dependency_edges[range.clone()])
     }
 
     pub fn topological_order(&self) -> Option<&[CompilationUnitId]> {
@@ -340,9 +334,14 @@ fn provider_library_unit(
     let mut candidates = BTreeSet::new();
     for feature_context_id in feature_context_ids {
         let mut matching_targets = package.targets().iter().filter(|target| {
-            target.kind().iter().any(|kind| kind == "lib")
-                && target.target_triple() == target_triple
-                && target.uses_host_target() == host_target
+            let matches_platform = if target.kind().iter().any(|kind| kind == "proc-macro") {
+                target.uses_host_target()
+            } else {
+                target.kind().iter().any(|kind| kind == "lib")
+                    && target.target_triple() == target_triple
+                    && target.uses_host_target() == host_target
+            };
+            matches_platform
                 && !target.cfg_test()
                 && target.feature_context_ids().contains(feature_context_id)
         });
@@ -358,25 +357,6 @@ fn provider_library_unit(
     candidates.is_empty().then_some(candidate)
 }
 
-fn dependency_condition(target: &TargetContext, condition: &str) -> CfgDecision {
-    let condition = condition.trim();
-    if !condition.starts_with("cfg(") {
-        return if condition == target.target_triple() {
-            CfgDecision::True
-        } else {
-            CfgDecision::False
-        };
-    }
-    let Ok(expression) = CfgExpression::parse(condition) else {
-        return CfgDecision::Unknown;
-    };
-    let context = CfgContext::from_target_facts(target.cfg_facts(), None)
-        .with_overrides(target.cfg_values())
-        .with_test(Some(target.cfg_test()))
-        .with_proc_macro(Some(target.kind().iter().any(|kind| kind == "proc-macro")));
-    CfgEvaluator::new(&context).evaluate(&expression)
-}
-
 fn topological_order(
     units: &[CompilationUnit],
     dependency_edges: &[CompilationDependencyEdge],
@@ -387,23 +367,17 @@ fn topological_order(
         .collect::<BTreeMap<_, _>>();
     let mut dependents = BTreeMap::<CompilationUnitId, BTreeSet<CompilationUnitId>>::new();
     for edge in dependency_edges {
-        if !edge.dependency_kind_active
-            || !edge.optional_activated
-            || edge.target_condition != CfgDecision::True
-        {
-            continue;
-        }
-        let Some(provider) = edge.to.as_ref() else {
+        let Some(provider) = edge.to() else {
             continue;
         };
         prerequisites
-            .entry(edge.from.clone())
+            .entry(edge.from().clone())
             .or_default()
             .insert(provider.clone());
         dependents
             .entry(provider.clone())
             .or_default()
-            .insert(edge.from.clone());
+            .insert(edge.from().clone());
     }
     let mut ready = prerequisites
         .iter()

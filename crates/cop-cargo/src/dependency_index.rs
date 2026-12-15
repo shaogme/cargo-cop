@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{metadata::DependencyDto, CargoPackage};
+use crate::{metadata::DependencyDto, CargoPackage, ResolvedFeatures};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DependencyKind {
@@ -34,6 +34,7 @@ pub struct ResolvedPackageIdentity {
 pub struct CargoDependency {
     declaration_id: String,
     dependency_key: String,
+    renamed: bool,
     rust_name: String,
     package_name: String,
     source: Option<String>,
@@ -62,6 +63,7 @@ impl CargoDependency {
         Self {
             declaration_id: format!("implicit-library:{package_id}"),
             dependency_key: crate_name.to_owned(),
+            renamed: false,
             rust_name: crate_name.to_owned(),
             package_name: package_name.to_owned(),
             source: None,
@@ -125,6 +127,10 @@ impl CargoDependency {
         self.target_condition.as_deref()
     }
 
+    pub(crate) fn optional_activated(&self, features: &ResolvedFeatures) -> bool {
+        !self.optional || features.requests_dependency(&self.dependency_key)
+    }
+
     pub fn is_optional(&self) -> bool {
         self.optional
     }
@@ -166,6 +172,15 @@ impl ResolvedPackageIdentity {
 }
 
 impl DependencyKind {
+    pub(crate) fn active_for(&self, build_script: bool, development: bool) -> bool {
+        match self {
+            Self::Normal => !build_script,
+            Self::Development => !build_script && development,
+            Self::Build => build_script,
+            Self::Other(_) => false,
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Normal => "normal",
@@ -215,6 +230,7 @@ impl DependencyIndex {
                         dependency.name(),
                     ),
                     dependency_key: dependency_key.to_owned(),
+                    renamed: dependency.rename().is_some(),
                     rust_name,
                     package_name: dependency.name().to_owned(),
                     source: dependency.source().map(str::to_owned),
@@ -237,6 +253,7 @@ impl DependencyIndex {
     pub(crate) fn attach_resolved_package(
         &mut self,
         declaration: &DependencyDto,
+        rust_name: &str,
         identity: ResolvedPackageIdentity,
         features: Option<Vec<String>>,
     ) {
@@ -256,12 +273,20 @@ impl DependencyIndex {
         let matches = self
             .dependencies
             .iter_mut()
-            .filter(|dependency| dependency.declaration_id == declaration_id)
+            .filter(|dependency| {
+                dependency.declaration_id == declaration_id
+                    && dependency.source() == declaration.source()
+                    && dependency.package_path() == declaration.path()
+            })
             .collect::<Vec<_>>();
         if matches.len() == 1 {
             if let Some(dependency) = matches.into_iter().next() {
                 dependency.resolved_package = Some(identity);
                 dependency.resolved_package_features = features;
+                if dependency.rust_name != rust_name {
+                    dependency.rust_name = rust_name.to_owned();
+                    self.dependencies.sort_by(compare_dependencies);
+                }
             }
         }
     }
@@ -279,13 +304,34 @@ impl DependencyIndex {
                     .iter()
                     .copied()
                     .filter(|package| package.name() == dependency.package_name)
+                    .filter(|package| {
+                        dependency
+                            .resolved_package()
+                            .is_none_or(|identity| identity.id() == package.id())
+                    })
                     .filter(|package| match dependency.package_path.as_deref() {
                         Some(path) => canonical_path(path)
                             .zip(canonical_path(package.package_root()))
                             .is_some_and(|(left, right)| left == right),
-                        None => true,
+                        None => dependency.resolved_package().is_some(),
                     })
                     .collect::<Vec<_>>();
+                if let [package] = candidates.as_slice() {
+                    if !dependency.renamed {
+                        if let Some(name) = package
+                            .targets()
+                            .iter()
+                            .find(|target| {
+                                target.kind().iter().any(|kind| {
+                                    matches!(kind.as_str(), "lib" | "proc-macro" | "rlib" | "dylib")
+                                })
+                            })
+                            .map(|target| target.name())
+                        {
+                            dependency.rust_name = name.to_owned();
+                        }
+                    }
+                }
                 match candidates.as_slice() {
                     [package] if selected_package_ids.contains(package.id()) => {
                         WorkspaceDependencyProvider::Selected {
@@ -303,6 +349,7 @@ impl DependencyIndex {
                 }
             };
         }
+        self.dependencies.sort_by(compare_dependencies);
     }
 }
 

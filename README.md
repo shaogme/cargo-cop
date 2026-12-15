@@ -172,6 +172,10 @@ Target triple selection precedence is one or more CLI `--target` values (which r
 
 Feature selection follows Cargo feature definitions for selected packages, including default features, optional dependencies, and workspace package feature propagation. The `--features` option replaces the configured feature list when supplied.
 
+Cargo dependency conditions are evaluated on the requesting unit's platform. A normal or development dependency of a cross-compiled target uses the requested target, even if it provides a proc macro. The proc macro's own dependencies and build-script dependencies use the host. A dependency still has to pass its kind and optional-feature checks. The unfiltered Cargo graph is used for package identity, not to decide which declarations are active.
+
+**Compatibility change:** `--cfg` and `[[cfg]]` configure Rust source only. They no longer activate `[target.'cfg(...)'.dependencies]`. Source `cfg(test)`, `cfg(proc_macro)` and package features are not inputs to that table either. When a predicate depends on unverified facts (for example a custom flag or an unmodeled compiler option), `analysis:unknown_cfg` names the dependency as Rust sees it and reports the normalized predicate in `cfg_condition`, not the dependency key.
+
 ## Rules
 
 All rules are enabled by default and use `error` severity unless configured otherwise. Use [`--list-rules`](#command-line-options) and [`--explain-rule <ID>`](#command-line-options) to browse rule descriptions. See [Configuration](docs/config.md) for settings and overrides.

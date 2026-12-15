@@ -483,14 +483,14 @@ impl WorkspaceMacroCatalog {
             Some("crate" | "self" | "super") => None,
             Some(root) => match module.workspace_macro_dependencies_for_alias(root) {
                 [dependency] => {
-                    provider_compilation_unit_id = dependency.provider_compilation_unit_id.clone();
-                    provider_context_unknown = dependency.has_compilation_plan
-                        && matches!(
-                            &dependency.provider,
+                    provider_compilation_unit_id =
+                        dependency.to().map(|unit| unit.as_str().to_owned());
+                    provider_context_unknown = dependency.availability() != CfgDecision::True
+                        || (matches!(
+                            dependency.provider(),
                             WorkspaceDependencyProvider::Selected { .. }
-                        )
-                        && provider_compilation_unit_id.is_none();
-                    Some(dependency.provider.clone())
+                        ) && provider_compilation_unit_id.is_none());
+                    Some(dependency.provider().clone())
                 }
                 _ => Some(WorkspaceDependencyProvider::Unknown),
             },

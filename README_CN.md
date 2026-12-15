@@ -171,6 +171,10 @@ Target triple 选择优先级依次为：一项或多项 CLI `--target`（整体
 
 Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 default features、可选依赖和 workspace package 间的 feature 传递。如果命令行提供了 `--features`，它会替代配置中的 feature 列表。
 
+Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和开发依赖使用请求的目标平台，即便该依赖提供过程宏；过程宏自身的依赖以及构建脚本的依赖使用 host。条件成立后仍要分别检查依赖种类和可选依赖是否已启用。未过滤的 Cargo 解析图只用于核对包身份，不代表每个单元实际启用的依赖。
+
+**兼容性变化：** `--cfg` 与 `[[cfg]]` 只配置 Rust 源码，不再激活 `[target.'cfg(...)'.dependencies]`。源码的 `cfg(test)`、`cfg(proc_macro)` 和 package features 也不代入这类条件。对于自定义标记、未建模的编译选项等无法核实的条件，`analysis:unknown_cfg` 在消息中使用 Rust 引用名，`cfg_condition` 则给出规范化的真实谓词，不再填依赖键。
+
 ## 规则
 
 默认启用全部规则，级别默认为 `error`。使用 [`--list-rules`](#命令行选项) 和 [`--explain-rule <ID>`](#命令行选项) 浏览规则说明。规则配置和覆盖方式见[配置说明](docs/config_CN.md)。

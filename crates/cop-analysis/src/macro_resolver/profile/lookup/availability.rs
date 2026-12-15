@@ -95,7 +95,7 @@ impl MacroAvailability {
                                                 .workspace_macro_dependencies_for_alias(root)
                                                 .iter()
                                                 .any(|dependency| {
-                                                    dependency.dependency.package_name() == name
+                                                    dependency.dependency().package_name() == name
                                                 })
                                     })
                             }
