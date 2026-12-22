@@ -87,7 +87,7 @@ fn process_order(params: OrderParams) {}
 
 ### 2.3 Blank Line Isolation for Top-Level and Sibling Definitions
 
-Within the same immediate scope, `item_spacing` compares adjacent definitions of these kinds: `struct`, `enum`, `union`, type alias, trait, constant, `static`, function, and `impl` block. Every checked pair must have exactly one blank line, including an `impl` block next to any other checked kind and two adjacent `impl` blocks, except for the repeated same-kind definitions described below.
+Within the same immediate scope, the blank-line spacing check compares adjacent definitions of these kinds: `struct`, `enum`, `union`, type alias, trait, constant, `static`, function, and `impl` block. Every checked pair must have exactly one blank line, including an `impl` block next to any other checked kind and two adjacent `impl` blocks, except for the repeated same-kind definitions described below.
 
 **Exceptions:** Two consecutive constants, two consecutive `static` items, or two consecutive type aliases of the same AST kind may have zero or one blank line between them. `const fn` declarations are functions, not constants, so they require exactly one blank line next to every checked kind, including another function. All other checked pairs require exactly one blank line. These rules apply in both directions; for example, both `struct` followed by `impl` and `impl` followed by `struct` require one blank line. Items outside the listed kinds remain structural boundaries: comparisons do not skip over them to reach a later checked item. Pairs whose `cfg` conditions are provably mutually exclusive are not compared.
 
@@ -124,7 +124,8 @@ fn get_user() -> User {
 * **Submodules Are Private by Default**: When a parent module registers a submodule, it must default to private visibility (`mod child;`). `pub` or `pub(crate)` is permitted only if the submodule consists exclusively of module declarations, private/`pub`/`pub(crate)` `use` imports, `macro_rules!` definitions, type aliases, structs, enums, traits, unions, constants, or static variables. Submodules containing functions, `impl` blocks, `extern crate`, scoped imports like `pub(super)` / `pub(in path)`, macro invocations, or unrecognized items do not qualify for this exception.
 * **Unidirectional Dependency Control**:
 * Sibling submodules may import one another (`use crate::parent::sibling;`).
-* **Submodules must never depend backward on private implementations of parent modules**: Do not use `super::*` or absolute crate paths inside a submodule to read unexposed internal details from the parent module. Supply all required context and state explicitly downward via function arguments. `super::*` is diagnosed by `no_glob_imports`; `no_parent_private_dependency` handles explicit `super::` and `crate::` paths that resolve to private ancestor items.
+* **Submodules must never depend backward on private implementations of parent modules**: Do not use `super::*` or absolute crate paths inside a submodule to read unexposed internal details from the parent module. Supply all required context and state explicitly downward via function arguments. Glob imports are diagnosed separately; explicit `super::` and `crate::` paths that resolve to private ancestor items are also reported.
+* The static rule reports supported non-glob references rooted at `super::` or `crate::` when they resolve to a private item declared in an ancestor module and the reference and declaration `cfg` conditions may coexist.
 
 ```rust
 // ===== Parent Module (parent.rs) =====
@@ -155,18 +156,16 @@ use crate::sibling::SiblingService;
 
 ### 3.2 Submodule Line Count Bounds
 
-After applying `cargo fmt`, any individual submodule source file must contain at most **800 effective lines of code (ELOC)**. A file without any direct out-of-line child module must also contain at least **70 ELOC**.
+After applying `cargo fmt`, each external child-module source file must contain at most **800 effective lines of code (ELOC)**. A file without any direct out-of-line child module must also contain at least **70 ELOC**. Crate root files and inline modules are not counted as separate files.
 
-* **Measurement Rules**: Blank lines, single/multi-line comment blocks, and test scopes (annotated via `#[cfg(test)]`) are excluded from this count.
+* **Measurement Rules**: Blank lines, comments, inactive configured code, and scopes annotated via `#[cfg(test)]` are excluded from this count. A module entry file and its child module files are counted separately.
 * **Remediation**: Files below 70 ELOC with no direct out-of-line child modules should be merged into related modules; files exceeding 800 ELOC must be split into dedicated submodules following the Single Responsibility Principle.
 
 ### 3.3 Module Implementation (`impl`) Scope Isolation
 
-An `impl` block inside a module may only target **structs or enums defined within that immediate file**.
+Keep inherent implementations with their nominal repository type: the target struct, enum, or union must be defined in the same source file. Supported local block items and aliases resolving to those types count. Inherent impls for types in other files, external types, primitive types, and non-nominal targets are reported.
 
-* Never write inherent implementations (`impl`) across files or modules for types defined in parent modules, sibling modules, or external crates.
-* **Primitive and Standard Library Type Exceptions**: Implementing traits on Rust primitive types (e.g., `bool`, numeric types, floats, arrays) or standard library types from `std`, `core`, and `alloc` (e.g., `String`, `Option<T>`, `Vec<T>`, `BTreeMap<K, V>`, `HashMap<K, V>`) is exempt from the requirement that the target type be declared in the current file.
-* This exception strictly applies to **Trait implementations** conforming to Rust's orphan rules. It does not allow inherent implementations on primitive/standard library types, nor does it extend to project-defined types or external crate types located in other modules. Visibility, structural integrity, and import conventions must still be maintained.
+Trait impls are checked separately; do not apply the inherent-impl restriction to them. A trait impl must be placed with its repository-owned anchor in the same analysis context and module namespace. For external traits, the resolver follows orphan-rule order through `Self` and trait type parameters; recognized fundamental wrappers can expose type parameters, while ordinary wrappers such as `Vec` do not. A local trait can anchor an impl with an external target, subject to the direct private inline `Sealed` exception documented in `README_CN.md`. Unknown or unsupported ownership may produce an analysis warning; structural `Self` targets are skipped.
 
 ```rust
 // ===== Current Module (service.rs) =====
@@ -191,11 +190,10 @@ impl LocalService {
 
 ### 3.4 Field Encapsulation and Function Visibility
 
-* **Struct Field Encapsulation**:
-* **Pure Data Transfer Objects (DTOs)**: Member fields may only be marked `pub` or `pub(crate)` if the struct contains **no `impl` blocks of any kind** (neither inherent nor trait implementations).
-* **Domain / Logic Structures**: Any struct carrying an `impl` block must keep **all member fields strictly private**. Expose state externally exclusively through accessor methods.
+* **Fields on Types with Behavior**: Module-level and block-level structs, enums, and unions must keep all fields private whenever the type has an inherent or trait `impl`. An `impl` that targets the type through an alias also counts.
+* **DTOs**: A struct with no `impl` block may expose fields as a data transfer object. Types with behavior should expose state through methods.
 
-* **Standalone Function Visibility**: Independent functions in submodules must not be public (no `pub fn helper()`). Expose functional capabilities via associated functions or methods attached to a struct instead.
+* **Standalone Function Visibility**: Independent functions in non-root modules must remain private. The implementation flags any non-private visibility, including `pub`, `pub(crate)`, and restricted visibility such as `pub(super)`. Expose functional capabilities via associated functions or methods attached to a type instead. Functions in the crate root are outside this rule.
 
 ```rust
 // ===== Inside Submodule (child.rs) =====
@@ -241,7 +239,7 @@ impl Worker {
 
 ### 3.5 Declaration Before Use
 
-Within a single module, **every type declaration (including `struct`, `enum`, `type` aliases, `trait`, `const`, etc.) must appear prior to where it is consumed**. Instantiating, calling, or referencing a type before its declaration statement is strictly forbidden. The file must be structured so that definitions sit on top, with consumers and logic placed below.
+Within one source file and module namespace, module-scope declarations of structs, enums, unions, type aliases, traits, constants, and statics must appear before supported path, call, and non-glob use references that resolve to them. A reference is checked only when its `cfg` condition may coexist with the declaration's condition. The rule does not require every Rust item, including functions or block-local declarations, to appear before use.
 
 ```rust
 // Bad: Referenced in a function/variable before being declared
@@ -355,7 +353,7 @@ mod service {
 
 * **Function & Method Parameter Ceiling**: Free functions (`fn`) and associated methods (`method`) **must not take more than 5 parameters**, except function items with an explicit `extern` modifier, such as `extern fn`, `extern "C" fn`, or `unsafe extern "C" fn`. The exception applies to the function item regardless of its ABI string; closures inside its body still must not take more than 5 parameters. When a non-extern function's parameter count exceeds 5, refactor the inputs into a structured parameter object or configuration struct (`Params` / `Options`).
 * **Closure Parameter Ceiling**: Closures **must not take more than 5 parameters**.
-* **Tuple Capacity Ceiling**: Tuples with more than 2 elements are forbidden. Combinations of 3 or more elements must be packaged into a named struct with distinct, semantic field names.
+* **Tuple Capacity Ceiling**: Tuple types and tuple expressions may contain at most 2 elements. Combinations of 3 or more related values should be packaged into a named struct with distinct, semantic field names.
 
 ```rust
 // Bad: Function exceeds 5 parameters
@@ -394,7 +392,7 @@ type KeyValue = (String, Vec<u8>);
 
 ### 5.1 Prohibit Inline Fully-Qualified Namespace Calls
 
-Direct invocations using inline fully-qualified paths in business logic are strictly forbidden. Always import the target symbol explicitly with a `use` statement at the top of the file before invoking it.
+The qualified-path check reports supported code references rooted at a crate available to the current Cargo target, or explicitly rooted at `crate::`, `self::`, or `super::`. It applies to paths in types and expressions as well as calls; `use` declarations themselves are excluded. Import the name before using it through such a qualified path. This is not a ban on every path containing `::`.
 
 ```rust
 // Bad: Inline fully-qualified path call
@@ -411,7 +409,7 @@ let duration = Duration::from_secs(5);
 
 ### 5.2 Merge Imports with Shared Prefixes
 
-Imports sharing the same root path or prefix must be unified into a single grouped `use` statement using nested braces. Do not repeat identical prefixes across multiple statements.
+Merge use declarations that share a path prefix when their visibility and effective `cfg` conditions match. Module-scope imports do not have to be adjacent; block-scope imports at the start of the block are checked too. Aliased and glob leaves are not candidates for common-prefix merging.
 
 ```rust
 // Bad: Repeated prefixes
@@ -462,8 +460,9 @@ pub struct Client {
 
 ### 5.4 Conditional Compilation (`cfg`) Import Isolation
 
-* **No Inlined `cfg` Inside Braces**: Never nest `#[cfg(...)]` attributes inside a braced `use { ... }` group.
-* **Group by Compilation Predicates**: Place `use` statements sharing the same `#[cfg(...)]` condition into distinct groups. Separate conditional blocks from one another and from unconditional imports with **exactly one blank line**.
+* **No Inlined `cfg` Inside Braces**: Never nest `#[cfg(...)]` attributes inside a braced `use { ... }` group. Put the attribute on the complete `use` item.
+* **Use Group Order**: In each uninterrupted use sequence, order visibility groups as public, restricted, parent-visible, then private. Each visibility category must appear in one group; within a category, keep each effective `cfg` condition contiguous. Do not repeat a completed visibility or condition group.
+* **Use Group Spacing**: Put exactly one blank line between adjacent use items when visibility or effective `cfg` changes. A non-use item or statement, disabled item, opaque node, or recovery node ends the sequence. Module and block scopes are checked independently.
 
 ```rust
 // Bad: Inlined cfg inside curly braces
@@ -486,11 +485,11 @@ use std::os::windows::fs::MetadataExt as WinMetadataExt;
 
 ### 5.5 Glob Imports
 
-Glob imports are prohibited in every `use` tree, including nested glob leaves, visibility-qualified imports, block imports, and `super::*`. The `no_glob_imports` rule reports these imports; replace them with explicit imported names. A glob import must not be treated as an exception to the submodule dependency direction above.
+Glob imports are prohibited in every `use` tree, including nested glob leaves, visibility-qualified imports, block imports, and `super::*`. The static rule reports supported glob leaves in parsed `use` trees; syntax it cannot represent and macro-generated imports are outside its findings. Replace glob imports with explicit imported names. A glob import must not be treated as an exception to the submodule dependency direction above.
 
 ### 5.6 Module Scope Declaration Order
 
-Top-level declarations in a module scope must adhere strictly to this sequence: `extern crate` statements, external module declarations (`mod name;`), `use` import blocks, followed by the remaining items. Each group may contain zero or more declarations. Outer attributes like `#[cfg(...)]` or `#[path = "..."]` remain attached to their respective declaration. Inline modules (`mod name { ... }`) are categorized as general items, and nested `use` statements within blocks follow standard block-level import rules.
+Module-scope declarations follow this sequence: `extern crate` statements, consecutive external module declarations (`mod name;`), `use` imports, and then other items. Inline modules (`mod name { ... }`) are general items. In block scopes, `use` imports belong before other statements. Outer attributes such as `#[cfg(...)]` and `#[path = "..."]` stay attached to their declaration. Ordering checks account for configured `cfg` conditions and do not compare branches proven mutually exclusive.
 
 ```rust
 extern crate legacy_dep;

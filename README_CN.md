@@ -15,14 +15,6 @@
 - 下方规则目录列出的源码规范。
 - 带稳定规则 ID 和源码位置的人类可读或 JSON 诊断。
 
-`cargo-cop` 使用自有词法分析器、解析器、模块分析和符号索引。它先完成结构解析，并按 target 配置模块和 `cfg`，再解析宏身份并用显式 binding 重新解析输入。同 crate 中在调用点可见的文本作用域定义优先于同名标准宏；crate 内通过 `macro_export`、`use` alias/re-export 和 `macro_use` 可见的本地定义也按源定义身份绑定。对本次选中的 workspace package，导出的声明宏及可解析的公开 re-export 可以向依赖 package 提供 matcher。未选中的 workspace package、registry 或 git 依赖不提供源码定义。扫描器只匹配调用输入，不展开 transcriber，也不把生成的 item 加入分析。matcher 识别 Rust Reference 中的 fragment specifier，并支持精确 token、delimiter 分组和重复；捕获会保留 occurrence 结构与原始源码范围。边界不能由当前解析器安全确定时会报告受限覆盖，不会回退到同名标准宏。标准库宏目录按实际 `rustc` release 和 target 架构筛选可用路径，并将已知但当前不可用的路径与未知宏区分；已知标准宏仍可通过明确路径、已解析的 crate/module alias、宏导入重命名和 crate 内可见 re-export 识别。独立使用 `cop-syntax` 时，调用方须提供身份解析后的 `MacroProfileBinding`；matcher binding 及其定义 edition 由调用方显式传入，syntax crate 不负责名称、作用域或导入解析。状态会区分已知定义受限、无 arm、局部歧义、预算耗尽、capture 无效/受限和成功匹配。
-
-输入 grammar 解析不等于宏展开、编译或类型检查成功。本地 matcher 匹配只记录调用源码中的捕获范围；transcriber 保持 opaque，捕获 item 不会贡献模块、宏定义或 crate 级符号。已支持的 capture 会在原始源码范围内解析；capture grammar 无效与工具暂不支持该语法会分别报告，且不会把已匹配的 arm 改报为无匹配。无 arm、定义不受支持、局部歧义和预算耗尽也是不同结果。`env!` 和 `option_env!` 只检查字符串字面量输入，不读取环境变量；`include_str!` 和 `include_bytes!` 按公开 matcher 解析路径表达式，不读取文件。`include!` 会报告源码展开限制；`thread_local!` 只分析用户写下的声明，不合成宏生成的 wrapper 或方法。`cfg!` 只接受裸 predicate 并记录布尔结果，不裁剪代码；`cfg_select!` 按 target 对有序分支做可达性分析，移除整个 payload 外层花括号后分析表达式或 item。汇编宏只解析可支持的 Rust 输入片段，不验证指令、寄存器、目标架构、安全性或 rustc 专属限制。工具不展开或执行宏，也不替代 `rustc` 或 Clippy 编译被检查的项目。
-
-### `cop-syntax` 关联实参迁移
-
-匹配 `GenericArgumentSyntax::Associated { head, operator, relation, bounds }`，替代旧的 `AssociatedType` 和 `AssociatedConst`。例如，`Iterator<Item: Copy>` 的关系是 `AssociatedRelationSyntax::Bounds`，而 `Iterator<Item = u8>` 是 `TypeEq`。常量等式用 `ConstEq` 保存右值的字节范围，不靠名字猜测常量。遍历时先访问 `head.arguments()` 中可选的 GAT 实参，再访问关系右侧；只配对位置参数时使用 `PathSegmentSyntax::positional_arguments()`。所有范围均为 UTF-8 字节半开区间。这是语法树 API 的破坏性变更，不改变 CLI JSON 格式。
-
 ## 开发测试
 
 外部宏验收测试使用单独锁定的 fixture，工作区依赖更新不会改变被测宏的版本。Cargo 缓存为空时，先下载该 fixture 的依赖，再运行工作区测试：
@@ -73,7 +65,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.27
+      version: 0.3.28
   - run: cargo cop --workspace
 ```
 
@@ -84,7 +76,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.27
+      version: 0.3.28
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -173,8 +165,6 @@ Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 defau
 
 Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和开发依赖使用请求的目标平台，即便该依赖提供过程宏；过程宏自身的依赖以及构建脚本的依赖使用 host。条件成立后仍要分别检查依赖种类和可选依赖是否已启用。未过滤的 Cargo 解析图只用于核对包身份，不代表每个单元实际启用的依赖。
 
-**兼容性变化：** `--cfg` 与 `[[cfg]]` 只配置 Rust 源码，不再激活 `[target.'cfg(...)'.dependencies]`。源码的 `cfg(test)`、`cfg(proc_macro)` 和 package features 也不代入这类条件。对于自定义标记、未建模的编译选项等无法核实的条件，`analysis:unknown_cfg` 在消息中使用 Rust 引用名，`cfg_condition` 则给出规范化的真实谓词，不再填依赖键。
-
 ## 规则
 
 默认启用全部规则，级别默认为 `error`。使用 [`--list-rules`](#命令行选项) 和 [`--explain-rule <ID>`](#命令行选项) 浏览规则说明。规则配置和覆盖方式见[配置说明](docs/config_CN.md)。
@@ -193,7 +183,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `private_fields_for_behavior_types` | 有 impl 块的模块级或 block 级 struct、enum 或 union，其字段必须保持私有；通过别名指向该类型的 impl 也计入。 |
 | `unnecessary_pub_crate` | 只有当私有模块范围之外的引用或仍保留的 crate 可见 API 的可见类型接口需要时，item 或关联 item 才保留 `pub(crate)`。依赖会沿函数签名、约束、别名、可见字段、枚举 payload 和受支持的 foreign item 传递；函数体和私有字段不计入。遇到无法解析的语法或宏调用时会保守处理。 |
 | `child_public_free_functions` | 子模块中的独立函数必须保持私有。 |
-| `declaration_before_use` | 在适用的源码作用域中，具名声明必须先于对它的引用。 |
+| `declaration_before_use` | 同一源文件和模块命名空间中的模块级 struct、enum、union、类型别名、trait、const 和 static 声明，必须先于解析到它们的受支持路径、调用或非 glob use 引用；仅当引用与声明的 `cfg` 条件可能同时成立时才比较。 |
 | `parameter_limit` | 函数、方法和闭包的参数数量最多为 5 个；带 `extern` 修饰符的函数项除外。extern 函数体内的闭包仍受限制。 |
 | `tuple_arity` | tuple 类型和表达式最多包含 2 个元素。 |
 | `no_inline_qualified_path` | 报告代码中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或显式模块路径 `crate::`、`self::`、`super::` 为根的限定路径；使用前应导入所需名称。 |

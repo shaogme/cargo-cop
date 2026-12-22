@@ -15,14 +15,6 @@ The project provides 24 configurable rules, human-readable and JSON reports, and
 - Source conventions represented by the rule catalog below.
 - Human-readable or JSON diagnostics, with stable rule IDs and source locations.
 
-`cargo-cop` uses its own lexer, parser, module analysis, and symbol index. It first parses structure and configures modules and `cfg` for each target, then resolves macro identities before reparsing input with explicit bindings. Call-visible textual definitions in the same crate take precedence over same-named standard macros; local definitions made visible through `macro_export`, `use` aliases/re-exports, and `macro_use` are also bound by source-definition identity. For selected workspace packages, exported declarative macros and resolvable public re-exports can provide matcher definitions to dependent packages. Unselected workspace packages and registry or git dependencies do not provide source definitions. The scanner matches the declared input but does not expand the transcriber or add generated items to analysis. The matcher recognizes the Rust Reference fragment specifiers and supports exact tokens, delimiter groups, and repetitions; captures retain their occurrence structure and original source ranges. When the parser cannot determine a fragment boundary safely, it reports limited coverage instead of falling back to a same-named standard macro. The standard-library catalog gates paths by the active `rustc` release and target architecture, and keeps known but unavailable paths distinct from unknown macros. Standard macros can resolve through explicit paths, crate or module aliases, renamed imports, and visible in-crate re-exports. Standalone `cop-syntax` callers provide identity-resolved `MacroProfileBinding` values, including a `MacroMatcherBinding` and definition edition for a matcher; the syntax crate does not resolve names, scopes, or imports. Status distinguishes known-but-limited definitions, no matching arm, local ambiguity, budget exhaustion, invalid or limited captures, and successful matches.
-
-Parsing macro input grammar does not mean macro expansion, compilation, or type checking succeeds. A local matcher match records source captures only; the transcriber stays opaque, and captured items do not contribute modules, macro definitions, or crate-level symbols. Supported captures are parsed at their original source ranges. Invalid capture grammar and unsupported capture syntax are reported separately and do not erase a successful arm match. No-arm, unsupported definition, locally ambiguous call, and budget-exhausted outcomes are also distinct. `env!` and `option_env!` validate string-literal inputs without reading environment variables. `include_str!` and `include_bytes!` parse their documented path expressions without reading files. `include!` reports its source-expansion limitation. `thread_local!` analyzes the written declarations without synthesizing generated wrappers or methods. `cfg!` records a bare predicate result without removing code; `cfg_select!` analyzes reachable expression or item payloads in target-specific branch order after removing an outer payload brace group as rustc does. Assembly parsing covers supported Rust input fragments but does not validate instructions, registers, target architectures, safety, or rustc-specific restrictions. The tool does not expand or execute macros and does not replace `rustc` or Clippy.
-
-### Migrating associated arguments in `cop-syntax`
-
-Match `GenericArgumentSyntax::Associated { head, operator, relation, bounds }` instead of `AssociatedType` or `AssociatedConst`. For example, `Iterator<Item: Copy>` uses `AssociatedRelationSyntax::Bounds`, while `Iterator<Item = u8>` uses `TypeEq`. `ConstEq` stores a byte range for a syntactic constant, not a guess based on a name. Visit optional GAT arguments in `head.arguments()` before the right-hand side. Use `PathSegmentSyntax::positional_arguments()` when binding positional parameters. Ranges are half-open UTF-8 byte offsets. This is a breaking change to the AST, not to CLI JSON.
-
 ## Development tests
 
 The external macro acceptance tests use a separate locked fixture so workspace dependency updates do not change which macro versions are tested. On a fresh Cargo cache, fetch the fixture once before running the workspace tests:
@@ -73,7 +65,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.27
+      version: 0.3.28
   - run: cargo cop --workspace
 ```
 
@@ -84,7 +76,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.27
+      version: 0.3.28
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -174,8 +166,6 @@ Feature selection follows Cargo feature definitions for selected packages, inclu
 
 Cargo dependency conditions are evaluated on the requesting unit's platform. A normal or development dependency of a cross-compiled target uses the requested target, even if it provides a proc macro. The proc macro's own dependencies and build-script dependencies use the host. A dependency still has to pass its kind and optional-feature checks. The unfiltered Cargo graph is used for package identity, not to decide which declarations are active.
 
-**Compatibility change:** `--cfg` and `[[cfg]]` configure Rust source only. They no longer activate `[target.'cfg(...)'.dependencies]`. Source `cfg(test)`, `cfg(proc_macro)` and package features are not inputs to that table either. When a predicate depends on unverified facts (for example a custom flag or an unmodeled compiler option), `analysis:unknown_cfg` names the dependency as Rust sees it and reports the normalized predicate in `cfg_condition`, not the dependency key.
-
 ## Rules
 
 All rules are enabled by default and use `error` severity unless configured otherwise. Use [`--list-rules`](#command-line-options) and [`--explain-rule <ID>`](#command-line-options) to browse rule descriptions. See [Configuration](docs/config.md) for settings and overrides.
@@ -194,7 +184,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `private_fields_for_behavior_types` | Fields of a module-level or block-level struct, enum, or union with an impl block must be private. Alias-targeted impls count for their nominal type. |
 | `unnecessary_pub_crate` | A `pub(crate)` item or associated item is retained when an outside reference or a retained crate-visible API's visible type interface requires it. Dependencies propagate through signatures, constraints, aliases, visible fields, enum payloads, and supported foreign items; function bodies and private fields do not count. Unresolved syntax and macro invocations are handled conservatively. |
 | `child_public_free_functions` | Free functions in child modules must be private. |
-| `declaration_before_use` | A named declaration must precede references to it within the applicable source scope. |
+| `declaration_before_use` | In one source file and module namespace, module-scope struct, enum, union, type alias, trait, const, and static declarations must precede supported path, call, or non-glob use references that resolve to them when their `cfg` conditions may coexist. |
 | `parameter_limit` | Functions, methods, and closures may have at most five parameters; function items with an `extern` modifier are exempt. Closures inside extern functions remain subject to the limit. |
 | `tuple_arity` | Tuple types and expressions may have at most two elements. |
 | `no_inline_qualified_path` | Report code paths rooted at a crate name available to the current target, including dependencies and the package library linked into targets such as integration tests; also report explicit `crate::`, `self::`, or `super::` roots. Import the required names before use. |
