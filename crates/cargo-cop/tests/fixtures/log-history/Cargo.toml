@@ -1,0 +1,10 @@
+[package]
+name = "cargo-cop-log-history-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+log = "=0.4.34"

@@ -2,6 +2,7 @@ locale en-US;
 
 message rule.item_spacing = "Adjacent definitions require {expected} blank lines; found {actual, plural, one {# blank line} other {# blank lines}}";
 message rule.item_spacing_maximum = "Adjacent same-kind definitions allow at most {maximum} blank lines; found {actual, plural, one {# blank line} other {# blank lines}}";
+message rule.sibling_item_trivia_order = "Between sibling items, blank lines must come before comments, and comments must come before the next item's outer attributes";
 message rule.module_file_layout = "Submodule entry files must not use the mod.rs layout";
 message rule.out_of_line_modules_at_scope_start = "Out-of-line module declarations must follow extern crate declarations and stay before use declarations and other items";
 message rule.child_module_visibility = "Non-private submodule {module} may contain only declarations and use items with private, public, or pub(crate) visibility";
@@ -213,6 +214,8 @@ message rule_catalog.no_lint_relaxation.summary = "Reject lint allow attributes,
 message rule_catalog.no_lint_relaxation.description = "The rule reports allow lint attributes that can suppress compiler or Clippy diagnostics. It also recognizes allow attributes nested inside cfg_attr, so conditional compilation cannot be used to hide the relaxation.";
 message rule_catalog.item_spacing.summary = "Require the specified blank-line spacing between adjacent item definitions.";
 message rule_catalog.item_spacing.description = "Within one immediate item scope, adjacent structs, enums, unions, type aliases, traits, constants, statics, functions, and impl blocks require exactly one blank line, except that consecutive constants, statics, or type aliases of the same kind allow zero or one blank line. Const fn items are functions and follow the one-blank-line rule. Other item kinds form boundaries, and pairs with provably mutually exclusive cfg conditions are not compared.";
+message rule_catalog.sibling_item_trivia_order.summary = "Keep separator trivia in a consistent order between sibling items.";
+message rule_catalog.sibling_item_trivia_order.description = "Between adjacent direct items in one source scope, blank lines may come first, comments may follow, and the next item's outer attributes must come last before its header. Each category may be omitted or repeated. This applies to module, trait, impl, foreign-item, and source block scopes; non-item nodes and parse boundaries break adjacency. Inner attributes and attributes inside another attribute are not separator events.";
 message rule_catalog.child_module_visibility.summary = "Keep child modules private unless their contents are declarative only.";
 message rule_catalog.child_module_visibility.description = "A registered child module should use private visibility. pub or pub(crate) is allowed only when every item is a module declaration, a use import with private, pub, or pub(crate) visibility, a macro_rules definition, a type alias, a struct, enum, trait, union, constant, or static. Functions, impl blocks, extern crate declarations, scoped imports such as pub(super), and macro invocations make the module ineligible for that exception.";
 message rule_catalog.no_parent_path_attribute.summary = "Do not use parent-directory components in external module paths.";

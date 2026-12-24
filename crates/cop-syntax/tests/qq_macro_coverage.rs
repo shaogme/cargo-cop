@@ -6,7 +6,7 @@ use cop_syntax::{
 
 use MacroInputLimit::{ControlFlow, FeatureVariant, FileRead, LocalBinding};
 use MacroParserProfile::{SingleTrailing, Tokio};
-use TokioMacroProfile::{Join, Pin, Select};
+use TokioMacroProfile::{Join, Pin, Select, SelectCfg};
 
 const STR: &str = r#"pub const TEXT: &str = include_str!("lib.rs");"#;
 const BYTES: &str = r#"pub fn data() -> &'static [u8] { include_bytes!("lib.rs") }"#;
@@ -106,6 +106,14 @@ fn join_tracks_feature() {
 #[test]
 fn select_tracks_branch_effects() {
     assert_parsed(SELECT, Tokio(Select), SELECT_LIMITS);
+}
+
+#[test]
+fn select_cfg_arms_are_only_accepted_by_the_newer_audited_profile() {
+    let text =
+        "async fn poll() { tokio::select! { #[cfg(any())] _ = async {} => {}, else => {} } }";
+    assert_parsed(text, Tokio(SelectCfg), SELECT_LIMITS);
+    assert_invalid(text, Select);
 }
 
 #[test]

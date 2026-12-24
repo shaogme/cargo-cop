@@ -6,7 +6,7 @@
 
 `cargo-cop` 是一个 Rust 源码静态检查工具。它会按照仓库规范检查选定的 Cargo package 和 target，覆盖模块布局、可见性、声明顺序、导入组织及源码结构等方面。
 
-项目提供 24 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
+项目提供 25 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
 
 ## 检查内容
 
@@ -17,12 +17,16 @@
 
 ## 开发测试
 
-外部宏验收测试使用单独锁定的 fixture，工作区依赖更新不会改变被测宏的版本。Cargo 缓存为空时，先下载该 fixture 的依赖，再运行工作区测试：
+外部宏验收测试使用独立锁定的 fixture，并固定到已审计的 `serde_json`、`log`、`tracing`、`anyhow` 和 `tokio` 版本。Cargo 缓存为空时，先下载这些 fixture 的依赖，再运行工作区测试：
 
 ```sh
 cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/external-macros/Cargo.toml
+cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/log-history/Cargo.toml
+cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/tokio-macros/Cargo.toml
 cargo test --workspace --locked
 ```
+
+只有核对对应 release 的公开宏定义并补齐目录边界测试后，才能更新 fixture 锁定的版本。
 
 ## 环境要求
 
@@ -65,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.28
+      version: 0.3.29
   - run: cargo cop --workspace
 ```
 
@@ -76,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.28
+      version: 0.3.29
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -174,6 +178,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `module_file_layout` | 外部子模块文件不能使用 `mod.rs` 布局；crate 根文件不受此项限制。 |
 | `no_lint_relaxation` | 禁止 `allow` lint 属性，包括通过 `cfg_attr` 注入的 `allow`。 |
 | `item_spacing` | 检查同一 item 作用域内相邻的结构体、枚举、union、类型别名、trait、常量、静态变量、函数和 impl 块之间的空行。除连续同类常量、静态变量或类型别名外，其他受检组合之间留一行，包括 impl 块与其他列出类型的组合；同类常量、静态变量或类型别名之间允许留 0 或 1 个空行。`const fn` 按函数处理。 |
+| `sibling_item_trivia_order` | 同一源码作用域内相邻直接 item 之间，分隔内容按空行、注释、后一个 item 的外层属性排列；适用于模块、关联项、foreign item 和源码 block 作用域。 |
 | `child_module_visibility` | 子模块默认私有；仅含嵌套模块、私有、`pub` 或 `pub(crate)` `use` 导入、`macro_rules!` 定义、类型别名、结构体、枚举、trait、union、常量或静态变量时，才可使用 `pub` 或 `pub(crate)`。 |
 | `no_parent_path_attribute` | 外部模块的 `#[path]` 属性不能包含 `..` 路径分量，包括嵌套在 `cfg_attr` 中的路径属性。 |
 | `no_parent_private_dependency` | 子模块不能通过显式 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |
@@ -243,7 +248,7 @@ Workspace 将命令行应用与分析流程分层：
 | `cop-cfg` | 共享 `cfg` 表达式解析、规范化和三态求值。 |
 | `cop-syntax` | 自有 Rust 词法分析器、语法树、解析器和解析覆盖状态。 |
 | `cop-analysis` | `cfg` 求值、模块图发现、不可变定义/引用事实、路径解析、API 依赖和 impl 所有者索引、分析状态。 |
-| `cop-rules` | 24 条源码规范检查规则。 |
+| `cop-rules` | 25 条源码规范检查规则。 |
 | `cop-model` | 共享规则 ID、诊断、源码位置和扫描状态类型。 |
 | `cop-report` | 诊断稳定排序、人类可读和 JSON 渲染。 |
 | `cop-i18n` | 英文和简体中文消息。 |

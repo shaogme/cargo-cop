@@ -6,6 +6,7 @@ mod imports;
 mod local;
 mod path;
 mod standard;
+mod third_party;
 mod visibility;
 
 pub(super) use self::{

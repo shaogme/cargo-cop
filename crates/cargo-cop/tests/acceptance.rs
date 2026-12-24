@@ -20,9 +20,10 @@ use cop_cargo::{
 use cop_config::{ConfigLoader, ConfigRequest};
 use cop_model::{AnalysisIssueKind, DiagnosticKind};
 use cop_syntax::{
-    AssemblyMacroKind, ItemSyntaxKind, MacroAnalysisCoverage, MacroCaptureCoverage,
-    MacroDefinitionState, MacroInputLimit, MacroInputParseResult, MacroMatcherOutcome,
-    MacroParserProfile, ParseIssueCode,
+    AnyhowMacroProfile, AssemblyMacroKind, ItemSyntaxKind, LogMacroProfile, MacroAnalysisCoverage,
+    MacroCaptureCoverage, MacroDefinitionState, MacroInputLimit, MacroInputParseResult,
+    MacroMatcherOutcome, MacroParserProfile, ParseIssueCode, TokioMacroProfile,
+    TracingMacroProfile,
 };
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -163,6 +164,21 @@ fn write_locked_external_macro_fixture(fixture: &Fixture) {
     fixture.write(
         "Cargo.lock",
         include_str!("fixtures/external-macros/Cargo.lock"),
+    );
+}
+
+fn write_locked_log_history_fixture(fixture: &Fixture) {
+    fixture.write(
+        "Cargo.toml",
+        include_str!("fixtures/log-history/Cargo.toml"),
+    );
+    fixture.write(
+        "Cargo.lock",
+        include_str!("fixtures/log-history/Cargo.lock"),
+    );
+    fixture.write(
+        "src/lib.rs",
+        include_str!("fixtures/log-history/src/lib.rs"),
     );
 }
 
@@ -924,6 +940,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "module_file_layout",
             "no_lint_relaxation",
             "item_spacing",
+            "sibling_item_trivia_order",
             "child_module_visibility",
             "no_parent_path_attribute",
             "no_parent_private_dependency",
@@ -1101,7 +1118,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (24 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (25 rules):"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
@@ -1111,6 +1128,9 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
     assert!(human_list
         .stdout
         .contains("use_group_spacing [enabled, error]"));
+    assert!(human_list
+        .stdout
+        .contains("sibling_item_trivia_order [enabled, error]"));
 }
 
 #[test]
@@ -4944,7 +4964,7 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
     write_locked_external_macro_fixture(&fixture);
     fixture.write(
         "src/lib.rs",
-        "use serde_json::json as make_json;\nuse log::error as report_error;\n\npub fn inspect() {\n    let _ = serde_json::json!({\"key\": 1});\n    let _ = make_json!({\"key\": 2});\n    log::error!(\"value {}\", 3);\n    report_error!(\"value {}\", 4);\n}\n",
+        include_str!("fixtures/external-macros/src/lib.rs"),
     );
     let snapshot = analyze_fixture_offline(&fixture);
     let module = snapshot
@@ -4967,30 +4987,134 @@ fn analysis_binds_profiles_from_selected_external_macro_dependencies() {
         })
         .collect::<Vec<_>>();
 
-    assert!(
-        statuses.iter().any(|(text, status)| {
-            text.starts_with("serde_json::json!")
-                && status == &MacroInputParseResult::Parsed(MacroParserProfile::Json)
-        }),
-        "{statuses:?}"
-    );
-    assert!(statuses.iter().any(|(text, status)| {
-        text.starts_with("make_json!")
-            && status == &MacroInputParseResult::Parsed(MacroParserProfile::Json)
-    }));
-    assert!(
-        statuses.iter().any(|(text, status)| {
-            text.starts_with("log::error!")
-                && status == &MacroInputParseResult::Limited(MacroInputLimit::UnsupportedVersion)
-        }),
-        "{statuses:?}"
-    );
-    assert!(
-        statuses.iter().any(|(text, status)| {
-            text.starts_with("report_error!")
-                && status == &MacroInputParseResult::Limited(MacroInputLimit::UnsupportedVersion)
-        }),
-        "{statuses:?}"
+    let expected = [
+        ("serde_json::json!", MacroParserProfile::Json),
+        (
+            "log::trace!",
+            MacroParserProfile::Log(LogMacroProfile::Trace),
+        ),
+        (
+            "log::debug!",
+            MacroParserProfile::Log(LogMacroProfile::Debug),
+        ),
+        ("log::info!", MacroParserProfile::Log(LogMacroProfile::Info)),
+        (
+            "log::info!(value =",
+            MacroParserProfile::Log(LogMacroProfile::Info),
+        ),
+        ("log::warn!", MacroParserProfile::Log(LogMacroProfile::Warn)),
+        (
+            "log::error!",
+            MacroParserProfile::Log(LogMacroProfile::Error),
+        ),
+        ("log::log!", MacroParserProfile::Log(LogMacroProfile::Log)),
+        (
+            "log::log_enabled!",
+            MacroParserProfile::Log(LogMacroProfile::LogEnabled),
+        ),
+        (
+            "tracing::trace!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Trace),
+        ),
+        (
+            "tracing::debug!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Debug),
+        ),
+        (
+            "tracing::info!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Info),
+        ),
+        (
+            "tracing::warn!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Warn),
+        ),
+        (
+            "tracing::error!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Error),
+        ),
+        (
+            "tracing::event!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Event),
+        ),
+        (
+            "tracing::span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::Span),
+        ),
+        (
+            "tracing::trace_span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::TraceSpan),
+        ),
+        (
+            "tracing::debug_span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::DebugSpan),
+        ),
+        (
+            "tracing::info_span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::InfoSpan),
+        ),
+        (
+            "tracing::warn_span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::WarnSpan),
+        ),
+        (
+            "tracing::error_span!",
+            MacroParserProfile::Tracing(TracingMacroProfile::ErrorSpan),
+        ),
+        (
+            "anyhow::anyhow!",
+            MacroParserProfile::Anyhow(AnyhowMacroProfile::Anyhow),
+        ),
+        (
+            "anyhow::bail!",
+            MacroParserProfile::Anyhow(AnyhowMacroProfile::Bail),
+        ),
+        (
+            "anyhow::ensure!",
+            MacroParserProfile::Anyhow(AnyhowMacroProfile::Ensure),
+        ),
+        (
+            "anyhow::format_err!",
+            MacroParserProfile::Anyhow(AnyhowMacroProfile::FormatErr),
+        ),
+    ];
+    assert_eq!(statuses.len(), expected.len(), "{statuses:?}");
+    for (prefix, profile) in expected {
+        assert!(
+            statuses.iter().any(|(text, status)| {
+                text.starts_with(prefix) && status == &MacroInputParseResult::Parsed(profile)
+            }),
+            "missing {prefix} with {profile:?}: {statuses:?}"
+        );
+    }
+}
+
+#[test]
+fn analysis_binds_the_historical_log_macro_release() {
+    let fixture = Fixture::new();
+    write_locked_log_history_fixture(&fixture);
+    let snapshot = analyze_fixture_offline(&fixture);
+    let status = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module")
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "error")
+        })
+        .map(|invocation| invocation.input().status().clone())
+        .expect("historical log invocation");
+
+    assert_eq!(
+        status,
+        MacroInputParseResult::Parsed(MacroParserProfile::Log(LogMacroProfile::Error))
     );
 }
 
@@ -8321,6 +8445,192 @@ fn counts_comment_lines_and_keeps_attributes_with_their_definitions() {
         .map(|diagnostic| (spacing_values(diagnostic).0, spacing_values(diagnostic).1))
         .collect::<Vec<_>>();
     assert_eq!(expected_actual, [(SpacingExpectation::Exact(1), 0)]);
+}
+
+#[test]
+fn accepts_sibling_item_separators_in_blank_comment_attribute_order() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "mod plain { struct A; struct B; }\n\
+        mod blank_lines { struct A;\n\n    \nstruct B; }\n\
+        mod comments { struct A;\n// line comment\n/* block comment */\nstruct B; }\n\
+        mod block_comment_lines { struct A;\n/* block comment\n    \n*/\nstruct B; }\n\
+        mod attributes { struct A;\n#[derive(Clone)]\n#[doc = \"explicit doc\"]\nstruct B; }\n\
+        mod documented_attributes { struct A;\n/// documentation\n#[derive(Clone)]\nstruct B; }\n\
+        mod multiline_attribute { struct A;\n#[cfg_attr(\n    any(),\n    /* attribute comment */\n\n    allow(dead_code)\n)]\nstruct B; }\n";
+    let source = source.replace('\n', "\r\n");
+    fixture.write("src/lib.rs", &source);
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "sibling_item_trivia_order").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn reports_the_first_sibling_item_separator_order_inversion() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "mod comment_then_blank { struct A;\n// first comment\n\nstruct B; }\n\
+        mod attribute_then_comment { struct A;\n#[derive(Clone)]\n// late comment\nstruct B; }\n\
+        mod attribute_then_blank { struct A;\n#[derive(Clone)]\n\nstruct B; }\n\
+        mod interleaved { struct A;\n// early comment\n#[derive(Clone)]\n// late comment\n#[derive(Debug)]\nstruct B; }\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json", "--locale", "en-US"]);
+    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+    let warning = fixture.run(&[
+        "--format",
+        "json",
+        "--severity",
+        "sibling_item_trivia_order=warning",
+    ]);
+    let disabled = fixture.run(&[
+        "--format",
+        "json",
+        "--disable-rule",
+        "sibling_item_trivia_order",
+    ]);
+    let chinese = fixture.run(&["--format", "json", "--locale", "zh-CN"]);
+
+    assert_eq!(diagnostics.len(), 4, "{}", output.stdout);
+    assert_eq!(excerpts, ["", "// late comment", "", "// late comment"]);
+    assert!(diagnostics.iter().all(|diagnostic| {
+        diagnostic_message(diagnostic).contains("blank lines must come before comments")
+    }));
+    assert!(
+        rule_diagnostics(&warning, "sibling_item_trivia_order")
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] == "warning"),
+        "{}",
+        warning.stdout
+    );
+    assert!(
+        rule_diagnostics(&disabled, "sibling_item_trivia_order").is_empty(),
+        "{}",
+        disabled.stdout
+    );
+    assert!(rule_diagnostics(&chinese, "sibling_item_trivia_order")
+        .iter()
+        .all(|diagnostic| diagnostic_message(diagnostic).contains("同级 item")));
+}
+
+#[test]
+fn checks_sibling_item_trivia_order_in_associated_foreign_and_block_scopes() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "struct Service;\n\
+        trait Contract {\n    fn first();\n    #[doc = \"method\"]\n    // late trait comment\n    fn second();\n}\n\
+        impl Contract for Service {\n    fn first() {}\n    // early impl comment\n\n    fn second() {}\n}\n\
+        extern \"C\" {\n    fn first();\n    #[link_name = \"foreign_second\"]\n    // late foreign comment\n    fn second();\n}\n\
+        fn body() {\n    struct First;\n    #[derive(Clone)]\n    // late block comment\n    struct Second;\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+
+    assert_eq!(diagnostics.len(), 4, "{}", output.stdout);
+    assert_eq!(
+        excerpts,
+        [
+            "// late trait comment",
+            "",
+            "// late foreign comment",
+            "// late block comment"
+        ]
+    );
+}
+
+#[test]
+fn cfg_disabled_sibling_items_remain_boundaries_for_trivia_order() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "struct Before;\n// comment before disabled item\n\n#[cfg(any())]\nstruct Disabled;\n#[derive(Clone)]\n// comment after disabled item\nstruct After;\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "sibling_item_trivia_order").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn non_item_scope_children_break_sibling_item_pairs() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "mod use_boundary {\n    struct Before;\n    use core::fmt::Debug;\n    // comment after the use\n\n    struct After;\n}\n\
+        fn statement_boundary() {\n    struct Before;\n    let boundary = ();\n    #[derive(Clone)]\n    // late comment\n    struct After;\n    let _ = boundary;\n}\n\
+        mod macro_item {\n    unknown_macro!();\n    #[derive(Clone)]\n    // late macro comment\n    struct After;\n}\n\
+        mod macro_payload {\n    unknown_payload! {\n        fn hidden() {\n            struct Before;\n            #[derive(Clone)]\n            // payload comment\n            struct After;\n        }\n    }\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(excerpts, ["// late macro comment"]);
+}
+
+#[test]
+fn skips_provably_exclusive_cfg_siblings_but_checks_unknown_compatible_siblings() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "#[cfg(custom_flag)]\nstruct ExclusiveBefore;\n#[cfg(not(custom_flag))]\n// late exclusive comment\nstruct ExclusiveAfter;\n\
+        #[cfg(unknown_left)]\nstruct UnknownBefore;\n#[cfg(unknown_right)]\n// late unknown comment\nstruct UnknownAfter;\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(
+        diagnostic_excerpt(source, &diagnostics[0]),
+        "// late unknown comment"
+    );
+}
+
+#[test]
+fn projects_cfg_select_siblings_without_visiting_ordinary_macro_payloads() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "core::cfg_select! {\n    true => {\n        struct SelectedBefore;\n        #[doc = \"selected\"]\n        // late selected comment\n        struct SelectedAfter;\n        trait SelectedContract {\n            fn first();\n            #[doc = \"selected method\"]\n            // late selected method comment\n            fn second();\n        }\n    }\n    false => {\n        struct InactiveBefore;\n        #[doc = \"inactive\"]\n        // late inactive comment\n        struct InactiveAfter;\n        trait InactiveContract {\n            fn first();\n            #[doc = \"inactive method\"]\n            // late inactive method comment\n            fn second();\n        }\n    }\n}\n\
+        macro_payload! {\n    fn hidden() {\n        struct Before;\n        #[derive(Clone)]\n        // ordinary macro payload comment\n        struct After;\n    }\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+
+    assert_eq!(diagnostics.len(), 2, "{}", output.stdout);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+            .collect::<Vec<_>>(),
+        [
+            "// late selected comment",
+            "// late selected method comment"
+        ]
+    );
 }
 
 #[test]
@@ -12734,6 +13044,52 @@ pub async fn inspect() {
             "{marker}"
         );
     }
+}
+
+#[test]
+fn tokio_155_select_cfg_arms_bind_the_segmented_parser_profile() {
+    let manifest = include_str!("fixtures/tokio-macros/Cargo.toml")
+        .replace("features = [\"rt\"]", "features = [\"rt\", \"macros\"]");
+    let fixture = tokio_macro_fixture(
+        &manifest,
+        r#"
+use runtime::select;
+
+pub async fn inspect() {
+    let _ = select! {
+        #[cfg(any())]
+        _ = unavailable_future() => unavailable_handler(),
+        #[cfg(all())]
+        value = async { 1 } => value,
+        else => 0,
+    };
+}
+"#,
+    );
+    let snapshot = analyze_fixture_offline(&fixture);
+    let status = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module")
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .find(|invocation| {
+            invocation
+                .path()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.name() == "select")
+        })
+        .map(|invocation| invocation.input().status().clone())
+        .expect("select invocation");
+
+    assert_eq!(
+        status,
+        MacroInputParseResult::Parsed(MacroParserProfile::Tokio(TokioMacroProfile::SelectCfg))
+    );
 }
 
 #[test]

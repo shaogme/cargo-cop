@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-cop"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "clap",
  "cop-analysis",
@@ -118,18 +118,19 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "cop-analysis"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-cargo",
  "cop-cfg",
  "cop-i18n",
  "cop-model",
  "cop-syntax",
+ "semver",
 ]
 
 [[package]]
 name = "cop-cargo"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -141,11 +142,11 @@ dependencies = [
 
 [[package]]
 name = "cop-cfg"
-version = "0.3.28"
+version = "0.3.29"
 
 [[package]]
 name = "cop-config"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -155,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "cop-i18n"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "language-tags",
  "u18n",
@@ -164,11 +165,11 @@ dependencies = [
 
 [[package]]
 name = "cop-model"
-version = "0.3.28"
+version = "0.3.29"
 
 [[package]]
 name = "cop-report"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-i18n",
  "cop-model",
@@ -177,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "cop-rules"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-analysis",
  "cop-config",
@@ -188,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "cop-syntax"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -276,6 +277,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"

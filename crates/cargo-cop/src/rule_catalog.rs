@@ -83,6 +83,10 @@ impl RuleCatalog {
                 name: "rule_catalog.item_spacing.summary",
                 locale: locale.as_tag().as_locale(),
             ),
+            RuleId::SiblingItemTriviaOrder => t!(
+                name: "rule_catalog.sibling_item_trivia_order.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
             RuleId::ChildModuleVisibility => t!(
                 name: "rule_catalog.child_module_visibility.summary",
                 locale: locale.as_tag().as_locale(),
@@ -182,6 +186,10 @@ impl RuleCatalog {
             ),
             RuleId::ItemSpacing => t!(
                 name: "rule_catalog.item_spacing.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::SiblingItemTriviaOrder => t!(
+                name: "rule_catalog.sibling_item_trivia_order.description",
                 locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildModuleVisibility => t!(

@@ -71,7 +71,12 @@ impl TokioMacroParser {
                 }
                 Some(Self::parsed(expressions, Vec::new()))
             }
-            TokioMacroProfile::Select => return Self::parse_tokio_select(source, tokens, range),
+            TokioMacroProfile::Select => {
+                return Self::parse_tokio_select(source, tokens, range, false)
+            }
+            TokioMacroProfile::SelectCfg => {
+                return Self::parse_tokio_select(source, tokens, range, true)
+            }
             TokioMacroProfile::Pin => Self::parse_tokio_pin(source, tokens, range),
             TokioMacroProfile::TaskLocal => Self::parse_tokio_task_local(tokens, range),
         };
@@ -104,8 +109,9 @@ impl TokioMacroParser {
         source: &SourceFile,
         tokens: &[Token],
         range: Range<usize>,
+        supports_cfg_arms: bool,
     ) -> MacroProfileParseOutcome {
-        Self::select_fragments(source, tokens, range).map_or_else(
+        Self::select_fragments(source, tokens, range, supports_cfg_arms).map_or_else(
             SelectFailure::into_profile_outcome,
             MacroProfileParseOutcome::Parsed,
         )
@@ -115,6 +121,7 @@ impl TokioMacroParser {
         source: &SourceFile,
         tokens: &[Token],
         range: Range<usize>,
+        supports_cfg_arms: bool,
     ) -> Result<ParsedMacroProfile, SelectFailure> {
         let mut cursor =
             TokenCursor::from_token_range(tokens, range).ok_or(SelectFailure::Invalid(None))?;
@@ -126,6 +133,12 @@ impl TokioMacroParser {
         let mut select_arms = Vec::new();
         while !cursor.is_empty() {
             let arm_start = fragments.len();
+            if cursor.at_punctuation("#") {
+                if !supports_cfg_arms {
+                    return Err(SelectFailure::at(&cursor));
+                }
+                Self::consume_cfg_attribute(&mut cursor)?;
+            }
             if cursor.consume_identifier("else") {
                 if !cursor.consume_punctuation("=>") {
                     return Err(SelectFailure::at(&cursor));
@@ -191,6 +204,37 @@ impl TokioMacroParser {
             offset_of: None,
             coverage_limits: vec![MacroInputLimit::ControlFlow],
         })
+    }
+
+    fn consume_cfg_attribute(cursor: &mut TokenCursor<'_>) -> Result<(), SelectFailure> {
+        let attribute_start = cursor.index();
+        if !cursor.consume_punctuation("#") {
+            return Err(SelectFailure::at(cursor));
+        }
+        let Some(attribute_range) = cursor.skip_delimited_group() else {
+            return Err(SelectFailure::at(cursor));
+        };
+        let Some(attribute_name) = cursor.tokens().get(attribute_range.start + 1) else {
+            return Err(SelectFailure::at(cursor));
+        };
+        let group_start = attribute_range.start + 2;
+        let Some(group_end) = Recovery::matching_delimiter(cursor.tokens(), group_start) else {
+            return Err(SelectFailure::at(cursor));
+        };
+        let valid_cfg_attribute = MacroSyntaxParser::is_identifier(attribute_name, "cfg")
+            && matches!(
+                cursor.tokens().get(group_start).map(Token::kind),
+                Some(TokenKind::OpenDelimiter(Delimiter::Parenthesis))
+            )
+            && group_end + 1 == attribute_range.end - 1;
+        if valid_cfg_attribute {
+            Ok(())
+        } else {
+            Err(SelectFailure::Invalid(Some(
+                cursor.tokens()[attribute_start].start()
+                    ..cursor.tokens()[attribute_range.end - 1].end(),
+            )))
+        }
     }
 
     fn parse_tokio_pin(

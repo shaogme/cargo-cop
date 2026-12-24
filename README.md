@@ -6,7 +6,7 @@
 
 `cargo-cop` is a static checker for Rust source code. It checks selected Cargo packages and targets against repository conventions, including module layout, visibility, declaration order, imports, and source structure.
 
-The project provides 24 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
+The project provides 25 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
 
 ## What it checks
 
@@ -17,12 +17,16 @@ The project provides 24 configurable rules, human-readable and JSON reports, and
 
 ## Development tests
 
-The external macro acceptance tests use a separate locked fixture so workspace dependency updates do not change which macro versions are tested. On a fresh Cargo cache, fetch the fixture once before running the workspace tests:
+The external macro acceptance tests use separate locked fixtures pinned to the audited `serde_json`, `log`, `tracing`, `anyhow`, and `tokio` releases. On a fresh Cargo cache, fetch the fixtures before running the workspace tests:
 
 ```sh
 cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/external-macros/Cargo.toml
+cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/log-history/Cargo.toml
+cargo fetch --locked --manifest-path crates/cargo-cop/tests/fixtures/tokio-macros/Cargo.toml
 cargo test --workspace --locked
 ```
+
+Update a fixture's locked package version only after reviewing that release's public macro definitions and adding version-boundary coverage to the catalog tests.
 
 ## Requirements
 
@@ -65,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.28
+      version: 0.3.29
   - run: cargo cop --workspace
 ```
 
@@ -76,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.28
+      version: 0.3.29
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -175,6 +179,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `module_file_layout` | An out-of-line child module file must not use the `mod.rs` layout. Crate roots are exempt. |
 | `no_lint_relaxation` | Reject `allow` lint attributes, including `cfg_attr` attributes that inject `allow`. |
 | `item_spacing` | Enforce blank-line spacing between adjacent structs, enums, unions, type aliases, traits, constants, statics, functions, and impl blocks in an item scope. All other checked pairs require one blank line, including impl blocks next to any listed kind; consecutive constants, statics, or type aliases of the same kind allow zero or one blank line. `const fn` items follow the function rule. |
+| `sibling_item_trivia_order` | Between adjacent direct items in a source scope, order separator content as blank lines, comments, then the next item's outer attributes. |
 | `child_module_visibility` | Child modules are private by default. `pub` and `pub(crate)` are allowed only for modules containing nested modules, `use` items with private, `pub`, or `pub(crate)` visibility, `macro_rules!` definitions, type aliases, structs, enums, traits, unions, constants, or statics. |
 | `no_parent_path_attribute` | An external module's `#[path]` attribute must not contain a `..` path component, including paths nested in `cfg_attr`. |
 | `no_parent_private_dependency` | A child module must not resolve an explicit `super::`/`crate::` path to a private ancestor item. |

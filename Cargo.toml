@@ -16,7 +16,7 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 rust-version = "1.91"
-version = "0.3.28"
+version = "0.3.29"
 license = "MIT OR Apache-2.0"
 authors = ["Shao G. <shaogme@gmail.com>"]
 repository = "https://github.com/shaogme/cargo-cop"
@@ -24,17 +24,18 @@ categories = ["development-tools"]
 
 [workspace.dependencies]
 clap = { version = "=4.5.53", features = ["derive"] }
-cop-cfg = { path = "crates/cop-cfg", version = "0.3.28" }
-cop-model = { path = "crates/cop-model", version = "0.3.28" }
-cop-config = { path = "crates/cop-config", version = "0.3.28" }
-cop-cargo = { path = "crates/cop-cargo", version = "0.3.28" }
-cop-syntax = { path = "crates/cop-syntax", version = "0.3.28" }
-cop-analysis = { path = "crates/cop-analysis", version = "0.3.28" }
-cop-rules = { path = "crates/cop-rules", version = "0.3.28" }
-cop-report = { path = "crates/cop-report", version = "0.3.28" }
-cop-i18n = { path = "crates/cop-i18n", version = "0.3.28" }
+cop-cfg = { path = "crates/cop-cfg", version = "0.3.29" }
+cop-model = { path = "crates/cop-model", version = "0.3.29" }
+cop-config = { path = "crates/cop-config", version = "0.3.29" }
+cop-cargo = { path = "crates/cop-cargo", version = "0.3.29" }
+cop-syntax = { path = "crates/cop-syntax", version = "0.3.29" }
+cop-analysis = { path = "crates/cop-analysis", version = "0.3.29" }
+cop-rules = { path = "crates/cop-rules", version = "0.3.29" }
+cop-report = { path = "crates/cop-report", version = "0.3.29" }
+cop-i18n = { path = "crates/cop-i18n", version = "0.3.29" }
 u18n = "=0.4.1"
 u18n-compiler = "=0.4.1"
 serde = { version = "1.0", features = ["derive"] }
+semver = "1.0"
 serde_json = "1.0"
 toml = "0.8"

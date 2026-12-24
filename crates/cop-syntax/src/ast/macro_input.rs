@@ -66,6 +66,7 @@ pub enum TokioMacroProfile {
     Join,
     TryJoin,
     Select,
+    SelectCfg,
     Pin,
     TaskLocal,
 }

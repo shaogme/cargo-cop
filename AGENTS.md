@@ -115,6 +115,30 @@ fn get_user() -> User {
 
 ```
 
+### 2.4 Sibling Item Separator Order
+
+Between adjacent direct items in the same source scope, separator content must follow this order: blank lines, comments, then the outer attributes of the next item immediately before its header. Any category may be omitted or repeated. This applies to module scopes, trait and impl associated items, foreign items, and source block scopes. A non-item node or parse boundary breaks adjacency. Inner attributes and attributes nested inside another attribute are not separator events.
+
+Valid ordering:
+
+```rust
+fn first() {}
+
+// Comment for the next item.
+#[cfg(feature = "extra")]
+fn second() {}
+```
+
+Invalid ordering: a blank line follows the comment.
+
+```rust
+fn first() {}
+// Comment for the next item.
+
+#[cfg(feature = "extra")]
+fn second() {}
+```
+
 ---
 
 ## 3. Module & Architecture Constraints

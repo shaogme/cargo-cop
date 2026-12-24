@@ -1,1 +1,4 @@
-// The acceptance tests replace this source while preserving the locked graph.
+pub async fn inspect() {
+    let future = async {};
+    runtime::pin!(future);
+}

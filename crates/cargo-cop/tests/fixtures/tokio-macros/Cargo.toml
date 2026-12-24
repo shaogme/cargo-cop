@@ -13,4 +13,4 @@ path = "lib.rs"
 fixture-macros = ["runtime/macros"]
 
 [dependencies]
-runtime = { package = "tokio", version = "=1.54.1", default-features = false, features = ["rt"] }
+runtime = { package = "tokio", version = "=1.55.0", default-features = false, features = ["rt"] }

@@ -25,10 +25,10 @@ use crate::{
 
 use self::items::{Parser, ParserInput};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
 /// Controls syntax parsing and supplies any identities resolved by a caller.
 ///
 /// Without bindings, macro inputs are retained as opaque token trees.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseOptions {
     edition: String,
     macro_profiles: Vec<MacroProfileBinding>,
