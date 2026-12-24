@@ -116,7 +116,7 @@ impl CfgProbe {
         for (name, since) in [(ATOMICS, [1, 91, 0]), (ALIGNMENT, [1, 100, 0])] {
             let status = if !standard_target {
                 CfgCoverage::Unknown(CfgUnavailable::UnverifiedTarget)
-            } else if rustc.channel == "stable" && (since..[1, 101, 0]).contains(&rustc.version) {
+            } else if rustc.channel == "stable" && (since..[1, 102, 0]).contains(&rustc.version) {
                 CfgCoverage::Complete
             } else {
                 CfgCoverage::Unknown(CfgUnavailable::UnverifiedCompiler)
@@ -129,7 +129,7 @@ impl CfgProbe {
 
 #[cfg(test)]
 mod tests {
-    use cop_cfg::{CfgDecision, CfgExpression, CfgValue};
+    use cop_cfg::{CfgCoverage, CfgDecision, CfgExpression, CfgValue};
 
     use super::CfgProbe;
     use crate::selection::target_config::RustcInfo;
@@ -245,6 +245,12 @@ mod tests {
                 .decide(false),
             CfgDecision::Unknown
         );
+        rustc.channel = "stable".into();
+        rustc.version = [1, 101, 0];
+        let stable_101 = CfgProbe::coverage(&rustc, true);
+        for key in ["target_has_atomic", "target_has_atomic_primitive_alignment"] {
+            assert_eq!(stable_101.keys[key], CfgCoverage::Complete, "{key}");
+        }
         for channel in ["stable", "nightly"] {
             rustc.channel = channel.into();
             rustc.version = [1, 102, 0];

@@ -352,7 +352,7 @@ mod tests {
         let wasm = query("wasm32-unknown-emscripten");
         let cas = "target_has_atomic";
         let align = "target_has_atomic_primitive_alignment";
-        if rustc.channel != "stable" || !([1, 91, 0]..[1, 101, 0]).contains(&rustc.version) {
+        if rustc.channel != "stable" || !([1, 91, 0]..[1, 102, 0]).contains(&rustc.version) {
             assert_eq!(linux.evaluate(cas, Some("ptr")), CfgDecision::Unknown);
             assert_eq!(thumb.evaluate(cas, Some("ptr")), CfgDecision::Unknown);
             return;

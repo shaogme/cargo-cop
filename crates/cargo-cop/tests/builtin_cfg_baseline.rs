@@ -119,7 +119,7 @@ fn source_selects_the_correct_arm_on_cas_and_non_cas_targets() {
         .and_then(|value| value.split_once('.'))
         .filter(|(_, patch)| patch.parse::<u32>().is_ok())
         .and_then(|(minor, _)| minor.parse::<u32>().ok());
-    if !matches!(stable_minor, Some(91..=100)) {
+    if !matches!(stable_minor, Some(91..=101)) {
         let fixture = Fixture::new(
             "unverified-atomic-cfg",
             r#"#[cfg(target_has_atomic="ptr")]

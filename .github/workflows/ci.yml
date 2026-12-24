@@ -31,7 +31,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Rust 仓库规范检查
-        run: cargo run -p cargo-cop -- --all-targets --all-features --workspace
+        run: cargo run -p cargo-cop --release -- --all-targets --all-features --workspace
 
       - name: 下载离线宏测试的锁定依赖
         run: |
