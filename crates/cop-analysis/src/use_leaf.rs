@@ -32,6 +32,14 @@ impl<'a> UseLeaf<'a> {
 
     pub(crate) fn module_item<'m>(&self, module: &'m ModuleNode) -> Option<&'m SyntaxNode> {
         let output = module.parse_output();
+        self.root_item_in_scope(output, module.scope_id())
+    }
+
+    pub(crate) fn root_item_in_scope<'o>(
+        &self,
+        output: &'o ParseOutput,
+        scope_id: AstNodeId,
+    ) -> Option<&'o SyntaxNode> {
         let mut current = self.node.parent();
         while let Some(id) = current {
             let ancestor = output.node(id)?;
@@ -42,7 +50,7 @@ impl<'a> UseLeaf<'a> {
             if ancestor
                 .item_syntax()
                 .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Use))
-                && ancestor.parent() == Some(module.scope_id())
+                && ancestor.parent() == Some(scope_id)
             {
                 return Some(ancestor);
             }

@@ -5,16 +5,19 @@ use crate::symbol_index::{SymbolIndexSupport, SymbolRecord};
 
 pub(super) struct SymbolLookup<'a> {
     symbols: &'a [SymbolRecord],
+    resolution_symbols: &'a [SymbolRecord],
     extern_prelude_crates: &'a BTreeMap<usize, BTreeSet<String>>,
 }
 
 impl<'a> SymbolLookup<'a> {
     pub(super) fn new(
         symbols: &'a [SymbolRecord],
+        resolution_symbols: &'a [SymbolRecord],
         extern_prelude_crates: &'a BTreeMap<usize, BTreeSet<String>>,
     ) -> Self {
         Self {
             symbols,
+            resolution_symbols,
             extern_prelude_crates,
         }
     }
@@ -42,6 +45,7 @@ impl<'a> SymbolLookup<'a> {
             let candidates = self
                 .symbols
                 .iter()
+                .chain(self.resolution_symbols)
                 .filter(|symbol| {
                     symbol.context_index() == state.context_index
                         && symbol.namespace() == scope

@@ -73,8 +73,7 @@ impl TypeDefinitionCandidateResolver {
         for depth in (0..=module.namespace().len()).rev() {
             let scope = &module.namespace()[..depth];
             let scoped_symbols = index
-                .symbols()
-                .iter()
+                .resolution_symbols()
                 .filter(|symbol| {
                     symbol.context_index() == module.context_index()
                         && symbol.namespace() == scope
@@ -152,8 +151,7 @@ impl TypeDefinitionCandidateResolver {
                 append_optional_condition(
                     &mut conditions,
                     index
-                        .definitions()
-                        .get(alias.index())
+                        .resolution_definition(*alias)
                         .and_then(DefinitionRecord::cfg_condition),
                 );
             }

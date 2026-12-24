@@ -300,6 +300,7 @@ impl ItemSyntaxParser {
         parent: AstNodeId,
     ) -> Option<MacroDefinition> {
         let (definition, next_index) = SyntaxCollector::macro_definition(
+            Some(context.source),
             context.tokens,
             *context.cursor,
             Some(parent),

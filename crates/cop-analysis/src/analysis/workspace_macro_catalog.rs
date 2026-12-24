@@ -3,11 +3,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use cop_cargo::{SelectedPackage, TargetContext, WorkspaceDependencyProvider};
 use cop_model::ScanStatus;
 use cop_syntax::{
-    AstNodeId, CoverageStatus, ItemSyntaxKind, MacroDefinition, MacroMatcherBinding, ParseOutput,
-    RustEdition, SyntaxNode, VisibilityKind,
+    AstNodeId, CoverageStatus, ItemSyntaxKind, MacroDefinition, MacroMatcherBinding,
+    MacroProviderContext, MacroProviderContextData, ParseOutput, RustEdition, SyntaxNode,
+    VisibilityKind,
 };
 
-use crate::{cfg_eval::CfgDecision, use_leaf::UseLeaf, ModuleNode};
+use crate::{
+    cfg_eval::CfgDecision,
+    module_graph::ExpansionRecord,
+    symbol_index::{SymbolIndexBuilder, SymbolRecord},
+    use_leaf::UseLeaf,
+    ModuleNode,
+};
+
+#[cfg(test)]
+use crate::symbol_index::{SymbolKind, SymbolRecordData, SymbolVisibility};
+#[cfg(test)]
+use cop_syntax::MacroDefinitionState;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct WorkspaceMacroContext {
@@ -40,6 +52,7 @@ struct WorkspaceMacroProvider {
     definitions: BTreeMap<String, WorkspaceMacroDefinition>,
     unknown_definitions: BTreeSet<String>,
     reexports: Vec<WorkspaceMacroReexport>,
+    resolution_symbols: Vec<SymbolRecord>,
     feature_context_uncertain: bool,
     coverage_complete: bool,
     complete: bool,
@@ -89,6 +102,7 @@ impl WorkspaceMacroCatalog {
     pub(crate) fn from_analysis(
         package: &SelectedPackage,
         modules: &[ModuleNode],
+        expansions: &[ExpansionRecord],
         status: ScanStatus,
         compilation_unit_id: Option<&str>,
     ) -> Self {
@@ -112,10 +126,27 @@ impl WorkspaceMacroCatalog {
                 definitions: BTreeMap::new(),
                 unknown_definitions: BTreeSet::new(),
                 reexports: Vec::new(),
+                resolution_symbols: Vec::new(),
                 feature_context_uncertain: !target.features().is_certain(),
                 coverage_complete: status == ScanStatus::Complete && root_is_present,
                 complete: status == ScanStatus::Complete && root_is_present,
             };
+            if provider.coverage_complete {
+                let source_modules = target_modules
+                    .iter()
+                    .map(|module| (**module).clone())
+                    .collect::<Vec<_>>();
+                let target_expansions = expansions
+                    .iter()
+                    .filter(|expansion| expansion.context_index == context_index)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                provider.resolution_symbols =
+                    SymbolIndexBuilder::build(package, &source_modules, &target_expansions)
+                        .resolution_symbols()
+                        .cloned()
+                        .collect();
+            }
             for module in &target_modules {
                 let module_is_complete = Self::module_coverage_complete(module);
                 provider.coverage_complete &= module_is_complete;
@@ -165,6 +196,26 @@ impl WorkspaceMacroCatalog {
                 }
             }
         }
+    }
+
+    pub(crate) fn provider_resolution_symbols(
+        &self,
+        macro_context: &MacroProviderContext,
+    ) -> Option<&[SymbolRecord]> {
+        let context = WorkspaceMacroContext {
+            package_id: macro_context.package_id().to_owned(),
+            compilation_unit_id: macro_context.compilation_unit_id().to_owned(),
+            target_triple: macro_context.target_triple().to_owned(),
+            host_target: macro_context.is_host_target(),
+            cfg_test: false,
+        };
+        let provider = self.providers.get(&context)?;
+        let known_macro = provider
+            .definitions
+            .values()
+            .any(|definition| definition.stable_id == macro_context.stable_identity());
+        (known_macro && provider.coverage_complete)
+            .then_some(provider.resolution_symbols.as_slice())
     }
 
     pub(crate) fn lookup(&self, request: WorkspaceMacroLookupRequest<'_>) -> WorkspaceMacroLookup {
@@ -342,12 +393,14 @@ impl WorkspaceMacroCatalog {
             provider.complete = false;
             return;
         }
-        let edition = RustEdition::parse(target.edition()).unwrap_or(RustEdition::E2015);
-        let binding = MacroMatcherBinding::new(
-            definition.state(),
-            edition,
-            definition.matcher_program().to_vec(),
-        );
+        let Some(edition) = RustEdition::parse(target.edition()) else {
+            provider
+                .unknown_definitions
+                .insert(definition.name().to_owned());
+            provider.complete = false;
+            provider.coverage_complete = false;
+            return;
+        };
         let source_path = module
             .file_path()
             .strip_prefix(package.package_root())
@@ -361,6 +414,19 @@ impl WorkspaceMacroCatalog {
             definition.start(),
             definition.end()
         );
+        let binding = MacroMatcherBinding::new(
+            definition.state(),
+            edition,
+            definition.matcher_program().to_vec(),
+        )
+        .with_provider_context(MacroProviderContext::new(MacroProviderContextData {
+            stable_identity: stable_id.clone(),
+            package_id: package.id().to_owned(),
+            compilation_unit_id: target.compilation_unit_id().to_owned(),
+            target_triple: target.target_triple().to_owned(),
+            host_target: target.uses_host_target(),
+            crate_root: package.name().to_owned(),
+        }));
         let macro_name = definition.name().to_owned();
         match provider.definitions.get(&macro_name) {
             Some(existing) if existing.stable_id != stable_id => {
@@ -579,6 +645,14 @@ impl WorkspaceMacroCatalog {
             .unknown_definitions
             .extend(source.unknown_definitions.iter().cloned());
         target.reexports.extend(source.reexports.iter().cloned());
+        if target.resolution_symbols.is_empty() {
+            target.resolution_symbols = source.resolution_symbols.clone();
+        } else if !source.resolution_symbols.is_empty()
+            && target.resolution_symbols != source.resolution_symbols
+        {
+            target.resolution_symbols.clear();
+            target.coverage_complete = false;
+        }
         for (name, definition) in &source.definitions {
             match target.definitions.get(name) {
                 Some(existing) if existing.stable_id != definition.stable_id => {
@@ -592,5 +666,86 @@ impl WorkspaceMacroCatalog {
                 None => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+fn provider(symbol_name: &str) -> WorkspaceMacroProvider {
+    let symbol = SymbolRecord::new(SymbolRecordData {
+        name: symbol_name.to_owned(),
+        kind: SymbolKind::Struct,
+        visibility: SymbolVisibility::Public,
+        context_index: 0,
+        target_name: "base".to_owned(),
+        namespace: Vec::new(),
+        target_namespace: None,
+        target_path: None,
+        external_crate: None,
+        file_path: "src/lib.rs".into(),
+        span: None,
+        cfg_condition: None,
+    });
+    WorkspaceMacroProvider {
+        definitions: [(
+            "check".to_owned(),
+            WorkspaceMacroDefinition {
+                binding: MacroMatcherBinding::new(
+                    MacroDefinitionState::Usable,
+                    RustEdition::E2021,
+                    Vec::new(),
+                ),
+                stable_id: "macro:base:check".to_owned(),
+            },
+        )]
+        .into(),
+        unknown_definitions: Default::default(),
+        reexports: Vec::new(),
+        resolution_symbols: vec![symbol],
+        feature_context_uncertain: false,
+        coverage_complete: true,
+        complete: true,
+    }
+}
+
+#[cfg(test)]
+fn macro_context(target_triple: &str) -> MacroProviderContext {
+    MacroProviderContext::new(MacroProviderContextData {
+        stable_identity: "macro:base:check".to_owned(),
+        package_id: "base 0.1.0".to_owned(),
+        compilation_unit_id: "shared-unit".to_owned(),
+        target_triple: target_triple.to_owned(),
+        host_target: false,
+        crate_root: "base".to_owned(),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn provider_resolution_uses_the_macro_target_context() {
+    let mut catalog = WorkspaceMacroCatalog::default();
+    for (target_triple, symbol_name) in [
+        ("x86_64-unknown-linux-gnu", "LinuxOnly"),
+        ("x86_64-pc-windows-msvc", "WindowsOnly"),
+    ] {
+        catalog.providers.insert(
+            WorkspaceMacroContext {
+                package_id: "base 0.1.0".to_owned(),
+                compilation_unit_id: "shared-unit".to_owned(),
+                target_triple: target_triple.to_owned(),
+                host_target: false,
+                cfg_test: false,
+            },
+            provider(symbol_name),
+        );
+    }
+
+    for (target_triple, expected) in [
+        ("x86_64-unknown-linux-gnu", "LinuxOnly"),
+        ("x86_64-pc-windows-msvc", "WindowsOnly"),
+    ] {
+        let symbols = catalog
+            .provider_resolution_symbols(&macro_context(target_triple))
+            .expect("matching provider context");
+        assert_eq!(symbols[0].name(), expected);
     }
 }

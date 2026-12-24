@@ -161,8 +161,6 @@ cargo cop --list-rules --locale zh-CN --format json
 
 `--list-rules` 和 `--explain-rule` 互斥，且不能与扫描范围或配置覆盖选项组合；可以与 `--format` 和 `--locale` 组合。规则查询使用命令行或环境 locale，不读取项目配置、不发现 workspace，也不查询 Cargo metadata。显示的默认值是工具内置默认值。规则目录 JSON 使用独立的 schema 版本 `1`，扫描诊断 JSON 使用 schema 版本 `5`。
 
-JSON schema 5 的分析代码可扩展。`analysis:macro_expansion_limited` 表示已解析宏输入，但尚未完整建模展开效果或确认特性可用性，并非宏输入不透明。`include_str!` 和 `include_bytes!` 的文件值本身不会使扫描结果变为 `partial`。
-
 Target triple 选择优先级依次为：一项或多项 CLI `--target`（整体替代配置列表）、配置中的 `scan.target_triples`、`CARGO_BUILD_TARGET`、Cargo 的 `build.target` 设置、Rust host triple。proc-macro 和 build-script targets 只使用 host triple，并在 host 上下文中分析一次。跨平台选择只查询 Cargo metadata 和 `rustc --print cfg`，不编译项目，也不要求安装目标平台的标准库。工具不会执行 build script；脚本提供的自定义 cfg 需通过 `--cfg` 或 `[[cfg]]` 显式声明。
 
 Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 default features、可选依赖和 workspace package 间的 feature 传递。如果命令行提供了 `--features`，它会替代配置中的 feature 列表。

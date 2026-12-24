@@ -21,7 +21,7 @@ use super::{
 
 use crate::ModuleNode;
 
-use path_resolver::{PathResolutionQuery, PathResolver};
+use path_resolver::{PathResolutionQuery, PathResolver, PathResolverData};
 use type_candidates::{TypeDefinitionCandidateResolver, TypeDefinitionQuery};
 
 pub struct ConditionedPathResolutionQuery<'a> {
@@ -36,6 +36,8 @@ pub struct ConditionedPathResolutionQuery<'a> {
 pub struct SymbolIndex {
     symbols: Vec<SymbolRecord>,
     definitions: Vec<DefinitionRecord>,
+    resolution_symbols: Vec<SymbolRecord>,
+    expansion_definitions: Vec<DefinitionRecord>,
     extern_prelude_crates: BTreeMap<usize, BTreeSet<String>>,
     prelude_configurations: BTreeMap<usize, PreludeConfig>,
     no_implicit_prelude_scopes: BTreeSet<(usize, Vec<String>)>,
@@ -72,6 +74,42 @@ impl SymbolIndex {
 
     pub fn definitions(&self) -> &[DefinitionRecord] {
         &self.definitions
+    }
+
+    pub fn expansion_definition(&self, definition: DefinitionId) -> Option<&DefinitionRecord> {
+        let index = definition.index().checked_sub(self.definitions.len())?;
+        self.expansion_definitions.get(index)
+    }
+
+    pub(crate) fn resolution_definition(
+        &self,
+        definition: DefinitionId,
+    ) -> Option<&DefinitionRecord> {
+        self.definitions
+            .get(definition.index())
+            .or_else(|| self.expansion_definition(definition))
+    }
+
+    pub(crate) fn resolution_symbols(&self) -> impl Iterator<Item = &SymbolRecord> {
+        self.symbols.iter().chain(&self.resolution_symbols)
+    }
+
+    pub(super) fn push_resolution_symbol(&mut self, mut symbol: SymbolRecord) {
+        let definition_id =
+            DefinitionId::new(self.definitions.len() + self.expansion_definitions.len());
+        symbol.set_definition_id(definition_id);
+        self.expansion_definitions
+            .push(DefinitionRecord::module(symbol.clone()));
+        self.resolution_symbols.push(symbol);
+    }
+
+    pub(super) fn push_resolution_lexical(&mut self, mut definition: LexicalDefinitionRecord) {
+        let definition_id =
+            DefinitionId::new(self.definitions.len() + self.expansion_definitions.len());
+        definition.set_definition_id(definition_id);
+        self.expansion_definitions
+            .push(DefinitionRecord::lexical(definition.clone()));
+        self.local_bindings.push_resolution_definition(definition);
     }
 
     pub(crate) fn type_definition_candidates_at(
@@ -213,13 +251,14 @@ impl SymbolIndex {
     }
 
     fn path_resolver(&self) -> PathResolver<'_> {
-        PathResolver::new(
-            &self.symbols,
-            &self.extern_prelude_crates,
-            &self.prelude_configurations,
-            &self.no_implicit_prelude_scopes,
-            &self.local_bindings,
-        )
+        PathResolver::new(PathResolverData {
+            symbols: &self.symbols,
+            resolution_symbols: &self.resolution_symbols,
+            extern_prelude_crates: &self.extern_prelude_crates,
+            prelude_configurations: &self.prelude_configurations,
+            no_implicit_prelude_scopes: &self.no_implicit_prelude_scopes,
+            local_bindings: &self.local_bindings,
+        })
     }
 }
 

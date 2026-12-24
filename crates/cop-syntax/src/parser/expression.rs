@@ -273,6 +273,7 @@ impl SyntaxCollector {
     }
 
     pub(super) fn macro_definition(
+        source: Option<&SourceFile>,
         tokens: &[Token],
         start: usize,
         scope: Option<AstNodeId>,
@@ -292,6 +293,7 @@ impl SyntaxCollector {
         }
         MacroDefinitionParser::parse(
             MacroDefinitionParseContext {
+                source,
                 tokens,
                 scope,
                 edition,
@@ -303,7 +305,7 @@ impl SyntaxCollector {
     }
 
     pub(super) fn macro_definition_end(tokens: &[Token], start: usize) -> Option<usize> {
-        Self::macro_definition(tokens, start, None, None).map(|(_, next_index)| next_index)
+        Self::macro_definition(None, tokens, start, None, None).map(|(_, next_index)| next_index)
     }
 
     pub(super) fn macro_item_end(tokens: &[Token], start: usize) -> Option<usize> {

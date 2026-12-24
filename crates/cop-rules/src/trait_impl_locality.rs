@@ -428,7 +428,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
             }
             ResolutionTarget::Primitive => TypeInspection::PrimitiveType,
             ResolutionTarget::Definition(definition) => {
-                let Some(symbol) = self.snapshot.facts().definition(*definition) else {
+                let Some(symbol) = self.snapshot.facts().resolution_definition(*definition) else {
                     return TypeInspection::Unknown(view.bounds());
                 };
                 match symbol.kind() {
@@ -577,12 +577,12 @@ fn push_resolution_conditions(
     conditions: &mut Vec<Option<String>>,
 ) {
     if let ResolutionTarget::Definition(definition) = resolution.target() {
-        if let Some(record) = snapshot.facts().definition(*definition) {
+        if let Some(record) = snapshot.facts().resolution_definition(*definition) {
             conditions.push(record.cfg_condition().map(str::to_owned));
         }
     }
     for definition in resolution.alias_definitions() {
-        if let Some(record) = snapshot.facts().definition(*definition) {
+        if let Some(record) = snapshot.facts().resolution_definition(*definition) {
             conditions.push(record.cfg_condition().map(str::to_owned));
         }
     }

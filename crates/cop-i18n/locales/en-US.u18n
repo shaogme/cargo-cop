@@ -44,6 +44,7 @@ message analysis.cfg_dependency_unknown = "Could not statically determine the ta
 message analysis.dependency_plan_mismatch = "The provided compilation plan does not match this target’s dependency declarations";
 message analysis.include_dynamic_input = "include! brings source code in at compile time, so the static module graph cannot determine its contents";
 message analysis.macro_generated_module = "The item macro {name} was not expanded and may generate a module declaration";
+message analysis.macro_expansion_limited = "The item macro {name} could not be fully expanded; generated items may be missing";
 message analysis.macro_definition_malformed = "The local macro_rules! definition has malformed matcher structure";
 message analysis.macro_definition_unsupported = "The local macro_rules! definition uses matcher syntax that cargo-cop cannot analyze";
 message analysis.macro_identity_uncertain = "The local macro has multiple possible definitions or an unknown configuration, so its matcher was not applied";

@@ -54,6 +54,7 @@ pub(super) struct LexicalDefinitionData {
     pub(super) visible_from: usize,
     pub(super) cfg_condition: Option<String>,
     pub(super) target_path: Option<Vec<String>>,
+    pub(super) resolution_overlay_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,6 +72,7 @@ pub struct LexicalDefinitionRecord {
     visible_from: usize,
     cfg_condition: Option<String>,
     target_path: Option<Vec<String>>,
+    resolution_overlay_id: Option<String>,
 }
 
 impl LexicalDefinitionRecord {
@@ -89,6 +91,7 @@ impl LexicalDefinitionRecord {
             visible_from: data.visible_from,
             cfg_condition: data.cfg_condition,
             target_path: data.target_path,
+            resolution_overlay_id: data.resolution_overlay_id,
         }
     }
 
@@ -146,6 +149,10 @@ impl LexicalDefinitionRecord {
 
     pub fn target_path(&self) -> Option<&[String]> {
         self.target_path.as_deref()
+    }
+
+    pub fn is_resolution_overlay(&self) -> bool {
+        self.resolution_overlay_id.is_some()
     }
 }
 
@@ -213,6 +220,14 @@ impl DefinitionRecord {
             DefinitionSource::Module(symbol) => Some(symbol),
             DefinitionSource::Lexical(_) => None,
         }
+    }
+
+    pub fn is_resolution_overlay(&self) -> bool {
+        self.module_symbol()
+            .is_some_and(SymbolRecord::is_resolution_overlay)
+            || self
+                .lexical_record()
+                .is_some_and(LexicalDefinitionRecord::is_resolution_overlay)
     }
 
     pub fn lexical_record(&self) -> Option<&LexicalDefinitionRecord> {

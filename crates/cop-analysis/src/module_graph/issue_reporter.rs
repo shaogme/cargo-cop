@@ -9,11 +9,13 @@ use cop_cargo::{SelectedPackage, TargetContext};
 use cop_i18n::{t, RenderError};
 use cop_model::{AnalysisIssueKind, Diagnostic, Severity, ToolErrorKind};
 use cop_syntax::{
-    CoverageStatus, ItemSyntaxKind, MacroCaptureCoverage, MacroDefinitionState,
-    MacroInputParseResult, MacroMatcherOutcome, ParseIssueCode, ParseOutput,
+    AstNodeId, CoverageStatus, ItemSyntaxKind, ParseIssueCode, ParseOutput, SyntaxNode,
 };
 
-use super::scope::{IssueRequest, ModuleScope, ScopeSupport};
+use super::{
+    expansion::CallsiteKey,
+    scope::{IssueRequest, ModuleScope, ScopeSupport},
+};
 use crate::{CfgDecision, ConfiguredAst, ConfiguredAstIssueKind};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -70,6 +72,14 @@ impl<'a> GraphIssueReporter<'a> {
         self.diagnostics
     }
 
+    pub(super) fn append(&mut self, mut other: Self) {
+        self.diagnostics.append(&mut other.diagnostics);
+        self.reported_parse.append(&mut other.reported_parse);
+        self.reported_unknown.append(&mut other.reported_unknown);
+        self.reported_malformed
+            .append(&mut other.reported_malformed);
+    }
+
     pub(super) fn report_tool_io(&mut self, message: Cow<'static, str>, error: &Error) {
         self.diagnostics.push(
             Diagnostic::tool(ToolErrorKind::Io, message)
@@ -86,38 +96,38 @@ impl<'a> GraphIssueReporter<'a> {
         &mut self,
         scope: &ModuleScope,
         configured: &ConfiguredAst,
+        complete_calls: &BTreeSet<CallsiteKey>,
+        limited_calls: &BTreeSet<CallsiteKey>,
     ) -> Result<(), RenderError> {
-        for item in ScopeSupport::scope_children(&scope.source, scope.scope_id) {
+        for item in scope.source.syntax_nodes() {
+            if !Self::node_belongs_to_scope(&scope.source, item, scope.scope_id) {
+                continue;
+            }
             let Some(ItemSyntaxKind::Macro(invocation)) =
                 item.item_syntax().map(|data| data.kind())
             else {
                 continue;
             };
-            let may_generate_items = matches!(
-                invocation.input().status(),
-                MacroInputParseResult::Unbound
-                    | MacroInputParseResult::ExternalDefinitionUnavailable { .. }
-                    | MacroInputParseResult::ExternalIdentityUncertain { .. }
-                    | MacroInputParseResult::ThirdPartyIdentityUnknown { .. }
-                    | MacroInputParseResult::Matcher(
-                        MacroMatcherOutcome::IdentityUncertain
-                            | MacroMatcherOutcome::BudgetExceeded
-                            | MacroMatcherOutcome::MatcherLimited { .. }
-                    )
-                    | MacroInputParseResult::Matcher(MacroMatcherOutcome::DefinitionUnavailable(
-                        MacroDefinitionState::Unsupported
-                    ))
-                    | MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
-                        capture_coverage: MacroCaptureCoverage::Complete
-                            | MacroCaptureCoverage::Unsupported,
-                        ..
-                    })
-            );
-            if !may_generate_items
+            let callsite_key = CallsiteKey {
+                file_path: scope.file_path.clone(),
+                start: invocation.start(),
+                end: invocation.end(),
+            };
+            if complete_calls.contains(&callsite_key)
+                || !limited_calls.contains(&callsite_key)
                 || configured
                     .node(item.id())
                     .is_none_or(|node| node.availability_decision() == CfgDecision::False)
             {
+                continue;
+            }
+            let key = ParseIssueKey {
+                kind: AnalysisIssueKind::MacroExpansionLimited.as_str(),
+                path: scope.file_path.clone(),
+                start: invocation.start(),
+                end: invocation.end(),
+            };
+            if !self.reported_parse.insert(key) {
                 continue;
             }
             let name = invocation
@@ -126,9 +136,9 @@ impl<'a> GraphIssueReporter<'a> {
                 .last()
                 .map_or("", |segment| segment.name());
             self.report(IssueRequest {
-                kind: AnalysisIssueKind::MacroGeneratedModule,
+                kind: AnalysisIssueKind::MacroExpansionLimited,
                 severity: Severity::Warning,
-                message: t!(name: "analysis.macro_generated_module", args: { name: name })?,
+                message: t!(name: "analysis.macro_expansion_limited", args: { name: name })?,
                 span: scope
                     .source
                     .source()
@@ -142,6 +152,17 @@ impl<'a> GraphIssueReporter<'a> {
             });
         }
         Ok(())
+    }
+
+    fn node_belongs_to_scope(output: &ParseOutput, node: &SyntaxNode, scope_id: AstNodeId) -> bool {
+        let mut current = node.parent();
+        while let Some(id) = current {
+            if id == scope_id {
+                return true;
+            }
+            current = output.node(id).and_then(SyntaxNode::parent);
+        }
+        false
     }
 
     pub(super) fn report_parse_issues(

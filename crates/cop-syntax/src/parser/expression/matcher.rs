@@ -8,8 +8,8 @@ use super::matcher_definition::{MatcherDefinitionParser, ParsedMatcher};
 use crate::{
     ast::{
         MacroCapture, MacroCaptureCoverage, MacroCaptureOccurrence, MacroDefinitionArm,
-        MacroFragmentSpecifier, MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator,
-        MacroTokenTree,
+        MacroDefinitionState, MacroFragmentSpecifier, MacroMatcherElement, MacroMatcherOutcome,
+        MacroRepetitionOperator, MacroTokenTree,
     },
     Delimiter, RustEdition, SourceFile, Token, TokenKind,
 };
@@ -92,6 +92,9 @@ impl LocalMatcher {
             remaining: MATCH_OPERATION_BUDGET,
         };
         for (arm_index, arm) in arms.iter().enumerate() {
+            if arm.matcher_state() != MacroDefinitionState::Usable {
+                return MacroMatcherOutcome::DefinitionUnavailable(arm.matcher_state());
+            }
             let mut captures = BTreeMap::new();
             let mut capture_log = Vec::new();
             let mut state = MatchState {
@@ -105,6 +108,7 @@ impl LocalMatcher {
             };
             match Self::match_sequence(arm.matcher(), trees, 0, true, &mut state) {
                 SequenceResult::Matched(end) if end == trees.len() => {
+                    Self::ensure_capture_entries(arm.matcher(), &mut captures);
                     let captures = captures
                         .into_iter()
                         .map(|(name, capture)| {
@@ -134,6 +138,27 @@ impl LocalMatcher {
             }
         }
         MacroMatcherOutcome::NoArm
+    }
+
+    fn ensure_capture_entries(
+        matcher: &[MacroMatcherElement],
+        captures: &mut BTreeMap<String, CaptureData>,
+    ) {
+        for element in matcher {
+            match element {
+                MacroMatcherElement::Metavariable { name, fragment, .. } => {
+                    captures.entry(name.clone()).or_insert_with(|| CaptureData {
+                        fragment: *fragment,
+                        occurrences: Vec::new(),
+                    });
+                }
+                MacroMatcherElement::Group { elements, .. }
+                | MacroMatcherElement::Repetition { elements, .. } => {
+                    Self::ensure_capture_entries(elements, captures);
+                }
+                MacroMatcherElement::Token { .. } => {}
+            }
+        }
     }
 
     fn match_sequence(

@@ -34,20 +34,27 @@ pub(super) struct PathResolver<'a> {
     local_bindings: &'a LocalBindings,
 }
 
+pub(super) struct PathResolverData<'a> {
+    pub(super) symbols: &'a [SymbolRecord],
+    pub(super) resolution_symbols: &'a [SymbolRecord],
+    pub(super) extern_prelude_crates: &'a BTreeMap<usize, BTreeSet<String>>,
+    pub(super) prelude_configurations: &'a BTreeMap<usize, PreludeConfig>,
+    pub(super) no_implicit_prelude_scopes: &'a BTreeSet<(usize, Vec<String>)>,
+    pub(super) local_bindings: &'a LocalBindings,
+}
+
 impl<'a> PathResolver<'a> {
-    pub(super) fn new(
-        symbols: &'a [SymbolRecord],
-        extern_prelude_crates: &'a BTreeMap<usize, BTreeSet<String>>,
-        prelude_configurations: &'a BTreeMap<usize, PreludeConfig>,
-        no_implicit_prelude_scopes: &'a BTreeSet<(usize, Vec<String>)>,
-        local_bindings: &'a LocalBindings,
-    ) -> Self {
+    pub(super) fn new(data: PathResolverData<'a>) -> Self {
         Self {
-            symbol_lookup: SymbolLookup::new(symbols, extern_prelude_crates),
-            extern_prelude_crates,
-            prelude_configurations,
-            no_implicit_prelude_scopes,
-            local_bindings,
+            symbol_lookup: SymbolLookup::new(
+                data.symbols,
+                data.resolution_symbols,
+                data.extern_prelude_crates,
+            ),
+            extern_prelude_crates: data.extern_prelude_crates,
+            prelude_configurations: data.prelude_configurations,
+            no_implicit_prelude_scopes: data.no_implicit_prelude_scopes,
+            local_bindings: data.local_bindings,
         }
     }
 

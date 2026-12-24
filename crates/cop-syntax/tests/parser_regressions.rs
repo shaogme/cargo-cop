@@ -246,7 +246,7 @@ fn local_macro_matcher_accepts_any_outer_delimiter_and_tracks_optional_repetitio
     assert!(matches!(
         optional_statuses[0],
         MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { captures, .. })
-            if captures.is_empty()
+            if captures.len() == 1 && captures[0].occurrences().is_empty()
     ));
     assert!(matches!(
         optional_statuses[1],

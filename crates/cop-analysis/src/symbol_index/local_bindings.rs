@@ -71,6 +71,7 @@ pub(super) struct LocalBindingMatch {
 pub(crate) struct LocalBindings {
     bindings: Vec<LocalBinding>,
     definitions: Vec<LexicalDefinitionRecord>,
+    resolution_definitions: Vec<LexicalDefinitionRecord>,
     special_pattern_scopes: BTreeMap<(usize, usize), PatternScopeRequest>,
     pattern_seeds: Vec<PatternBindingSeed>,
 }
@@ -258,6 +259,10 @@ impl LocalBindings {
         &mut self.definitions
     }
 
+    pub(crate) fn push_resolution_definition(&mut self, definition: LexicalDefinitionRecord) {
+        self.resolution_definitions.push(definition);
+    }
+
     pub(super) fn find_type_definition(
         &self,
         module: &ModuleNode,
@@ -319,6 +324,7 @@ impl LocalBindings {
         let mut candidates = self
             .definitions
             .iter()
+            .chain(&self.resolution_definitions)
             .filter(|definition| {
                 definition.context_index() == query.module.context_index()
                     && definition.module_namespace() == query.module.namespace()
@@ -382,6 +388,7 @@ impl LocalBindings {
                 visible_from,
                 cfg_condition: configured.availability_condition().map(str::to_owned),
                 target_path,
+                resolution_overlay_id: None,
             }));
     }
 }

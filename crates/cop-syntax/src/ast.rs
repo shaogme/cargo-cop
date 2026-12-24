@@ -3,6 +3,7 @@ mod attribute_kinds;
 mod factory;
 mod item;
 mod kind;
+mod macro_expansion;
 mod macro_input;
 mod macro_matcher;
 mod syntax;
@@ -11,16 +12,20 @@ pub use attribute::{Attribute, AttributeMeta, AttributeMetaValue};
 pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMetaValueKind};
 pub use item::{Visibility, VisibilityKind};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
+pub use macro_expansion::{
+    MacroExpander, MacroExpansion, MacroExpansionFailure, MacroExpansionToken, MacroTokenProvenance,
+};
 pub use macro_input::{
     AnyhowMacroProfile, AssemblyMacroKind, CfgCandidate, LocalMacroBinding, LogMacroProfile,
     MacroAnalysisCoverage, MacroInput, MacroInputLimit, MacroInputParseResult, MacroMatcherBinding,
-    MacroParserProfile, MacroProfileBinding, MacroTokenTree, TokioMacroProfile,
-    TracingMacroProfile,
+    MacroParserProfile, MacroProfileBinding, MacroProviderContext, MacroProviderContextData,
+    MacroTokenTree, TokioMacroProfile, TracingMacroProfile,
 };
 pub use macro_matcher::{
     MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
     MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState, MacroFragmentSpecifier,
-    MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator,
+    MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator, MacroTranscriberElement,
+    MacroTranscriberToken,
 };
 pub use syntax::{
     AssociatedHeadSyntax, AssociatedRelationSyntax, ClosureParameterSyntax, ExpressionBlockKind,

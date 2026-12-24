@@ -23,7 +23,7 @@ pub use facts::{
     ReferenceId, ReferenceKind, TypeAliasFact,
 };
 pub use macro_resolver::ResolvedMacroInput;
-pub use module_graph::{ConfiguredAttribute, ModuleNode};
+pub use module_graph::{ConfiguredAttribute, ExpansionOrigin, ModuleNode};
 pub use symbol_index::{
     ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExternalItemIdentity,
     ExternalItemKind, ExternalItemSource, LexicalDefinitionRecord, LocalBindingId, PathNamespace,

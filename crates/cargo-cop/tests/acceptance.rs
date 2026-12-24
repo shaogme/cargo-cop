@@ -11,7 +11,8 @@ use serde_json::{from_str, json, Value};
 use cop_analysis::{
     AnalysisRequest, AnalysisSnapshot, CfgDecision, ConfiguredAstIssueKind, ExternalItemKind,
     ExternalItemSource, ModuleNode, PathNamespace, PathResolutionKind, PathRootKind,
-    ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind, WorkspaceMacroCatalog,
+    ProjectAnalyzer, ReferenceKind, ResolutionTarget, SymbolKind, VisibilityResult,
+    WorkspaceMacroCatalog,
 };
 use cop_cargo::{
     CargoDiscovery, CargoDiscoveryRequest, CargoProjectLoader, CargoResolverSource,
@@ -774,7 +775,7 @@ fn only_complete_standard_include_paths_receive_dynamic_input_diagnostics() {
     );
     assert!(diagnostics.iter().any(|diagnostic| matches!(
         diagnostic.kind(),
-        DiagnosticKind::Analysis(AnalysisIssueKind::MacroGeneratedModule)
+        DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
     )));
 }
 
@@ -1579,7 +1580,7 @@ fn reports_unknown_cfg_dynamic_inputs_and_module_path_ambiguity() {
         .contains("\"analysis_issue\":\"dynamic_input\""));
     assert!(incomplete
         .stdout
-        .contains("\"analysis_issue\":\"macro_generated_module\""));
+        .contains("\"analysis_issue\":\"macro_expansion_limited\""));
     assert!(incomplete.has_rule("no_lint_relaxation"));
 
     fixture.write("src/lib.rs", "mod duplicate;\nmod absent;\n");
@@ -11103,7 +11104,7 @@ fn qualified_local_type_paths_do_not_resolve_to_the_first_segment() {
 }
 
 #[test]
-fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers() {
+fn selected_workspace_macro_exports_expand_with_provider_identity() {
     let fixture = Fixture::new();
     fixture.write(
         "Cargo.toml",
@@ -11115,7 +11116,7 @@ fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers
     );
     fixture.write(
         "app/src/lib.rs",
-        "use renamed::check as imported;\npub fn call() { renamed::check!(fn direct() {}); imported!(fn aliased() {}); }\n",
+        "use renamed::check as imported;\nrenamed::check!(direct);\nimported!(aliased);\nimpl direct::ProviderTypeAlias {}\nimpl direct::ProviderGeneratedAlias {}\n",
     );
     fixture.write(
         "base/Cargo.toml",
@@ -11123,8 +11124,10 @@ fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers
     );
     fixture.write(
         "base/src/lib.rs",
-        "#[macro_export]\nmacro_rules! check { ($item:item) => { struct Generated; }; }\n",
+        "pub struct ProviderType;\nstruct ProviderPrivateType;\npub(crate) struct ProviderCrateType;\npub mod provider_scope { pub(in crate::provider_scope) struct ProviderScopedType; }\nmacro_rules! generated_type { () => { pub struct ProviderGeneratedType; }; }\ngenerated_type!();\n#[macro_export]\nmacro_rules! check { ($name:ident) => { pub mod $name { mod child; pub type ProviderTypeAlias = $crate::ProviderType; pub type ProviderGeneratedAlias = $crate::ProviderGeneratedType; pub type ProviderPrivateTypeAlias = $crate::ProviderPrivateType; pub type ProviderCrateTypeAlias = $crate::ProviderCrateType; pub type ProviderScopedTypeAlias = $crate::provider_scope::ProviderScopedType; } }; }\n",
     );
+    fixture.write("app/src/direct/child.rs", "fn direct_item() {}\n");
+    fixture.write("app/src/aliased/child.rs", "fn aliased_item() {}\n");
 
     let discovery =
         CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
@@ -11216,21 +11219,149 @@ fn selected_workspace_macro_exports_bind_matchers_without_expanding_transcribers
         .map(|invocation| invocation.input().status().clone())
         .collect::<Vec<_>>();
     assert_eq!(statuses.len(), 2);
-    assert!(statuses.iter().all(|status| matches!(
-        status,
-        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
-            capture_coverage: MacroCaptureCoverage::Complete,
-            ..
-        })
-    )));
-    assert!(!app_root
-        .parse_output()
-        .syntax_nodes()
+    assert!(
+        statuses.iter().all(|status| matches!(
+            status,
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
+                capture_coverage: MacroCaptureCoverage::Complete,
+                ..
+            })
+        )),
+        "{statuses:?}"
+    );
+    for namespace in ["direct", "aliased"] {
+        let generated = snapshot
+            .modules()
+            .iter()
+            .find(|module| {
+                module
+                    .namespace()
+                    .first()
+                    .is_some_and(|name| name == namespace)
+                    && module
+                        .namespace()
+                        .last()
+                        .is_some_and(|name| name == "child")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "workspace expansion loaded its real child module; diagnostics: {:?}",
+                    snapshot.diagnostics()
+                )
+            });
+        assert!(generated.expansion_origin().is_some());
+        assert!(generated.declared_at().is_none());
+    }
+    for namespace in ["direct", "aliased"] {
+        let alias_resolution = snapshot.symbols().resolve_path(
+            app_root,
+            &[namespace.to_owned(), "ProviderTypeAlias".to_owned()],
+        );
+        let ResolutionTarget::Definition(alias_id) = alias_resolution.target() else {
+            panic!("workspace macro alias resolves: {alias_resolution:?}");
+        };
+        let alias_definition = snapshot
+            .facts()
+            .expansion_definition(*alias_id)
+            .expect("generated alias is in the resolution overlay");
+        let provider_path = alias_definition
+            .module_symbol()
+            .and_then(|symbol| symbol.target_path())
+            .expect("generated alias retains its provider target path");
+        let provider_resolution = snapshot.symbols().resolve_path(app_root, provider_path);
+        let ResolutionTarget::Definition(provider_id) = provider_resolution.target() else {
+            let provider_root = snapshot
+                .symbols()
+                .resolve_path(app_root, &provider_path[..1]);
+            panic!(
+                "$crate provider type resolves: path={provider_path:?}, root={provider_root:?}, resolution={provider_resolution:?}"
+            );
+        };
+        let provider_definition = snapshot
+            .facts()
+            .expansion_definition(*provider_id)
+            .expect("provider summary is isolated in the consumer resolution overlay");
+        assert_eq!(provider_definition.name(), "ProviderType");
+        assert!(provider_definition.is_resolution_overlay());
+    }
+    let generated_alias = snapshot.symbols().resolve_path(
+        app_root,
+        &["direct".to_owned(), "ProviderGeneratedAlias".to_owned()],
+    );
+    let ResolutionTarget::Definition(generated_alias_id) = generated_alias.target() else {
+        panic!("generated provider alias resolves: {generated_alias:?}");
+    };
+    let generated_alias_definition = snapshot
+        .facts()
+        .expansion_definition(*generated_alias_id)
+        .expect("generated provider alias stays in the resolution overlay");
+    let generated_provider_path = generated_alias_definition
+        .module_symbol()
+        .and_then(|symbol| symbol.target_path())
+        .expect("generated provider alias retains its $crate path");
+    let generated_provider = snapshot
+        .symbols()
+        .resolve_path(app_root, generated_provider_path);
+    let ResolutionTarget::Definition(generated_provider_id) = generated_provider.target() else {
+        panic!("$crate resolves a provider generated type: {generated_provider:?}");
+    };
+    assert_eq!(
+        snapshot
+            .facts()
+            .expansion_definition(*generated_provider_id)
+            .expect("provider generated type is in the resolution overlay")
+            .name(),
+        "ProviderGeneratedType"
+    );
+    for namespace in ["direct", "aliased"] {
+        for alias_name in [
+            "ProviderPrivateTypeAlias",
+            "ProviderCrateTypeAlias",
+            "ProviderScopedTypeAlias",
+        ] {
+            let alias_path = [namespace.to_owned(), alias_name.to_owned()];
+            let alias_resolution = snapshot.symbols().resolve_path(app_root, &alias_path);
+            let ResolutionTarget::Definition(alias_id) = alias_resolution.target() else {
+                panic!("workspace macro alias resolves: {alias_resolution:?}");
+            };
+            let alias_definition = snapshot
+                .facts()
+                .expansion_definition(*alias_id)
+                .expect("generated visibility alias is in the resolution overlay");
+            let provider_path = alias_definition
+                .module_symbol()
+                .and_then(|symbol| symbol.target_path())
+                .expect("generated alias retains its provider target path");
+            let provider_resolution = snapshot.symbols().resolve_path(app_root, provider_path);
+            assert_eq!(
+                provider_resolution.visibility(),
+                VisibilityResult::Private,
+                "$crate preserved provider visibility for {alias_name}: {provider_resolution:?}"
+            );
+        }
+    }
+    let provider_type = snapshot
+        .facts()
+        .impls_for_module(app_root)
+        .find(|implementation| implementation.target().is_some())
+        .and_then(|implementation| implementation.owner())
+        .and_then(|definition| snapshot.facts().expansion_definition(definition))
+        .expect("source impl owner resolves through the generated provider alias");
+    assert_eq!(provider_type.name(), "ProviderType");
+    let provider_context = app_root
+        .configured_ast()
+        .resolved_macros()
         .iter()
-        .any(|node| matches!(
-            node.item_syntax().map(|item| item.kind()),
-            Some(ItemSyntaxKind::Struct(Some(name))) if name == "Generated"
-        )));
+        .find_map(|resolved| resolved.binding().matcher_definition())
+        .and_then(|binding| binding.provider_context())
+        .expect("resolved export keeps its selected provider context");
+    assert_eq!(provider_context.package_id(), base_package_id);
+    assert_eq!(
+        provider_context.compilation_unit_id(),
+        base_library.id().as_str()
+    );
+    assert_eq!(provider_context.crate_root(), "base");
+    assert!(provider_context.stable_identity().contains(base_package_id));
 
     let unselected_discovery =
         CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
@@ -12731,7 +12862,7 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
 }
 
 #[test]
-fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_effects() {
+fn local_item_macro_expands_modules_and_keeps_virtual_items_out_of_rule_facts() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("local_macro_effects"));
     fixture.write(
@@ -12739,9 +12870,20 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         "macro_rules! emit_module { ($name:ident) => { mod $name {} }; }\n\
          macro_rules! item_capture { ($item:item) => { $item }; }\n\
          macro_rules! no_match { (expected) => { mod impossible {} }; }\n\
+         macro_rules! emit_file_module { ($name:ident) => { mod $name; }; }\n\
+         macro_rules! emit_type { () => { pub struct VirtualType { pub field: (u8, u8, u8) } }; }\n\
          emit_module!(generated);\n\
          item_capture!(mod CapturedModule {});\n\
+         emit_file_module!(real_child);\n\
+         emit_type!();\n\
+         impl VirtualType { fn make() -> Self { Self { field: (0, 0, 0) } } }\n\
+         struct SourceRecord { pub field: (u8, u8, u8) }\n\
+         impl SourceRecord {}\n\
          no_match!(different);\n",
+    );
+    fixture.write(
+        "src/real_child.rs",
+        "pub fn first() {}\npub fn second() {}\n",
     );
 
     let snapshot = analyze_fixture(&fixture);
@@ -12750,6 +12892,27 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
         .iter()
         .find(|module| module.is_crate_root())
         .expect("crate root");
+    let virtual_type = snapshot
+        .symbols()
+        .resolve_path(root, &["VirtualType".to_owned()]);
+    let ResolutionTarget::Definition(virtual_type_id) = virtual_type.target() else {
+        panic!("source impl target resolves to the generated type: {virtual_type:?}");
+    };
+    let virtual_definition = snapshot
+        .facts()
+        .expansion_definition(*virtual_type_id)
+        .expect("generated type is available through the resolution overlay");
+    assert!(virtual_definition.is_resolution_overlay());
+    assert!(snapshot.facts().definition(*virtual_type_id).is_none());
+    assert!(!snapshot
+        .symbols()
+        .symbols()
+        .iter()
+        .any(|symbol| symbol.name() == "VirtualType"));
+    assert!(snapshot
+        .facts()
+        .impls_for_module(root)
+        .any(|implementation| implementation.owner() == Some(*virtual_type_id)));
     let invocations = root
         .parse_output()
         .syntax_nodes()
@@ -12798,10 +12961,10 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
             .iter()
             .filter(|diagnostic| {
                 diagnostic.kind()
-                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroGeneratedModule)
+                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
             })
             .count(),
-        2
+        0
     );
     assert!(snapshot.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherNoArm)
@@ -12813,12 +12976,361 @@ fn local_item_macro_captures_keep_transcribers_opaque_and_report_only_possible_e
                 if name == "generated" || name == "impossible"
         )
     }));
+    let generated_child = snapshot
+        .modules()
+        .iter()
+        .find(|module| {
+            module
+                .namespace()
+                .last()
+                .is_some_and(|name| name == "real_child")
+        })
+        .expect("generated external module is loaded as source");
+    assert_eq!(
+        generated_child.file_path(),
+        fixture.root.join("src/real_child.rs")
+    );
+    assert!(generated_child.declared_at().is_none());
+    assert!(generated_child.expansion_origin().is_some());
+    let output = fixture.run(&["--format", "json"]);
+    assert_eq!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+    assert_eq!(
+        rule_diagnostics(&output, "tuple_arity").len(),
+        1,
+        "{}",
+        output.stdout
+    );
+    let generated_module_rules = rule_diagnostics(&output, "child_public_free_functions");
+    assert_eq!(generated_module_rules.len(), 2, "{}", output.stdout);
+    assert!(generated_module_rules.iter().all(|diagnostic| {
+        diagnostic["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("src/real_child.rs"))
+    }));
     assert!(!snapshot.modules().iter().any(|module| {
         module
             .namespace()
             .last()
-            .is_some_and(|name| name == "CapturedModule")
+            .is_some_and(|name| name == "generated" || name == "CapturedModule")
     }));
+}
+
+#[test]
+fn generated_path_attributes_inside_inline_modules_use_the_inline_directory() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("inline_macro_path_base"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! emit_child { () => { #[path = \"picked.rs\"] mod selected; }; }\nmod inline_parent { emit_child!(); }\n",
+    );
+    fixture.write(
+        "src/inline_parent/picked.rs",
+        "pub struct ChosenFromInlineDirectory;\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let selected = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.namespace() == ["inline_parent", "selected"])
+        .expect("generated module resolves relative to its inline module directory");
+    assert_eq!(
+        selected.file_path(),
+        fixture.root.join("src/inline_parent/picked.rs")
+    );
+    assert!(selected.expansion_origin().is_some());
+    assert!(selected.declared_at().is_none());
+}
+
+#[test]
+fn target_expansion_token_budget_limits_cumulative_virtual_output() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("macro_target_token_budget"));
+    let fields = (0..4_900)
+        .map(|index| format!("field_{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let calls = (0..9)
+        .map(|_| format!("bulk!({fields});\n"))
+        .collect::<String>();
+    fixture.write(
+        "src/lib.rs",
+        &format!(
+            "macro_rules! bulk {{ ($($field:ident),*) => {{ struct Generated {{ $($field: u8),* }} }}; }}\n{calls}"
+        ),
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let limited = snapshot
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(limited.len(), 1, "{:?}", snapshot.diagnostics());
+    assert_eq!(limited[0].span().map(|span| span.start().line()), Some(10));
+}
+
+#[test]
+fn target_expansion_byte_budget_limits_cumulative_virtual_output() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("macro_target_byte_budget"));
+    let large_literal = "x".repeat(900_000);
+    let calls = (0..9).map(|_| "emit!();\n").collect::<String>();
+    fixture.write(
+        "src/lib.rs",
+        &format!(
+            "macro_rules! emit {{ () => {{ const EMITTED: &str = \"{large_literal}\"; }}; }}\n{calls}"
+        ),
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let limited = snapshot
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(limited.len(), 1, "{:?}", snapshot.diagnostics());
+    assert_eq!(limited[0].span().map(|span| span.start().line()), Some(10));
+}
+
+#[test]
+fn generated_nested_macro_definitions_limit_the_outer_expansion_scope() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("nested_generated_macros"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! outer { () => {\n\
+             macro_rules! first { () => {\n\
+                 macro_rules! second { () => { mod nested_child; pub struct NestedType { pub field: (u8, u8, u8) } }; }\n\
+                 second!();\n\
+             }; }\n\
+             first!();\n\
+         }; }\n\
+         outer!();\n\
+         impl NestedType {}\n",
+    );
+    fixture.write("src/nested_child.rs", "pub fn first() {}\n");
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    assert!(!snapshot.modules().iter().any(|module| {
+        module
+            .namespace()
+            .last()
+            .is_some_and(|name| name == "nested_child")
+    }));
+    let nested_type = snapshot
+        .symbols()
+        .resolve_path(root, &["NestedType".to_owned()]);
+    assert_eq!(nested_type.kind(), PathResolutionKind::Unresolved);
+    let limited = snapshot
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(limited.len(), 1, "{:?}", snapshot.diagnostics());
+    assert_eq!(limited[0].span().map(|span| span.start().line()), Some(8));
+    assert!(snapshot.status().is_partial());
+
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "tuple_arity").is_empty(),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        rule_diagnostics(&output, "child_public_free_functions").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn generated_macro_definition_without_proven_source_scope_limits_the_expansion() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("unscoped_generated_macro"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! outer { () => { macro_rules! inner { () => { struct Hidden; }; } }; }\n\
+         outer!();\n\
+         inner!();\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let resolution = snapshot
+        .symbols()
+        .resolve_path(root, &["Hidden".to_owned()]);
+    assert_eq!(resolution.kind(), PathResolutionKind::Unresolved);
+    let limited_calls = snapshot
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        limited_calls
+            .iter()
+            .any(|diagnostic| diagnostic.span().map(|span| span.start().line()) == Some(2)),
+        "generated macro definition should limit outer expansion: {:?}",
+        snapshot.diagnostics()
+    );
+    assert!(snapshot.status().is_partial());
+}
+
+#[test]
+fn recursive_generated_macro_calls_stop_at_the_expansion_chain_budget() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("recursive_generated_macros"),
+    );
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! outer { () => {\n\
+             macro_rules! repeat { () => { repeat!(); }; }\n\
+             repeat!();\n\
+         }; }\n\
+         outer!();\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let limited = snapshot
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].span().map(|span| span.start().line()), Some(5));
+}
+
+#[test]
+fn generated_cfg_items_commit_only_when_their_conditions_are_known() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("macro_cfg_overlay"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! known_cfg { () => {\n\
+             #[cfg(any())] struct Disabled;\n\
+             #[cfg(all())] struct Enabled;\n\
+             #[cfg_attr(all(), cfg(all()))] struct EnabledByCfgAttr;\n\
+             #[cfg_attr(all(), cfg(any()))] struct DisabledByCfgAttr;\n\
+         }; }\n\
+         macro_rules! unknown_cfg { () => { #[cfg(custom_macro_cfg)] struct UnknownType; }; }\n\
+         known_cfg!();\n\
+         unknown_cfg!();\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    for name in ["Enabled", "EnabledByCfgAttr"] {
+        let resolution = snapshot.symbols().resolve_path(root, &[name.to_owned()]);
+        let ResolutionTarget::Definition(definition_id) = resolution.target() else {
+            panic!("known generated type {name} should resolve: {resolution:?}");
+        };
+        assert!(snapshot
+            .facts()
+            .expansion_definition(*definition_id)
+            .is_some());
+        assert!(snapshot.facts().definition(*definition_id).is_none());
+    }
+    for name in ["Disabled", "DisabledByCfgAttr", "UnknownType"] {
+        let resolution = snapshot.symbols().resolve_path(root, &[name.to_owned()]);
+        assert_eq!(resolution.kind(), PathResolutionKind::Unresolved, "{name}");
+    }
+    assert_eq!(
+        snapshot
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind()
+                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+            })
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn block_item_macro_types_keep_their_lexical_scope_in_the_resolution_overlay() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("block_macro_scope"));
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! emit_local { {} => { struct LocalType { pub field: u8 } }; }\n\
+         fn build() {\n\
+             emit_local!{}\n\
+             impl LocalType {}\n\
+         }\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let implementation = snapshot
+        .facts()
+        .impls_for_module(root)
+        .find(|implementation| implementation.target().is_some())
+        .expect("source block impl");
+    let owner = implementation
+        .owner()
+        .expect("source impl owner should resolve to the generated block type");
+    let definition = snapshot
+        .facts()
+        .expansion_definition(owner)
+        .expect("block expansion type belongs to the resolution overlay");
+
+    assert_eq!(definition.name(), "LocalType");
+    assert!(definition.is_resolution_overlay());
+    assert!(snapshot.facts().definition(owner).is_none());
+    assert!(!snapshot
+        .symbols()
+        .symbols()
+        .iter()
+        .any(|symbol| symbol.name() == "LocalType"));
+    assert!(!snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+    }));
+    let output = fixture.run(&["--format", "json"]);
+    assert!(
+        rule_diagnostics(&output, "private_fields_for_behavior_types").is_empty(),
+        "{}",
+        output.stdout
+    );
 }
 
 #[test]

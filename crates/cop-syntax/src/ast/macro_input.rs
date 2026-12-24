@@ -194,14 +194,39 @@ pub struct LocalMacroBinding {
     arms: Arc<[MacroDefinitionArm]>,
     identity_candidates: Arc<[MacroDefinitionId]>,
     identity_uncertain: bool,
+    definition_crate_root: Option<String>,
 }
 
-/// A definition-edition-aware matcher program without source identity.
+/// Values identifying the selected compilation context that owns a macro definition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroProviderContextData {
+    pub stable_identity: String,
+    pub package_id: String,
+    pub compilation_unit_id: String,
+    pub target_triple: String,
+    pub host_target: bool,
+    pub crate_root: String,
+}
+
+/// The selected compilation context that owns an exported macro definition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroProviderContext {
+    stable_identity: String,
+    package_id: String,
+    compilation_unit_id: String,
+    target_triple: String,
+    host_target: bool,
+    crate_root: String,
+}
+
+/// A definition-edition-aware macro program with its provider identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MacroMatcherBinding {
     state: MacroDefinitionState,
     edition: RustEdition,
     arms: Arc<[MacroDefinitionArm]>,
+    definition_crate_root: Option<String>,
+    provider_context: Option<MacroProviderContext>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -476,12 +501,18 @@ impl LocalMacroBinding {
             edition,
             arms,
             identity_uncertain: false,
+            definition_crate_root: None,
         }
     }
 
     /// Mark a binding whose configured or imported candidates are not unique.
     pub fn with_uncertain_identity(mut self) -> Self {
         self.identity_uncertain = true;
+        self
+    }
+
+    pub fn with_definition_crate_root(mut self, crate_root: impl Into<String>) -> Self {
+        self.definition_crate_root = Some(crate_root.into());
         self
     }
 
@@ -520,7 +551,13 @@ impl LocalMacroBinding {
 
     /// Clone the matcher program without carrying local source identity.
     pub fn matcher_binding(&self) -> MacroMatcherBinding {
-        MacroMatcherBinding::from_shared(self.state, self.edition, Arc::clone(&self.arms))
+        let binding =
+            MacroMatcherBinding::from_shared(self.state, self.edition, Arc::clone(&self.arms));
+        self.definition_crate_root
+            .as_ref()
+            .map_or(binding.clone(), |root| {
+                binding.with_definition_crate_root(root.clone())
+            })
     }
 
     /// Return whether multiple configured candidates prevent a unique binding.
@@ -554,6 +591,8 @@ impl MacroMatcherBinding {
             state,
             edition,
             arms,
+            definition_crate_root: None,
+            provider_context: None,
         }
     }
 
@@ -567,6 +606,62 @@ impl MacroMatcherBinding {
 
     pub fn arms(&self) -> &[MacroDefinitionArm] {
         &self.arms
+    }
+
+    pub fn with_definition_crate_root(mut self, crate_root: impl Into<String>) -> Self {
+        self.definition_crate_root = Some(crate_root.into());
+        self
+    }
+
+    pub fn with_provider_context(mut self, context: MacroProviderContext) -> Self {
+        self.definition_crate_root = Some(context.crate_root.clone());
+        self.provider_context = Some(context);
+        self
+    }
+
+    pub fn definition_crate_root(&self) -> Option<&str> {
+        self.definition_crate_root.as_deref()
+    }
+
+    pub fn provider_context(&self) -> Option<&MacroProviderContext> {
+        self.provider_context.as_ref()
+    }
+}
+
+impl MacroProviderContext {
+    pub fn new(data: MacroProviderContextData) -> Self {
+        Self {
+            stable_identity: data.stable_identity,
+            package_id: data.package_id,
+            compilation_unit_id: data.compilation_unit_id,
+            target_triple: data.target_triple,
+            host_target: data.host_target,
+            crate_root: data.crate_root,
+        }
+    }
+
+    pub fn stable_identity(&self) -> &str {
+        &self.stable_identity
+    }
+
+    pub fn package_id(&self) -> &str {
+        &self.package_id
+    }
+
+    pub fn compilation_unit_id(&self) -> &str {
+        &self.compilation_unit_id
+    }
+
+    pub fn target_triple(&self) -> &str {
+        &self.target_triple
+    }
+
+    pub fn is_host_target(&self) -> bool {
+        self.host_target
+    }
+
+    pub fn crate_root(&self) -> &str {
+        &self.crate_root
     }
 }
 

@@ -10,7 +10,7 @@ use std::{
 use cop_model::{AnalysisIssueKind, Severity, SourceSpan};
 use cop_syntax::{AstNodeId, ItemSyntaxKind, ParseOutput, SyntaxNode, SyntaxNodeKind};
 
-use super::lint_attributes::ConfiguredAttribute;
+use super::{expansion::ExpansionOrigin, lint_attributes::ConfiguredAttribute};
 use crate::{ConfiguredAst, ConfiguredAstIssue, ConfiguredAttributeEvaluation};
 
 pub(super) struct ResolvedModule {
@@ -38,6 +38,7 @@ pub(super) struct ModuleScope {
     pub(super) inherited_macro_definitions: BTreeSet<String>,
     pub(super) source_instance: usize,
     pub(super) parent_source_instance: Option<usize>,
+    pub(super) expansion_origin: Option<ExpansionOrigin>,
     pub(super) scope_id: AstNodeId,
     pub(super) source: Arc<ParseOutput>,
 }

@@ -690,12 +690,15 @@ impl LocalMacroResolver {
             return None;
         };
         let edition = RustEdition::parse(context.target.edition())?;
-        Some(LocalMacroBinding::from_shared(
-            MacroDefinitionId::new(source_instance, definition.start()..definition.end()),
-            definition.state(),
-            edition,
-            definition.matcher_program(),
-        ))
+        Some(
+            LocalMacroBinding::from_shared(
+                MacroDefinitionId::new(source_instance, definition.start()..definition.end()),
+                definition.state(),
+                edition,
+                definition.matcher_program(),
+            )
+            .with_definition_crate_root(context.module.package_name()),
+        )
     }
 
     fn context_for_module<'a>(

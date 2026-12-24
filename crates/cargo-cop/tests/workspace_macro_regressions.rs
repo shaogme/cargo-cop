@@ -5,12 +5,13 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use cop_analysis::{AnalysisRequest, ProjectAnalyzer};
+use cop_analysis::{AnalysisRequest, ProjectAnalyzer, ResolutionTarget};
 use cop_cargo::{
     CargoDiscoveryRequest, CargoProjectLoader, CargoSelection, DependencyKind, FeatureSelection,
     TargetSelector,
 };
 use cop_cfg::{CfgDecision, CfgValue, ScopedCfgValue};
+use cop_model::{AnalysisIssueKind, DiagnosticKind};
 use cop_syntax::{MacroInputParseResult, MacroMatcherOutcome};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -841,4 +842,111 @@ fn incomplete_provider_coverage_does_not_resolve_a_discovered_export() {
         invocation.input().status(),
         MacroInputParseResult::ExternalIdentityUncertain { dependency } if dependency == "base"
     ));
+}
+
+#[test]
+fn zero_repetition_expansion_is_committed_without_a_coverage_warning() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "macro_rules! make { ($($name:ident),*) => { $(struct $name;)* struct Always; }; }\nmake!();\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, false))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select package target");
+    let snapshot = ProjectAnalyzer::analyze(AnalysisRequest::new(
+        project.packages().first().expect("app package"),
+    ))
+    .expect("analyze zero repetition expansion");
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let resolution = snapshot
+        .symbols()
+        .resolve_path(root, &["Always".to_owned()]);
+    let ResolutionTarget::Definition(definition_id) = resolution.target() else {
+        panic!("zero repetition expansion definition resolves: {resolution:?}");
+    };
+    let definition = snapshot
+        .facts()
+        .expansion_definition(*definition_id)
+        .expect("generated definition is in the resolution overlay");
+
+    assert_eq!(definition.name(), "Always");
+    assert!(
+        snapshot.status().is_complete(),
+        "{:?}",
+        snapshot.diagnostics()
+    );
+    assert!(!snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+    }));
+}
+
+#[test]
+fn source_module_budget_limits_an_expansion_before_committing_its_modules() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    let mut generated_modules = String::new();
+    for index in 0..1_001 {
+        generated_modules.push_str(&format!(
+            r##"#[path = "generated_child.rs"] mod generated_{index};"##
+        ));
+    }
+    fixture.write(
+        "src/lib.rs",
+        &format!("macro_rules! generate {{ () => {{ {generated_modules} }}; }}\ngenerate!();\n"),
+    );
+    fixture.write("src/generated_child.rs", "pub struct GeneratedChild;\n");
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, false))
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select package target");
+    let snapshot = ProjectAnalyzer::analyze(AnalysisRequest::new(
+        project.packages().first().expect("app package"),
+    ))
+    .expect("analyze generated source module budget");
+
+    assert!(
+        snapshot.status().is_partial(),
+        "{:?}",
+        snapshot.diagnostics()
+    );
+    assert!(snapshot
+        .modules()
+        .iter()
+        .all(|module| module.expansion_origin().is_none()));
+    assert_eq!(
+        snapshot
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind()
+                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+            })
+            .count(),
+        1
+    );
 }

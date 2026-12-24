@@ -2,6 +2,7 @@ mod alias_owner;
 mod api_dependencies;
 mod api_surface;
 mod collector;
+mod impl_owner;
 mod records;
 
 pub use collector::ReferenceKind;
@@ -23,16 +24,16 @@ use cop_syntax::{
 };
 
 use self::{
-    alias_owner::{AliasOwnerInput, AliasOwnerResolver},
     api_dependencies::{ApiDependencyCollector, ApiDependencyInput, DeclarationCollectionInput},
     api_surface::{ApiSurfaceCollector, ApiSurfaceRange, PendingDeclaration},
     collector::SyntaxFactCollector,
+    impl_owner::{ImplOwnerResolveInput, ImplOwnerResolver},
 };
 use crate::{
-    module_graph::ModuleNode,
+    module_graph::{ExpansionRecord, ModuleNode},
     symbol_index::{
-        DefinitionId, DefinitionRecord, PathNamespace, ResolutionTarget, SymbolIndex,
-        SymbolIndexBuilder, SymbolIndexSupport, SymbolKind, SymbolRecord, TypeDefinitionCandidate,
+        DefinitionId, DefinitionRecord, ResolutionTarget, SymbolIndex, SymbolIndexBuilder,
+        SymbolIndexSupport, SymbolKind, SymbolRecord,
     },
     syntax_facts::{ModuleSyntaxFacts, SyntaxFactsCollector},
 };
@@ -63,6 +64,15 @@ struct ModuleKey {
     file_path: PathBuf,
 }
 
+fn module_key(module: &ModuleNode) -> ModuleKey {
+    ModuleKey {
+        context_index: module.context_index(),
+        target_name: module.target_name().to_owned(),
+        namespace: module.namespace().to_vec(),
+        file_path: module.file_path().to_path_buf(),
+    }
+}
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct DefinitionLocation {
     module_id: ModuleId,
@@ -71,40 +81,9 @@ struct DefinitionLocation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct DefinitionOwnerAssociation {
-    definition: DefinitionId,
-    conditions: Vec<String>,
-    inherent_nominal: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 struct ImplDefinitionAssociation {
     implementation_index: usize,
     conditions: Vec<String>,
-}
-
-fn append_definition_condition(conditions: Vec<String>, next: Option<&str>) -> Option<Vec<String>> {
-    append_definition_conditions(conditions, next.into_iter().map(str::to_owned))
-}
-
-fn append_definition_conditions(
-    mut conditions: Vec<String>,
-    next_conditions: impl IntoIterator<Item = String>,
-) -> Option<Vec<String>> {
-    for next in next_conditions {
-        if !SymbolIndexSupport::conditions_may_coexist_all(
-            conditions
-                .iter()
-                .map(|condition| Some(condition.as_str()))
-                .chain([Some(next.as_str())]),
-        ) {
-            return None;
-        }
-        if !conditions.contains(&next) {
-            conditions.push(next);
-        }
-    }
-    Some(conditions)
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -128,7 +107,11 @@ pub struct AnalysisFacts {
 }
 
 impl AnalysisFacts {
-    pub(crate) fn build(package: &SelectedPackage, modules: &[ModuleNode]) -> Self {
+    pub(crate) fn build(
+        package: &SelectedPackage,
+        modules: &[ModuleNode],
+        expansions: &[ExpansionRecord],
+    ) -> Self {
         let mut facts = Self {
             references_by_module: vec![Vec::new(); modules.len()],
             ..Self::default()
@@ -174,7 +157,7 @@ impl AnalysisFacts {
         facts.pending_declarations = api_surface_collector.take_pending_declarations();
         facts.api_ranges_by_declaration = api_surface_collector.finish_ranges();
         facts.collect_parser_issues(modules);
-        facts.symbols = symbol_builder.finish(modules);
+        facts.symbols = symbol_builder.finish_with_expansions(modules, expansions);
         for (index, module) in modules.iter().enumerate() {
             let module_id = ModuleId(index);
             for raw in mem::take(&mut raw_references_by_module[index]) {
@@ -382,6 +365,14 @@ impl AnalysisFacts {
 
     pub fn definition(&self, id: DefinitionId) -> Option<&DefinitionRecord> {
         self.symbols.definitions().get(id.index())
+    }
+
+    pub fn resolution_definition(&self, id: DefinitionId) -> Option<&DefinitionRecord> {
+        self.symbols.resolution_definition(id)
+    }
+
+    pub fn expansion_definition(&self, id: DefinitionId) -> Option<&DefinitionRecord> {
+        self.symbols.expansion_definition(id)
     }
 
     pub fn definition_at(
@@ -675,141 +666,20 @@ impl AnalysisFacts {
             if implementation.module_id() != module_id {
                 continue;
             }
-            let (Some(target), Some(target_bounds)) =
-                (implementation.target(), implementation.target_bounds())
-            else {
+            let Some(resolution) = ImplOwnerResolver::resolve(ImplOwnerResolveInput {
+                facts: self,
+                implementation,
+                module,
+                modules,
+            }) else {
                 continue;
             };
-            let Some(target_path) = SymbolIndexSupport::type_path(target) else {
-                continue;
-            };
-            let target_reference = self
-                .references_for_module(module)
-                .filter(|reference| {
-                    reference.namespace() == PathNamespace::Type
-                        && reference.segments() == target_path
-                        && target_bounds.start <= reference.bounds().start
-                        && reference.bounds().end <= target_bounds.end
-                })
-                .min_by_key(|reference| reference.bounds().end - reference.bounds().start);
-            let direct_target =
-                target_reference.and_then(|reference| match reference.resolution().target() {
-                    ResolutionTarget::Definition(definition) => Some(*definition),
-                    _ => None,
-                });
-            let direct_alias_conditions = target_reference
-                .into_iter()
-                .flat_map(|reference| reference.resolution().alias_definitions())
-                .filter_map(|definition| self.definition(*definition)?.cfg_condition())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let mut target_candidates = Vec::<TypeDefinitionCandidate>::new();
-            if target_path.len() == 1 && target_path[0] != "::" {
-                target_candidates.extend(
-                    self.symbols
-                        .type_definition_candidates_at(
-                            module,
-                            target_bounds.start,
-                            &target_path[0],
-                            implementation.condition(),
-                        )
-                        .unwrap_or_default(),
-                );
-            }
-            if let Some(definition) = direct_target.filter(|definition| {
-                !target_candidates
-                    .iter()
-                    .any(|candidate| candidate.definition == *definition)
-            }) {
-                target_candidates.push(TypeDefinitionCandidate {
-                    definition,
-                    conditions: direct_alias_conditions,
-                });
-            }
-            let direct_associations = target_candidates
-                .iter()
-                .filter_map(|candidate| {
-                    let record = self.definition(candidate.definition)?;
-                    let conditions = append_definition_condition(
-                        candidate.conditions.clone(),
-                        record.cfg_condition(),
-                    )?;
-                    Some(DefinitionOwnerAssociation {
-                        definition: candidate.definition,
-                        conditions,
-                        inherent_nominal: matches!(
-                            record.kind(),
-                            SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union
-                        ),
-                    })
-                })
-                .collect::<Vec<_>>();
-            let owners = target_candidates
-                .iter()
-                .filter_map(
-                    |candidate| match self.definition(candidate.definition)?.kind() {
-                        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union => {
-                            let record = self.definition(candidate.definition)?;
-                            let conditions = append_definition_condition(
-                                candidate.conditions.clone(),
-                                record.cfg_condition(),
-                            )?;
-                            Some(DefinitionOwnerAssociation {
-                                definition: candidate.definition,
-                                conditions,
-                                inherent_nominal: true,
-                            })
-                        }
-                        SymbolKind::TypeAlias => {
-                            let owner = AliasOwnerResolver::nominal_type_owner_for_alias(
-                                AliasOwnerInput {
-                                    facts: self,
-                                    definition: candidate.definition,
-                                    syntax: target,
-                                    module,
-                                    modules,
-                                    implementation_condition: implementation.condition(),
-                                },
-                            )?;
-                            let record = self.definition(owner.definition)?;
-                            let conditions = append_definition_conditions(
-                                owner.conditions,
-                                candidate.conditions.clone(),
-                            )?;
-                            let conditions =
-                                append_definition_condition(conditions, record.cfg_condition())?;
-                            Some(DefinitionOwnerAssociation {
-                                definition: owner.definition,
-                                conditions,
-                                inherent_nominal: owner.inherent_nominal,
-                            })
-                        }
-                        _ => None,
-                    },
-                )
-                .collect::<Vec<_>>();
-            let owner = owners.first().and_then(|first| {
-                owners
-                    .iter()
-                    .all(|association| association.definition == first.definition)
-                    .then_some(first.definition)
-            });
-            let owner_candidates = owners
-                .iter()
-                .map(|association| {
-                    ImplOwnerCandidate::new(
-                        association.definition,
-                        association.conditions.iter().cloned().map(Some).collect(),
-                        association.inherent_nominal,
-                    )
-                })
-                .collect();
             if let Some(implementation) = self.impl_owners.get_mut(record_index) {
-                implementation.set_direct_target(direct_target);
-                implementation.set_owner(owner);
-                implementation.set_owner_candidates(owner_candidates);
+                implementation.set_direct_target(resolution.direct_target);
+                implementation.set_owner(resolution.owner);
+                implementation.set_owner_candidates(resolution.owner_candidates);
             }
-            for association in direct_associations.into_iter().chain(owners) {
+            for association in resolution.associations {
                 let implementations = self
                     .impls_by_definition
                     .entry(association.definition)
@@ -823,14 +693,5 @@ impl AnalysisFacts {
                 }
             }
         }
-    }
-}
-
-fn module_key(module: &ModuleNode) -> ModuleKey {
-    ModuleKey {
-        context_index: module.context_index(),
-        target_name: module.target_name().to_owned(),
-        namespace: module.namespace().to_vec(),
-        file_path: module.file_path().to_path_buf(),
     }
 }

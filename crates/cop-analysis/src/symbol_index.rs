@@ -1,3 +1,4 @@
+mod builder;
 mod definition;
 mod index;
 mod local_bindings;
@@ -12,22 +13,16 @@ pub use index::{ConditionedPathResolutionQuery, SymbolIndex};
 pub use path_resolution::{PathResolution, PathRootIdentity, PathRootKind};
 pub use prelude::{ExternalItemIdentity, ExternalItemKind, ExternalItemSource};
 
+pub(crate) use builder::SymbolIndexBuilder;
 pub(crate) use index::TypeDefinitionCandidate;
 pub(crate) use support::SymbolIndexSupport;
 
 use std::{
-    collections::BTreeMap,
-    ops::Range,
+    iter::repeat_n,
     path::{Path, PathBuf},
 };
 
-use cop_cargo::SelectedPackage;
-
 use cop_model::SourceSpan;
-use cop_syntax::{ForeignItemSyntaxKind, ItemSyntaxKind, SyntaxNode, SyntaxNodeKind};
-
-use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode, use_leaf::UseLeaf};
-use prelude::{PreludeConfig, PreludeProvider};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SymbolKind {
@@ -82,19 +77,28 @@ impl DefinitionId {
     }
 }
 
-struct SymbolRecordData {
-    name: String,
-    kind: SymbolKind,
-    visibility: SymbolVisibility,
-    context_index: usize,
-    target_name: String,
-    namespace: Vec<String>,
-    target_namespace: Option<Vec<String>>,
-    target_path: Option<Vec<String>>,
-    external_crate: Option<String>,
-    file_path: PathBuf,
-    span: Option<SourceSpan>,
-    cfg_condition: Option<String>,
+pub(super) struct SymbolRecordData {
+    pub(super) name: String,
+    pub(super) kind: SymbolKind,
+    pub(super) visibility: SymbolVisibility,
+    pub(super) context_index: usize,
+    pub(super) target_name: String,
+    pub(super) namespace: Vec<String>,
+    pub(super) target_namespace: Option<Vec<String>>,
+    pub(super) target_path: Option<Vec<String>>,
+    pub(super) external_crate: Option<String>,
+    pub(super) file_path: PathBuf,
+    pub(super) span: Option<SourceSpan>,
+    pub(super) cfg_condition: Option<String>,
+}
+
+pub(super) struct ProviderExpansionRebase<'a> {
+    pub(super) context_index: usize,
+    pub(super) target_name: &'a str,
+    pub(super) provider_namespace: &'a [String],
+    pub(super) resolution_root: &'a str,
+    pub(super) expansion_id: &'a str,
+    pub(super) resolution_offset: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,10 +116,12 @@ pub struct SymbolRecord {
     file_path: PathBuf,
     span: Option<SourceSpan>,
     cfg_condition: Option<String>,
+    resolution_overlay_id: Option<String>,
+    resolution_offset: Option<usize>,
 }
 
 impl SymbolRecord {
-    fn new(data: SymbolRecordData) -> Self {
+    pub(super) fn new(data: SymbolRecordData) -> Self {
         Self {
             definition_id: DefinitionId(usize::MAX),
             name: data.name,
@@ -130,7 +136,94 @@ impl SymbolRecord {
             file_path: data.file_path,
             span: data.span,
             cfg_condition: data.cfg_condition,
+            resolution_overlay_id: None,
+            resolution_offset: None,
         }
+    }
+
+    pub(super) fn into_resolution_overlay(
+        mut self,
+        expansion_id: String,
+        resolution_offset: usize,
+    ) -> Self {
+        self.span = None;
+        self.resolution_overlay_id = Some(expansion_id);
+        self.resolution_offset = Some(resolution_offset);
+        self
+    }
+
+    pub(super) fn rebase_provider_for_expansion(
+        &self,
+        rebase: ProviderExpansionRebase<'_>,
+    ) -> Self {
+        let mut namespace = rebase.provider_namespace.to_vec();
+        namespace.extend(self.namespace.iter().cloned());
+        let target_namespace = self.target_namespace.as_ref().map(|target| {
+            let mut namespace = rebase.provider_namespace.to_vec();
+            namespace.extend(target.iter().cloned());
+            namespace
+        });
+        let target_path = self.target_path.as_ref().map(|path| {
+            let mut path = path.clone();
+            if path.first().is_some_and(|segment| segment == "crate") {
+                path[0] = rebase.resolution_root.to_owned();
+            }
+            path
+        });
+        Self::new(SymbolRecordData {
+            name: self.name.clone(),
+            kind: self.kind,
+            visibility: self.visibility_for_provider_expansion(),
+            context_index: rebase.context_index,
+            target_name: rebase.target_name.to_owned(),
+            namespace,
+            target_namespace,
+            target_path,
+            external_crate: self.external_crate.clone(),
+            file_path: self.file_path.clone(),
+            span: None,
+            cfg_condition: self.cfg_condition.clone(),
+        })
+        .into_resolution_overlay(rebase.expansion_id.to_owned(), rebase.resolution_offset)
+    }
+
+    fn visibility_for_provider_expansion(&self) -> SymbolVisibility {
+        let SymbolVisibility::Restricted(scope) = &self.visibility else {
+            return self.visibility.clone();
+        };
+        let restriction = scope.trim_matches(['(', ')', ' ']);
+        let crate_relative_path = if restriction == "crate" {
+            Some("")
+        } else if let Some(path) = restriction.strip_prefix("in crate") {
+            if path.is_empty() || path.starts_with("::") {
+                Some(path.strip_prefix("::").unwrap_or(path))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(crate_relative_path) = crate_relative_path else {
+            return self.visibility.clone();
+        };
+        let declaration_namespace = if self.kind == SymbolKind::AssociatedItem {
+            &self.namespace[..self.namespace.len().saturating_sub(1)]
+        } else {
+            &self.namespace
+        };
+        let mut relative_scope = repeat_n("super", declaration_namespace.len())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if relative_scope.is_empty() {
+            relative_scope.push("self".to_owned());
+        }
+        relative_scope.extend(
+            crate_relative_path
+                .split("::")
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned),
+        );
+        SymbolVisibility::Restricted(format!("(in {})", relative_scope.join("::")))
     }
 
     pub fn definition_id(&self) -> DefinitionId {
@@ -187,6 +280,18 @@ impl SymbolRecord {
 
     pub fn cfg_condition(&self) -> Option<&str> {
         self.cfg_condition.as_deref()
+    }
+
+    pub fn is_resolution_overlay(&self) -> bool {
+        self.resolution_overlay_id.is_some()
+    }
+
+    pub fn resolution_overlay_id(&self) -> Option<&str> {
+        self.resolution_overlay_id.as_deref()
+    }
+
+    pub(crate) fn resolution_offset(&self) -> Option<usize> {
+        self.resolution_offset
     }
 
     pub fn is_visible_from(&self, namespace: &[String]) -> VisibilityResult {
@@ -250,506 +355,4 @@ fn restricted_namespace(scope: &str, declaration_namespace: &[String]) -> Option
         }
         _ => None,
     }
-}
-
-struct PendingAssociatedSymbol {
-    module_index: usize,
-    owner_path: Vec<String>,
-    owner_bounds: Range<usize>,
-    name: String,
-    visibility: SymbolVisibility,
-    context_index: usize,
-    target_name: String,
-    file_path: PathBuf,
-    span: Option<SourceSpan>,
-    cfg_condition: Option<String>,
-}
-
-struct NodeSymbolRecord {
-    name: String,
-    kind: SymbolKind,
-    visibility: SymbolVisibility,
-    target_namespace: Option<Vec<String>>,
-    target_path: Option<Vec<String>>,
-    external_crate: Option<String>,
-    cfg_condition: Option<String>,
-}
-
-pub(crate) struct SymbolIndexBuilder {
-    index: SymbolIndex,
-    module_conditions: BTreeMap<(usize, Vec<String>), Option<String>>,
-    pending_associated: Vec<PendingAssociatedSymbol>,
-}
-
-impl SymbolIndexBuilder {
-    pub(crate) fn new(package: &SelectedPackage, modules: &[ModuleNode]) -> Self {
-        let mut builder = Self {
-            index: SymbolIndex::default(),
-            module_conditions: BTreeMap::new(),
-            pending_associated: Vec::new(),
-        };
-        for module in modules {
-            builder.module_conditions.insert(
-                (module.context_index(), module.namespace().to_vec()),
-                module.cfg_condition().map(str::to_owned),
-            );
-            if module.no_implicit_prelude() {
-                builder.index.add_no_implicit_prelude_scope(
-                    module.context_index(),
-                    module.namespace().to_vec(),
-                );
-            }
-        }
-        builder.add_extern_prelude_crates(package, modules);
-        builder
-    }
-
-    pub(crate) fn begin_module(&mut self) {
-        self.index.local_bindings_mut().begin_module();
-    }
-
-    pub(crate) fn visit_node(
-        &mut self,
-        module_index: usize,
-        module: &ModuleNode,
-        node: &SyntaxNode,
-    ) {
-        self.index.local_bindings_mut().visit_node(module, node);
-        if !belongs_to_module_scope(module, node) || !node_is_enabled(module, node) {
-            return;
-        }
-        if node.parent() == Some(module.scope_id()) {
-            self.collect_root_item(module, node);
-        }
-        if node.kind() == SyntaxNodeKind::ForeignItem {
-            self.collect_foreign_item(module, node);
-        }
-        if let Some(item) = node.item_syntax() {
-            self.collect_associated_item(module_index, module, node, item.kind());
-        }
-        if node.use_tree().is_some() {
-            self.collect_use_tree(module, node);
-        }
-    }
-
-    pub(crate) fn finish_module(&mut self, module: &ModuleNode) {
-        self.index.local_bindings_mut().finish_module(module);
-    }
-
-    pub(crate) fn finish(mut self, modules: &[ModuleNode]) -> SymbolIndex {
-        self.index.sort_and_assign_definition_ids();
-        for pending in self.pending_associated {
-            let Some(module) = modules.get(pending.module_index) else {
-                continue;
-            };
-            let resolution = self.index.resolve_path_at_in_namespace(
-                module,
-                &pending.owner_path,
-                Some(pending.owner_bounds.clone()),
-                PathNamespace::Type,
-            );
-            let owner = match resolution.target() {
-                ResolutionTarget::Definition(definition) => self
-                    .index
-                    .definitions()
-                    .get(definition.index())
-                    .filter(|record| {
-                        record.module_symbol().is_some()
-                            && matches!(
-                                record.kind(),
-                                SymbolKind::Struct
-                                    | SymbolKind::Enum
-                                    | SymbolKind::Union
-                                    | SymbolKind::Trait
-                            )
-                    })
-                    .map(|record| record.name().to_owned()),
-                _ => None,
-            };
-            let Some(owner) = owner else {
-                continue;
-            };
-            let mut namespace = module.namespace().to_vec();
-            namespace.push(owner);
-            self.index.push_symbol(SymbolRecord::new(SymbolRecordData {
-                name: pending.name,
-                kind: SymbolKind::AssociatedItem,
-                visibility: pending.visibility,
-                context_index: pending.context_index,
-                target_name: pending.target_name,
-                namespace,
-                target_namespace: None,
-                target_path: None,
-                external_crate: None,
-                file_path: pending.file_path,
-                span: pending.span,
-                cfg_condition: pending.cfg_condition,
-            }));
-        }
-        self.index.sort_and_assign_definition_ids();
-        self.index
-    }
-
-    fn collect_root_item(&mut self, module: &ModuleNode, node: &SyntaxNode) {
-        let Some(item) = node.item_syntax() else {
-            return;
-        };
-        let item_cfg = configured_condition(module, node);
-        match item.kind() {
-            ItemSyntaxKind::Module { name, .. } => {
-                let mut target_namespace = module.namespace().to_vec();
-                target_namespace.push(name.to_owned());
-                let cfg_condition = self
-                    .module_conditions
-                    .get(&(module.context_index(), target_namespace.clone()))
-                    .cloned()
-                    .flatten()
-                    .or(item_cfg);
-                self.push_node_symbol(
-                    module,
-                    node,
-                    NodeSymbolRecord {
-                        name: name.to_owned(),
-                        kind: SymbolKind::Module,
-                        visibility: SymbolIndexSupport::visibility(item.visibility().kind()),
-                        target_namespace: Some(target_namespace),
-                        target_path: None,
-                        external_crate: None,
-                        cfg_condition,
-                    },
-                );
-            }
-            ItemSyntaxKind::ExternCrate { name, alias } => {
-                if let Some(crate_name) = name {
-                    let local_name = alias.as_deref().unwrap_or(crate_name);
-                    self.push_node_symbol(
-                        module,
-                        node,
-                        NodeSymbolRecord {
-                            name: local_name.to_owned(),
-                            kind: SymbolKind::ExternalCrate,
-                            visibility: SymbolIndexSupport::visibility(item.visibility().kind()),
-                            target_namespace: None,
-                            target_path: None,
-                            external_crate: Some(crate_name.to_owned()),
-                            cfg_condition: item_cfg,
-                        },
-                    );
-                }
-            }
-            ItemSyntaxKind::Use | ItemSyntaxKind::ExternBlock { .. } => {}
-            kind => {
-                if let Some((name, symbol_kind)) = SymbolIndexSupport::named_item(kind) {
-                    let target_namespace =
-                        SymbolIndexSupport::associated_namespace(kind, module.namespace(), &name);
-                    let target_path = if matches!(kind, ItemSyntaxKind::TypeAlias(_)) {
-                        node.children()
-                            .iter()
-                            .filter_map(|child| module.parse_output().node(*child))
-                            .filter_map(SyntaxNode::type_syntax)
-                            .find_map(SymbolIndexSupport::type_path)
-                    } else {
-                        None
-                    };
-                    self.push_node_symbol(
-                        module,
-                        node,
-                        NodeSymbolRecord {
-                            name,
-                            kind: symbol_kind,
-                            visibility: SymbolIndexSupport::visibility(item.visibility().kind()),
-                            target_namespace,
-                            target_path,
-                            external_crate: None,
-                            cfg_condition: item_cfg,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    fn collect_use_tree(&mut self, module: &ModuleNode, node: &SyntaxNode) {
-        let Some(leaf) = UseLeaf::project(module.parse_output(), node) else {
-            return;
-        };
-        let Some(root_item) = leaf.module_item(module) else {
-            return;
-        };
-        let Some((name, path)) = leaf.into_binding() else {
-            return;
-        };
-        let Some(root_data) = root_item.item_syntax() else {
-            return;
-        };
-        let cfg_condition = module
-            .configured_ast()
-            .node(node.id())
-            .and_then(|configured| configured.availability_condition())
-            .map(str::to_owned)
-            .or_else(|| configured_condition(module, root_item));
-        self.push_node_symbol(
-            module,
-            node,
-            NodeSymbolRecord {
-                name,
-                kind: SymbolKind::UseAlias,
-                visibility: SymbolIndexSupport::visibility(root_data.visibility().kind()),
-                target_namespace: None,
-                target_path: Some(path),
-                external_crate: None,
-                cfg_condition,
-            },
-        );
-    }
-
-    fn collect_associated_item(
-        &mut self,
-        module_index: usize,
-        module: &ModuleNode,
-        node: &SyntaxNode,
-        kind: &ItemSyntaxKind,
-    ) {
-        let output = module.parse_output();
-        let Some(scope) = node.parent().and_then(|id| output.node(id)) else {
-            return;
-        };
-        if scope.kind() != SyntaxNodeKind::Scope {
-            return;
-        }
-        let Some(owner) = scope.parent().and_then(|id| output.node(id)) else {
-            return;
-        };
-        let Some(owner_item) = owner.item_syntax() else {
-            return;
-        };
-        let Some(name) = SymbolIndexSupport::associated_item_name(kind) else {
-            return;
-        };
-        let Some(configured) = module.configured_ast().node(node.id()) else {
-            return;
-        };
-        if configured.availability_decision() == CfgDecision::False {
-            return;
-        }
-        let cfg_condition = configured
-            .availability_condition()
-            .map(str::to_owned)
-            .or_else(|| module.cfg_condition().map(str::to_owned));
-        match owner_item.kind() {
-            ItemSyntaxKind::Trait(Some(owner_name)) => {
-                if owner.parent() != Some(module.scope_id()) {
-                    return;
-                }
-                let mut namespace = module.namespace().to_vec();
-                namespace.push(owner_name.to_owned());
-                self.push_node_symbol(
-                    module,
-                    node,
-                    NodeSymbolRecord {
-                        name,
-                        kind: SymbolKind::AssociatedItem,
-                        visibility: SymbolIndexSupport::visibility(
-                            node.item_syntax().unwrap().visibility().kind(),
-                        ),
-                        target_namespace: None,
-                        target_path: None,
-                        external_crate: None,
-                        cfg_condition,
-                    },
-                );
-                if let Some(symbol) = self.index.last_symbol_mut() {
-                    symbol.namespace = namespace;
-                }
-            }
-            ItemSyntaxKind::Impl => {
-                let Some(implementation) = owner.impl_syntax() else {
-                    return;
-                };
-                let Some(target) = implementation.self_type() else {
-                    return;
-                };
-                let Some(owner_path) = SymbolIndexSupport::type_path(target) else {
-                    return;
-                };
-                let visibility = node
-                    .item_syntax()
-                    .map(|item| SymbolIndexSupport::visibility(item.visibility().kind()))
-                    .unwrap_or(SymbolVisibility::Private);
-                self.pending_associated.push(PendingAssociatedSymbol {
-                    module_index,
-                    owner_path,
-                    owner_bounds: target.bounds(),
-                    name,
-                    visibility,
-                    context_index: module.context_index(),
-                    target_name: module.target_name().to_owned(),
-                    file_path: module.file_path().to_path_buf(),
-                    span: module
-                        .parse_output()
-                        .source()
-                        .span(node.start(), node.end())
-                        .ok(),
-                    cfg_condition,
-                });
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_foreign_item(&mut self, module: &ModuleNode, node: &SyntaxNode) {
-        let output = module.parse_output();
-        let Some(scope) = node.parent().and_then(|id| output.node(id)) else {
-            return;
-        };
-        let Some(owner) = scope.parent().and_then(|id| output.node(id)) else {
-            return;
-        };
-        if owner.parent() != Some(module.scope_id())
-            || !owner
-                .item_syntax()
-                .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::ExternBlock { .. }))
-        {
-            return;
-        }
-        let Some(data) = node.foreign_item_syntax() else {
-            return;
-        };
-        let (name, kind) = match data.kind() {
-            ForeignItemSyntaxKind::Function {
-                name: Some(name), ..
-            } => (name.clone(), SymbolKind::Function),
-            ForeignItemSyntaxKind::Static {
-                name: Some(name), ..
-            } => (name.clone(), SymbolKind::Static),
-            _ => return,
-        };
-        let cfg_condition = module
-            .configured_ast()
-            .node(node.id())
-            .and_then(|configured| configured.availability_condition())
-            .map(str::to_owned)
-            .or_else(|| configured_condition(module, owner));
-        self.push_node_symbol(
-            module,
-            node,
-            NodeSymbolRecord {
-                name,
-                kind,
-                visibility: SymbolIndexSupport::visibility(data.visibility().kind()),
-                target_namespace: None,
-                target_path: None,
-                external_crate: None,
-                cfg_condition,
-            },
-        );
-    }
-
-    fn push_node_symbol(
-        &mut self,
-        module: &ModuleNode,
-        node: &SyntaxNode,
-        symbol: NodeSymbolRecord,
-    ) {
-        self.index.push_symbol(SymbolRecord::new(SymbolRecordData {
-            name: symbol.name,
-            kind: symbol.kind,
-            visibility: symbol.visibility,
-            context_index: module.context_index(),
-            target_name: module.target_name().to_owned(),
-            namespace: module.namespace().to_vec(),
-            target_namespace: symbol.target_namespace,
-            target_path: symbol.target_path,
-            external_crate: symbol.external_crate,
-            file_path: module.file_path().to_path_buf(),
-            span: module
-                .parse_output()
-                .source()
-                .span(node.start(), node.end())
-                .ok(),
-            cfg_condition: symbol.cfg_condition,
-        }));
-    }
-
-    fn add_extern_prelude_crates(&mut self, package: &SelectedPackage, modules: &[ModuleNode]) {
-        for (context_index, target) in package.targets().iter().enumerate() {
-            let crates = self
-                .index
-                .extern_prelude_crates_mut()
-                .entry(context_index)
-                .or_default();
-            if target.edition() != "2015" {
-                for edge in target.dependency_edges() {
-                    if edge.availability() == CfgDecision::True {
-                        crates.insert(edge.rust_name().to_owned());
-                    }
-                }
-                // An unknown alternative can change what an otherwise active name binds.
-                for edge in target.dependency_edges() {
-                    if edge.availability() == CfgDecision::Unknown {
-                        crates.remove(edge.rust_name());
-                    }
-                }
-            }
-            crates.insert("core".to_owned());
-            let no_std = modules.iter().any(|module| {
-                module.context_index() == context_index
-                    && module.is_crate_root()
-                    && module.is_no_std()
-            });
-            if !no_std {
-                crates.insert("std".to_owned());
-            }
-            if target.crate_types().iter().any(|kind| kind == "proc-macro") {
-                crates.insert("proc_macro".to_owned());
-            }
-            let provider = if no_std {
-                PreludeProvider::Core
-            } else {
-                PreludeProvider::Std
-            };
-            self.index.prelude_configurations_mut().insert(
-                context_index,
-                PreludeConfig::new(target.edition(), provider),
-            );
-        }
-    }
-}
-
-fn belongs_to_module_scope(module: &ModuleNode, node: &SyntaxNode) -> bool {
-    let output = module.parse_output();
-    let mut current = Some(node.id());
-    while let Some(id) = current {
-        if id == module.scope_id() {
-            return true;
-        }
-        let Some(ancestor) = output.node(id) else {
-            return false;
-        };
-        if id != node.id()
-            && ancestor
-                .item_syntax()
-                .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Module { .. }))
-        {
-            return false;
-        }
-        current = ancestor.parent();
-    }
-    false
-}
-
-fn node_is_enabled(module: &ModuleNode, node: &SyntaxNode) -> bool {
-    module
-        .configured_ast()
-        .node(node.id())
-        .is_some_and(|configured| configured.availability_decision() != CfgDecision::False)
-}
-
-fn configured_condition(module: &ModuleNode, node: &SyntaxNode) -> Option<String> {
-    module
-        .configured_ast()
-        .node(node.id())
-        .and_then(|configured| configured.availability_condition())
-        .map(str::to_owned)
-        .or_else(|| module.cfg_condition().map(str::to_owned))
 }

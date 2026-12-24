@@ -80,9 +80,21 @@ impl RustParser {
         source: SourceFile,
         options: ParseOptions,
     ) -> Result<ParseOutput, RenderError> {
+        Self::parse_structure_with_macro_input_bindings(source, options, Vec::new())
+    }
+
+    /// Parse module structure while applying resolved macro input bindings.
+    ///
+    /// Unbound macro diagnostics remain deferred so callers can resolve calls in
+    /// later structural passes without reporting virtual source locations.
+    pub fn parse_structure_with_macro_input_bindings(
+        source: SourceFile,
+        options: ParseOptions,
+        bindings: Vec<MacroProfileBinding>,
+    ) -> Result<ParseOutput, RenderError> {
         Self::parse_with_diagnostic_policy(
             source,
-            options.with_macro_input_bindings(Vec::new()),
+            options.with_macro_input_bindings(bindings),
             true,
         )
     }

@@ -44,6 +44,7 @@ message analysis.cfg_dependency_unknown(dependency: string);
 message analysis.dependency_plan_mismatch();
 message analysis.include_dynamic_input();
 message analysis.macro_generated_module(name: string);
+message analysis.macro_expansion_limited(name: string);
 message analysis.macro_definition_malformed();
 message analysis.macro_definition_unsupported();
 message analysis.macro_identity_uncertain();

@@ -84,14 +84,60 @@ pub enum MacroMatcherElement {
     },
 }
 
-/// One matcher and its opaque transcriber in a macro definition.
+/// One lexical token in a macro transcriber.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroTranscriberToken {
+    kind: TokenKind,
+    text: String,
+    leading_trivia: String,
+    bounds: Range<usize>,
+}
+
+/// One token-tree element in a macro transcriber.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MacroTranscriberElement {
+    Token(MacroTranscriberToken),
+    Group {
+        delimiter: Delimiter,
+        open: MacroTranscriberToken,
+        close: MacroTranscriberToken,
+        elements: Vec<MacroTranscriberElement>,
+    },
+    Metavariable {
+        name: String,
+        bounds: Range<usize>,
+    },
+    DollarCrate {
+        bounds: Range<usize>,
+    },
+    Repetition {
+        bounds: Range<usize>,
+        elements: Vec<MacroTranscriberElement>,
+        separator: Option<MacroTranscriberToken>,
+        operator: MacroRepetitionOperator,
+    },
+}
+
+/// Whether a definition's matcher can be used by the local matcher.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacroDefinitionState {
+    Usable,
+    Unsupported,
+    Invalid,
+    Incomplete,
+}
+
+/// One matcher and its executable transcriber in a macro definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MacroDefinitionArm {
     bounds: Range<usize>,
     matcher_delimiter: Delimiter,
     matcher_bounds: Range<usize>,
     matcher: Vec<MacroMatcherElement>,
+    matcher_state: MacroDefinitionState,
     transcriber_bounds: Range<usize>,
+    transcriber: Vec<MacroTranscriberElement>,
+    transcriber_state: MacroDefinitionState,
     separator: Option<TokenKind>,
     separator_bounds: Option<Range<usize>>,
 }
@@ -102,18 +148,12 @@ pub(crate) struct MacroDefinitionArmParts {
     pub(crate) matcher_delimiter: Delimiter,
     pub(crate) matcher_bounds: Range<usize>,
     pub(crate) matcher: Vec<MacroMatcherElement>,
+    pub(crate) matcher_state: MacroDefinitionState,
     pub(crate) transcriber_bounds: Range<usize>,
+    pub(crate) transcriber: Vec<MacroTranscriberElement>,
+    pub(crate) transcriber_state: MacroDefinitionState,
     pub(crate) separator: Option<TokenKind>,
     pub(crate) separator_bounds: Option<Range<usize>>,
-}
-
-/// Whether a definition's matcher can be used by the local matcher.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MacroDefinitionState {
-    Usable,
-    Unsupported,
-    Invalid,
-    Incomplete,
 }
 
 /// Grammar coverage for captures selected by a successful matcher arm.
@@ -193,7 +233,10 @@ impl MacroDefinitionArm {
             matcher_delimiter: parts.matcher_delimiter,
             matcher_bounds: parts.matcher_bounds,
             matcher: parts.matcher,
+            matcher_state: parts.matcher_state,
             transcriber_bounds: parts.transcriber_bounds,
+            transcriber: parts.transcriber,
+            transcriber_state: parts.transcriber_state,
             separator: parts.separator,
             separator_bounds: parts.separator_bounds,
         }
@@ -215,8 +258,20 @@ impl MacroDefinitionArm {
         &self.matcher
     }
 
+    pub fn matcher_state(&self) -> MacroDefinitionState {
+        self.matcher_state
+    }
+
     pub fn transcriber_bounds(&self) -> Range<usize> {
         self.transcriber_bounds.clone()
+    }
+
+    pub fn transcriber(&self) -> &[MacroTranscriberElement] {
+        &self.transcriber
+    }
+
+    pub fn transcriber_state(&self) -> MacroDefinitionState {
+        self.transcriber_state
     }
 
     pub fn separator(&self) -> Option<&TokenKind> {
@@ -225,6 +280,38 @@ impl MacroDefinitionArm {
 
     pub fn separator_bounds(&self) -> Option<Range<usize>> {
         self.separator_bounds.clone()
+    }
+}
+
+impl MacroTranscriberToken {
+    pub(crate) fn new(
+        kind: TokenKind,
+        text: String,
+        leading_trivia: String,
+        bounds: Range<usize>,
+    ) -> Self {
+        Self {
+            kind,
+            text,
+            leading_trivia,
+            bounds,
+        }
+    }
+
+    pub fn kind(&self) -> &TokenKind {
+        &self.kind
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn leading_trivia(&self) -> &str {
+        &self.leading_trivia
+    }
+
+    pub fn bounds(&self) -> Range<usize> {
+        self.bounds.clone()
     }
 }
 

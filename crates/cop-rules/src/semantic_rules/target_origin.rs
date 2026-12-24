@@ -47,7 +47,11 @@ impl TypeOriginResolver {
                     candidate.conditions(),
                 )
             })
-            .filter_map(|candidate| snapshot.facts().definition(candidate.definition()))
+            .filter_map(|candidate| {
+                snapshot
+                    .facts()
+                    .resolution_definition(candidate.definition())
+            })
             .find(|definition| definition.file_path() != module.file_path())
     }
 
@@ -102,7 +106,9 @@ impl TypeOriginResolver {
         resolution: &PathResolution,
     ) -> Option<&'a DefinitionRecord> {
         match resolution.target() {
-            ResolutionTarget::Definition(definition) => snapshot.facts().definition(*definition),
+            ResolutionTarget::Definition(definition) => {
+                snapshot.facts().resolution_definition(*definition)
+            }
             _ => None,
         }
     }
@@ -125,7 +131,7 @@ impl TypeOriginResolver {
         definition: DefinitionId,
         conditions: &mut Vec<Option<String>>,
     ) {
-        if let Some(record) = snapshot.facts().definition(definition) {
+        if let Some(record) = snapshot.facts().resolution_definition(definition) {
             conditions.push(record.cfg_condition().map(str::to_owned));
         }
     }

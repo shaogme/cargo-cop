@@ -226,7 +226,7 @@ impl BlockParser {
                 break;
             }
             let start_index = attribute_cursor;
-            let kind = Self::statement_kind(context.tokens, start_index);
+            let kind = Self::statement_kind(context.tokens, start_index, context.macro_profiles);
             if kind == SyntaxNodeKind::LocalItem {
                 let statement_end = Parser::parse_local_item(LocalItemInput {
                     source: context.source,
@@ -461,12 +461,52 @@ impl BlockParser {
         );
     }
 
-    fn statement_kind(tokens: &[Token], start: usize) -> SyntaxNodeKind {
-        if Self::local_item_keyword(tokens, start).is_some() {
+    fn statement_kind(
+        tokens: &[Token],
+        start: usize,
+        macro_profiles: &[MacroProfileBinding],
+    ) -> SyntaxNodeKind {
+        if Self::local_item_keyword(tokens, start).is_some()
+            || Self::bound_brace_macro_item(tokens, start, macro_profiles)
+        {
             SyntaxNodeKind::LocalItem
         } else {
             SyntaxNodeKind::Statement
         }
+    }
+
+    fn bound_brace_macro_item(
+        tokens: &[Token],
+        start: usize,
+        macro_profiles: &[MacroProfileBinding],
+    ) -> bool {
+        let Some(end) = SyntaxCollector::macro_item_end(tokens, start) else {
+            return false;
+        };
+        let Some(bang) = (start..end).find(|index| Recovery::is_punctuation(&tokens[*index], "!"))
+        else {
+            return false;
+        };
+        if !tokens
+            .get(bang + 1)
+            .is_some_and(|token| matches!(token.kind(), TokenKind::OpenDelimiter(Delimiter::Brace)))
+            || tokens
+                .get(end + 1)
+                .is_some_and(|token| Recovery::is_punctuation(token, ";"))
+        {
+            return false;
+        }
+        let Some(first) = tokens.get(start) else {
+            return false;
+        };
+        let Some(last) = tokens.get(end) else {
+            return false;
+        };
+        let bounds = first.start()..last.end();
+        macro_profiles.iter().any(|binding| {
+            binding.call_bounds() == bounds
+                && (binding.local_definition().is_some() || binding.matcher_definition().is_some())
+        })
     }
 
     fn local_item_keyword(tokens: &[Token], start: usize) -> Option<(usize, String)> {

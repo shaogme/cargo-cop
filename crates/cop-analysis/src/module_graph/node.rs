@@ -9,7 +9,7 @@ use cop_cargo::{CompilationDependencyEdge, ResolvedPackageIdentity};
 use cop_model::SourceSpan;
 use cop_syntax::{AstNodeId, Attribute, ParseOutput, SyntaxNode};
 
-use super::lint_attributes::ConfiguredAttribute;
+use super::{expansion::ExpansionOrigin, lint_attributes::ConfiguredAttribute};
 use crate::{cfg_eval::CfgDecision, ConfiguredAst};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,6 +34,7 @@ pub(super) struct ModuleNodeData {
     pub(super) inherited_macro_definitions: BTreeSet<String>,
     pub(super) source_instance: usize,
     pub(super) parent_source_instance: Option<usize>,
+    pub(super) expansion_origin: Option<ExpansionOrigin>,
     pub(super) macro_dependency_identities: BTreeMap<String, ResolvedPackageIdentity>,
     pub(super) workspace_macro_dependencies: BTreeMap<String, Vec<CompilationDependencyEdge>>,
     pub(super) module_dir: Option<PathBuf>,
@@ -133,6 +134,10 @@ impl ModuleNode {
 
     pub fn declared_at(&self) -> Option<&SourceSpan> {
         self.data.declared_at.as_ref()
+    }
+
+    pub fn expansion_origin(&self) -> Option<&ExpansionOrigin> {
+        self.data.expansion_origin.as_ref()
     }
 
     pub fn cfg_condition(&self) -> Option<&str> {

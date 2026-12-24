@@ -44,6 +44,7 @@ message analysis.cfg_dependency_unknown = "依赖 {dependency} 的 target 条件
 message analysis.dependency_plan_mismatch = "编译计划与当前目标的依赖声明不一致";
 message analysis.include_dynamic_input = "include! 会在编译时引入源码，静态模块图无法确认其内容";
 message analysis.macro_generated_module = "项级宏 {name} 未展开，可能生成模块声明";
+message analysis.macro_expansion_limited = "项级宏 {name} 未能完整展开，生成的项可能缺失";
 message analysis.macro_definition_malformed = "本地 macro_rules! 定义的 matcher 结构不完整或格式错误";
 message analysis.macro_definition_unsupported = "本地 macro_rules! 定义使用了 cargo-cop 暂不支持的 matcher 语法";
 message analysis.macro_identity_uncertain = "本地宏定义存在多个候选或配置未知，因此未应用其 matcher";

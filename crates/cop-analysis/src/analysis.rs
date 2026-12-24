@@ -8,7 +8,11 @@ use cop_cargo::{SelectedPackage, WorkspaceCompilationPlan};
 use cop_i18n::RenderError;
 use cop_model::{Diagnostic, ScanStatus};
 
-use crate::{facts::AnalysisFacts, module_graph::ModuleGraph, ModuleNode, SymbolIndex};
+use crate::{
+    facts::AnalysisFacts,
+    module_graph::{ExpansionRecord, ModuleGraph},
+    ModuleNode, SymbolIndex,
+};
 
 pub struct AnalysisRequest<'a> {
     package: &'a SelectedPackage,
@@ -20,6 +24,7 @@ pub struct AnalysisRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalysisSnapshot {
     modules: Vec<ModuleNode>,
+    expansions: Vec<ExpansionRecord>,
     facts: AnalysisFacts,
     diagnostics: Vec<Diagnostic>,
     status: ScanStatus,
@@ -61,6 +66,7 @@ impl<'a> AnalysisRequest<'a> {
 impl ProjectAnalyzer {
     pub fn analyze(request: AnalysisRequest<'_>) -> Result<AnalysisSnapshot, RenderError> {
         let mut modules = Vec::new();
+        let mut expansions = Vec::new();
         let mut diagnostics = Vec::new();
         for (context_index, target) in request.package.targets().iter().enumerate() {
             if request
@@ -79,22 +85,26 @@ impl ProjectAnalyzer {
                 request.workspace_macro_catalog,
                 request.compilation_plan,
             )?;
-            let (mut target_modules, mut target_diagnostics) = graph.into_parts();
-            modules.append(&mut target_modules);
-            diagnostics.append(&mut target_diagnostics);
+            let mut graph = graph.into_parts();
+            modules.append(&mut graph.nodes);
+            diagnostics.append(&mut graph.diagnostics);
+            expansions.append(&mut graph.expansions);
         }
         sort_modules(&mut modules);
+        sort_expansions(&mut expansions);
         sort_diagnostics(&mut diagnostics);
-        let facts = AnalysisFacts::build(request.package(), &modules);
+        let facts = AnalysisFacts::build(request.package(), &modules, &expansions);
         let status = ScanStatus::from_diagnostics(&diagnostics);
         let workspace_macro_catalog = WorkspaceMacroCatalog::from_analysis(
             request.package(),
             &modules,
+            &expansions,
             status,
             request.compilation_unit_id,
         );
         Ok(AnalysisSnapshot {
             modules,
+            expansions,
             facts,
             diagnostics,
             status,
@@ -107,25 +117,34 @@ impl ProjectAnalyzer {
         snapshots: Vec<AnalysisSnapshot>,
     ) -> AnalysisSnapshot {
         let mut modules = Vec::new();
+        let mut expansions = Vec::new();
         let mut diagnostics = Vec::new();
         let mut workspace_macro_catalog = WorkspaceMacroCatalog::default();
         for mut snapshot in snapshots {
             modules.append(&mut snapshot.modules);
+            expansions.append(&mut snapshot.expansions);
             diagnostics.append(&mut snapshot.diagnostics);
             workspace_macro_catalog.merge(&snapshot.workspace_macro_catalog);
         }
         sort_modules(&mut modules);
+        sort_expansions(&mut expansions);
         sort_diagnostics(&mut diagnostics);
-        let facts = AnalysisFacts::build(package, &modules);
+        let facts = AnalysisFacts::build(package, &modules, &expansions);
         let status = ScanStatus::from_diagnostics(&diagnostics);
         AnalysisSnapshot {
             modules,
+            expansions,
             facts,
             diagnostics,
             status,
             workspace_macro_catalog,
         }
     }
+}
+
+fn sort_expansions(expansions: &mut Vec<ExpansionRecord>) {
+    expansions.sort_by(|left, right| left.id.cmp(&right.id));
+    expansions.dedup_by(|left, right| left.id == right.id);
 }
 
 fn sort_modules(modules: &mut [ModuleNode]) {

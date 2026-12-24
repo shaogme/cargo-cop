@@ -33,7 +33,10 @@ impl MacroMatcherEmitter {
             MacroMatcherOutcome::IdentityUncertain
         } else if !invocation.input().is_balanced() {
             MacroMatcherOutcome::InputMalformed
-        } else if binding.state() != MacroDefinitionState::Usable {
+        } else if matches!(
+            binding.state(),
+            MacroDefinitionState::Invalid | MacroDefinitionState::Incomplete
+        ) {
             MacroMatcherOutcome::DefinitionUnavailable(binding.state())
         } else {
             LocalMatcher::match_arms(MatcherInvocation {

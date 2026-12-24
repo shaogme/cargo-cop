@@ -1,10 +1,15 @@
 mod builder;
+mod expansion;
 mod issue_reporter;
 mod lint_attributes;
 mod node;
 mod scope;
 
-pub use self::{lint_attributes::ConfiguredAttribute, node::ModuleNode};
+pub use self::{
+    expansion::ExpansionOrigin, lint_attributes::ConfiguredAttribute, node::ModuleNode,
+};
+
+pub(crate) use expansion::ExpansionRecord;
 
 use cop_cargo::{SelectedPackage, TargetContext, WorkspaceCompilationPlan};
 use cop_i18n::RenderError;
@@ -16,6 +21,13 @@ use crate::WorkspaceMacroCatalog;
 pub(crate) struct ModuleGraph {
     nodes: Vec<ModuleNode>,
     diagnostics: Vec<Diagnostic>,
+    expansions: Vec<ExpansionRecord>,
+}
+
+pub(crate) struct ModuleGraphParts {
+    pub(crate) nodes: Vec<ModuleNode>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) expansions: Vec<ExpansionRecord>,
 }
 
 impl ModuleGraph {
@@ -26,17 +38,25 @@ impl ModuleGraph {
         workspace_macro_catalog: Option<&WorkspaceMacroCatalog>,
         compilation_plan: Option<&WorkspaceCompilationPlan>,
     ) -> Result<Self, RenderError> {
-        let (nodes, diagnostics) = builder::GraphBuilder::build_graph(
+        let output = builder::GraphBuilder::build_graph(
             package,
             target,
             context_index,
             workspace_macro_catalog,
             compilation_plan,
         )?;
-        Ok(Self { nodes, diagnostics })
+        Ok(Self {
+            nodes: output.nodes,
+            diagnostics: output.diagnostics,
+            expansions: output.expansions,
+        })
     }
 
-    pub(crate) fn into_parts(self) -> (Vec<ModuleNode>, Vec<Diagnostic>) {
-        (self.nodes, self.diagnostics)
+    pub(crate) fn into_parts(self) -> ModuleGraphParts {
+        ModuleGraphParts {
+            nodes: self.nodes,
+            diagnostics: self.diagnostics,
+            expansions: self.expansions,
+        }
     }
 }
