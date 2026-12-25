@@ -963,6 +963,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "cfg_inside_use_tree",
             "unnecessary_pub_crate",
             "no_pub_in_visibility",
+            "no_member_path_dependencies",
         ]
     );
     for rule in listed_rules {
@@ -1119,13 +1120,16 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (25 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (26 rules):"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
     assert!(human_list
         .stdout
         .contains("no_pub_in_visibility [enabled, error]"));
+    assert!(human_list
+        .stdout
+        .contains("no_member_path_dependencies [enabled, error]"));
     assert!(human_list
         .stdout
         .contains("use_group_spacing [enabled, error]"));

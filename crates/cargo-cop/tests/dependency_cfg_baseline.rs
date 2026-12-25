@@ -650,6 +650,8 @@ other={path="../other"}
                     LINUX,
                     "--package",
                     "app",
+                    "--disable-rule",
+                    "no_member_path_dependencies",
                     "--cfg",
                     "missing_flag",
                     "--format",

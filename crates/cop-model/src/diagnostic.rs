@@ -35,6 +35,7 @@ pub enum RuleId {
     CfgInsideUseTree,
     UnnecessaryPubCrate,
     NoPubInVisibility,
+    NoMemberPathDependencies,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,7 +103,7 @@ pub struct Diagnostic {
 }
 
 impl RuleId {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::ModuleFileLayout,
         Self::NoLintRelaxation,
         Self::ItemSpacing,
@@ -128,6 +129,7 @@ impl RuleId {
         Self::CfgInsideUseTree,
         Self::UnnecessaryPubCrate,
         Self::NoPubInVisibility,
+        Self::NoMemberPathDependencies,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -157,6 +159,7 @@ impl RuleId {
             Self::CfgInsideUseTree => "cfg_inside_use_tree",
             Self::UnnecessaryPubCrate => "unnecessary_pub_crate",
             Self::NoPubInVisibility => "no_pub_in_visibility",
+            Self::NoMemberPathDependencies => "no_member_path_dependencies",
         }
     }
 

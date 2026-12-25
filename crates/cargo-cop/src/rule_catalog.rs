@@ -171,6 +171,10 @@ impl RuleCatalog {
                 name: "rule_catalog.no_pub_in_visibility.summary",
                 locale: locale.as_tag().as_locale(),
             ),
+            RuleId::NoMemberPathDependencies => t!(
+                name: "rule_catalog.no_member_path_dependencies.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
         }
     }
 
@@ -274,6 +278,10 @@ impl RuleCatalog {
             ),
             RuleId::NoPubInVisibility => t!(
                 name: "rule_catalog.no_pub_in_visibility.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::NoMemberPathDependencies => t!(
+                name: "rule_catalog.no_member_path_dependencies.description",
                 locale: locale.as_tag().as_locale(),
             ),
         }

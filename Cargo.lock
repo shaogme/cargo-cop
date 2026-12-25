@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-cop"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "clap",
  "cop-analysis",
@@ -118,7 +118,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "cop-analysis"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-cargo",
  "cop-cfg",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "cop-cargo"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -142,11 +142,11 @@ dependencies = [
 
 [[package]]
 name = "cop-cfg"
-version = "0.3.30"
+version = "0.3.31"
 
 [[package]]
 name = "cop-config"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-cfg",
  "cop-i18n",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "cop-i18n"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "language-tags",
  "u18n",
@@ -165,11 +165,11 @@ dependencies = [
 
 [[package]]
 name = "cop-model"
-version = "0.3.30"
+version = "0.3.31"
 
 [[package]]
 name = "cop-report"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-i18n",
  "cop-model",
@@ -178,18 +178,20 @@ dependencies = [
 
 [[package]]
 name = "cop-rules"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-analysis",
+ "cop-cargo",
  "cop-config",
  "cop-i18n",
  "cop-model",
  "cop-syntax",
+ "toml_edit",
 ]
 
 [[package]]
 name = "cop-syntax"
-version = "0.3.30"
+version = "0.3.31"
 dependencies = [
  "cop-cfg",
  "cop-i18n",

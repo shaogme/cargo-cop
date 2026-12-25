@@ -6,7 +6,7 @@
 
 `cargo-cop` 是一个 Rust 源码静态检查工具。它会按照仓库规范检查选定的 Cargo package 和 target，覆盖模块布局、可见性、声明顺序、导入组织及源码结构等方面。
 
-项目提供 25 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
+项目提供 26 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
 
 ## 检查内容
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.30
+      version: 0.3.31
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.30
+      version: 0.3.31
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -198,6 +198,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `use_group_spacing` | 模块作用域按 `pub`、受限、`pub(super)`、私有顺序排列 use 组；每个可见性组内相同有效 `cfg` 条件保持连续，可见性或 `cfg` 边界之间恰好留一行空行。非 use 节点会中断分组，block 作用域独立检查。 |
 | `cfg_inside_use_tree` | `cfg` 属性应放在完整的 `use` item 上，不能嵌套在花括号 use tree 中。 |
 | `no_pub_in_visibility` | 禁止显式 `pub(in path)` 可见性；按访问边界改用私有、`pub(crate)` 或 `pub(super)`。 |
+| `no_member_path_dependencies` | 本地依赖路径统一声明在 workspace 根 `[workspace.dependencies]`，成员 manifest 使用 `workspace = true` 继承。 |
 
 规则 ID 是稳定的配置键。工具错误和分析问题不是规则，不能通过 `--disable-rule` 关闭。
 
@@ -246,12 +247,14 @@ Workspace 将命令行应用与分析流程分层：
 | `cop-cfg` | 共享 `cfg` 表达式解析、规范化和三态求值。 |
 | `cop-syntax` | 自有 Rust 词法分析器、语法树、解析器和解析覆盖状态。 |
 | `cop-analysis` | `cfg` 求值、模块图发现、不可变定义/引用事实、路径解析、API 依赖和 impl 所有者索引、分析状态。 |
-| `cop-rules` | 25 条源码规范检查规则。 |
+| `cop-rules` | 25 条源码规范规则和 1 条 Cargo manifest 规则。 |
 | `cop-model` | 共享规则 ID、诊断、源码位置和扫描状态类型。 |
 | `cop-report` | 诊断稳定排序、人类可读和 JSON 渲染。 |
 | `cop-i18n` | 英文和简体中文消息。 |
 
 扫描流程为：解析 CLI 和配置 → 查询 Cargo 元数据 → 选择 package 与 target → 解析可达模块文件 → 收集定义和语法引用 → 解析引用并构建不可变索引 → 规则查询事实与源码位置 → 排序并渲染诊断。语法和布局规则仍会读取解析后的语法树来检查结构。
+
+Workspace 成员的本地依赖路径统一写在根 `[workspace.dependencies]` 表中，各成员 manifest 通过 `workspace = true` 继承。manifest 规则每次扫描对每个已选成员检查一次，不随 target 选择重复报告。
 
 ## 开发
 

@@ -29,7 +29,7 @@ use cop_model::{
     Diagnostic, RuleId, ScanResult, ScanStatus, Severity, ToolErrorKind, UnknownRuleId,
 };
 use cop_report::{ReportFormat, Reporter};
-use cop_rules::RuleEngine;
+use cop_rules::{ManifestRuleEngine, RuleEngine};
 use log::{set_logger, set_max_level, LevelFilter};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -336,6 +336,8 @@ impl Application {
     ) -> Result<ScanOutput, ApplicationFailure> {
         let prepared = Self::prepare(&options, fallback_locale, discovery)?;
         let mut workspace_macro_catalog = WorkspaceMacroCatalog::default();
+        let mut diagnostics = ManifestRuleEngine::run(&prepared.project, &prepared.configuration)?;
+        let mut status = ScanStatus::from_diagnostics(&diagnostics);
         let plan = prepared.project.compilation_plan();
         let order = plan.topological_order().ok_or_else(|| {
             ApplicationFailure::localized(
@@ -373,8 +375,6 @@ impl Application {
                     .push(snapshot);
             }
         }
-        let mut diagnostics = Vec::new();
-        let mut status = ScanStatus::Complete;
         for package in prepared.project.packages() {
             let snapshots = unit_snapshots.remove(package.id()).unwrap_or_default();
             let snapshot = ProjectAnalyzer::aggregate(package, snapshots);

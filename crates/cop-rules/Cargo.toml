@@ -14,6 +14,8 @@ categories.workspace = true
 [dependencies]
 cop-i18n.workspace = true
 cop-config.workspace = true
+cop-cargo.workspace = true
 cop-analysis.workspace = true
 cop-syntax.workspace = true
 cop-model.workspace = true
+toml_edit.workspace = true

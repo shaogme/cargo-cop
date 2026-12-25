@@ -537,6 +537,18 @@ fn run() {}
 use crate::beta::Beta;
 ```
 
+## 6. Cargo Manifest Rule Constraints
+
+### 6.1 Workspace Member Path Dependencies
+
+The `no_member_path_dependencies` rule applies only to selected non-root workspace member manifests. Check each selected member's `Cargo.toml` once per scan, outside target and target-triple loops, so one manifest produces the same diagnostics regardless of how many Rust targets are selected. Do not inspect unselected members, and do not report the workspace root manifest or a standalone package manifest.
+
+Inspect `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and the matching tables under `[target.<condition>]`. Report each dependency's own `path` key, including aliases and paths outside the workspace. Use parsed manifest syntax with retained source spans; Cargo's resolved dependency graph cannot show whether a path came from the member manifest or was inherited from the workspace root.
+
+Allow dependencies declared with `workspace = true`, including those inheriting a root `[workspace.dependencies]` entry that contains `path`. Ignore root manifest dependencies and target source declarations such as `[lib].path` and `[[bin]].path`. Attach package and manifest identity to each rule diagnostic, include no Rust target information, and honor the resolved rule enabled and severity settings.
+
+Manifest read or TOML parse failures must produce tool diagnostics and make the scan incomplete. Never silently skip a selected member manifest that could not be checked.
+
 ---
 
 > **Submission Guidelines**: Prior to committing code or opening a pull request, run all verification suites locally (including `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test`). If any check fails, resolve the issues completely before pushing.
