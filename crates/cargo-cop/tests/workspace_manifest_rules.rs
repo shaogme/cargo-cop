@@ -260,7 +260,7 @@ fn honors_rule_configuration_and_catalog_queries() {
     );
     assert_eq!(listed.status, 0, "{}", listed.stderr);
     let listed_report = from_str::<Value>(&listed.stdout).expect("rule catalog JSON");
-    assert_eq!(listed_report["rules"].as_array().map(Vec::len), Some(26));
+    assert_eq!(listed_report["rules"].as_array().map(Vec::len), Some(28));
     assert!(listed.stdout.contains("no_member_path_dependencies"));
     assert_eq!(explained.status, 0, "{}", explained.stderr);
     assert!(explained.stdout.contains("no_member_path_dependencies"));

@@ -2,7 +2,7 @@ use cop_cargo::TargetContext;
 use cop_syntax::MacroInputLimit;
 
 use super::{
-    catalog::{MacroPrelude, StandardMacroCatalog, StandardMacroPath, STANDARD_MACRO_PATHS},
+    catalog::{MacroPrelude, StandardMacroCatalog, StandardMacroPath},
     context::{MacroLookupContext, ResolvedMacroProfile, ResolvedPublicPath},
     third_party::ThirdPartyMacroCatalog,
 };
@@ -66,7 +66,7 @@ impl StandardPathResolver {
         } else {
             (requested.clone(), None)
         };
-        let record = STANDARD_MACRO_PATHS
+        let record = StandardMacroCatalog::paths()
             .iter()
             .find(|record| record.path == root_path)?;
         if prelude_since.is_some() && record.identity.prelude == MacroPrelude::None {
@@ -166,7 +166,7 @@ impl StandardPathResolver {
         name: &str,
         no_implicit_prelude: bool,
     ) -> Option<ResolvedMacroProfile> {
-        STANDARD_MACRO_PATHS.iter().find_map(|record| {
+        StandardMacroCatalog::paths().iter().find_map(|record| {
             let identity = record.identity;
             if identity.canonical_path.rsplit("::").next()? != name
                 || !Self::available_on_target(record, context.target)

@@ -17,8 +17,13 @@ pub struct LocaleError {
 }
 
 impl Locale {
-    pub const ZH_CN: Self = Self("zh-CN");
-    pub const EN_US: Self = Self("en-US");
+    pub const fn zh_cn() -> Self {
+        Self("zh-CN")
+    }
+
+    pub const fn en_us() -> Self {
+        Self("en-US")
+    }
 
     pub fn parse_explicit(value: &str) -> Result<Self, LocaleError> {
         resolve_tag(value).ok_or_else(|| LocaleError {
@@ -42,7 +47,7 @@ impl Locale {
                 return Ok(locale);
             }
         }
-        Ok(Self::EN_US)
+        Ok(Self::en_us())
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -93,8 +98,8 @@ fn resolve_tag(value: &str) -> Option<Locale> {
         tag.primary_language().to_ascii_lowercase().as_str(),
         catalog,
     ) {
-        ("zh", LocaleTag::EnUs | LocaleTag::ZhCn) => Some(Locale::ZH_CN),
-        ("en", LocaleTag::EnUs) => Some(Locale::EN_US),
+        ("zh", LocaleTag::EnUs | LocaleTag::ZhCn) => Some(Locale::zh_cn()),
+        ("en", LocaleTag::EnUs) => Some(Locale::en_us()),
         _ => None,
     }
 }
@@ -107,15 +112,15 @@ fn resolve_environment_value(value: &str) -> Option<Locale> {
         without_encoding.to_ascii_uppercase().as_str(),
         "C" | "POSIX"
     ) {
-        return Some(Locale::EN_US);
+        return Some(Locale::en_us());
     }
     let normalized = without_encoding.replace('_', "-");
     let tag = LanguageTag::parse(&normalized).ok()?;
     tag.validate().ok()?;
     if tag.primary_language().eq_ignore_ascii_case("zh") {
-        Some(Locale::ZH_CN)
+        Some(Locale::zh_cn())
     } else {
-        Some(Locale::EN_US)
+        Some(Locale::en_us())
     }
 }
 
@@ -127,15 +132,15 @@ mod tests {
     fn resolves_posix_environment_values_before_lower_priority_values() {
         assert_eq!(
             Locale::resolve(None, None, &[Some("C.UTF-8"), Some("zh_CN.UTF-8")]),
-            Ok(Locale::EN_US)
+            Ok(Locale::en_us())
         );
         assert_eq!(
             Locale::resolve(None, None, &[Some("POSIX@latin"), Some("zh_CN")]),
-            Ok(Locale::EN_US)
+            Ok(Locale::en_us())
         );
         assert_eq!(
             Locale::resolve(None, None, &[Some("123"), Some("zh_CN.UTF-8")]),
-            Ok(Locale::ZH_CN)
+            Ok(Locale::zh_cn())
         );
     }
 
@@ -143,36 +148,36 @@ mod tests {
     fn rejects_explicit_locales_outside_supported_languages() {
         assert_eq!(
             Locale::resolve(Some("en"), Some("zh-CN"), &[Some("zh_CN")]),
-            Ok(Locale::EN_US)
+            Ok(Locale::en_us())
         );
         assert!(Locale::resolve(None, Some("fr-FR"), &[Some("en_US")]).is_err());
         assert_eq!(
             Locale::parse_explicit("en-US-u-ca-gregory"),
-            Ok(Locale::EN_US)
+            Ok(Locale::en_us())
         );
         assert!(Locale::resolve(Some("en-u"), None, &[]).is_err());
     }
 
     #[test]
     fn resolves_locale_tags_case_insensitively() {
-        assert_eq!(Locale::parse_explicit("EN-us"), Ok(Locale::EN_US));
-        assert_eq!(Locale::parse_explicit("zh-cn"), Ok(Locale::ZH_CN));
+        assert_eq!(Locale::parse_explicit("EN-us"), Ok(Locale::en_us()));
+        assert_eq!(Locale::parse_explicit("zh-cn"), Ok(Locale::zh_cn()));
         assert_eq!(
             Locale::resolve(None, None, &[Some("en_us.UTF-8")]),
-            Ok(Locale::EN_US)
+            Ok(Locale::en_us())
         );
     }
 
     #[test]
     fn resolves_supported_regional_tags_through_catalog_fallback() {
-        assert_eq!(Locale::parse_explicit("en-150"), Ok(Locale::EN_US));
-        assert_eq!(Locale::parse_explicit("zh-Hant-HK"), Ok(Locale::ZH_CN));
+        assert_eq!(Locale::parse_explicit("en-150"), Ok(Locale::en_us()));
+        assert_eq!(Locale::parse_explicit("zh-Hant-HK"), Ok(Locale::zh_cn()));
         assert!(Locale::parse_explicit("fr-CA").is_err());
     }
 
     #[test]
     fn locale_provider_returns_the_compiled_catalog_for_each_application_locale() {
-        assert_eq!(Locale::EN_US.provide_locale().as_str(), "en-US");
-        assert_eq!(Locale::ZH_CN.provide_locale().as_str(), "zh-CN");
+        assert_eq!(Locale::en_us().provide_locale().as_str(), "en-US");
+        assert_eq!(Locale::zh_cn().provide_locale().as_str(), "zh-CN");
     }
 }

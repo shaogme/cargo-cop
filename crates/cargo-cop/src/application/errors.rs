@@ -28,7 +28,13 @@ pub(crate) enum ApplicationFailure {
 
 pub(super) struct StderrLogger;
 
-pub(super) static STDERR_LOGGER: StderrLogger = StderrLogger;
+static STDERR_LOGGER: StderrLogger = StderrLogger;
+
+impl StderrLogger {
+    pub(super) fn instance() -> &'static Self {
+        &STDERR_LOGGER
+    }
+}
 
 impl ApplicationError {
     pub(super) fn new(kind: ToolErrorKind, message: Cow<'static, str>) -> Self {

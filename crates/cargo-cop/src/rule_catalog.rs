@@ -115,6 +115,14 @@ impl RuleCatalog {
                 name: "rule_catalog.private_fields_for_behavior_types.summary",
                 locale: locale.as_tag().as_locale(),
             ),
+            RuleId::PrivateConstants => t!(
+                name: "rule_catalog.private_constants.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::PrivateStatics => t!(
+                name: "rule_catalog.private_statics.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
             RuleId::ChildPublicFreeFunctions => t!(
                 name: "rule_catalog.child_public_free_functions.summary",
                 locale: locale.as_tag().as_locale(),
@@ -222,6 +230,14 @@ impl RuleCatalog {
             ),
             RuleId::PrivateFieldsForBehaviorTypes => t!(
                 name: "rule_catalog.private_fields_for_behavior_types.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::PrivateConstants => t!(
+                name: "rule_catalog.private_constants.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::PrivateStatics => t!(
+                name: "rule_catalog.private_statics.description",
                 locale: locale.as_tag().as_locale(),
             ),
             RuleId::ChildPublicFreeFunctions => t!(

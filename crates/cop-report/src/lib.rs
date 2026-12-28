@@ -6,7 +6,7 @@ use std::{
 };
 
 use cop_i18n::{t, Locale, PluralCount, RenderError};
-use cop_model::{Diagnostic, DiagnosticKind, RuleId, ScanResult, JSON_SCHEMA_VERSION};
+use cop_model::{Diagnostic, DiagnosticKind, DiagnosticSchema, RuleId, ScanResult};
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,7 +163,7 @@ fn render_json(
         .map(|diagnostic| diagnostic_json(diagnostic, workspace_root))
         .collect::<Vec<_>>();
     json!({
-        "schema_version": JSON_SCHEMA_VERSION,
+        "schema_version": DiagnosticSchema::version(),
         "locale": locale.as_str(),
         "status": result.status().as_str(),
         "summary": {
@@ -269,7 +269,7 @@ mod tests {
         let span = SourceSpan::new(start, end)?;
         let message = t!(
             name: "rule.item_spacing",
-            locale: Locale::ZH_CN,
+            locale: Locale::zh_cn(),
             args: { expected: 1, actual: PluralCount::new(0) }
         )?;
         Ok(
@@ -299,7 +299,7 @@ mod tests {
             &result,
             Path::new("/workspace"),
             ReportFormat::Json,
-            Locale::ZH_CN,
+            Locale::zh_cn(),
         )?;
         let report = from_str::<Value>(&rendered)?;
         let diagnostics = report["diagnostics"]
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn renders_human_namespace_and_cfg_context() -> Result<(), Box<dyn Error>> {
-        let message = t!(name: "rule.module_file_layout", locale: Locale::ZH_CN)?;
+        let message = t!(name: "rule.module_file_layout", locale: Locale::zh_cn())?;
         let diagnostic = Diagnostic::rule(RuleId::ModuleFileLayout, Severity::Warning, message)
             .with_namespace("crate::child")
             .with_cfg_condition(r#"feature = "extra""#);
@@ -331,7 +331,7 @@ mod tests {
             &result,
             Path::new("/workspace"),
             ReportFormat::Human,
-            Locale::ZH_CN,
+            Locale::zh_cn(),
         )?;
 
         assert!(rendered.contains("warning[module_file_layout]"));
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn keeps_borrowed_and_parameterized_messages_consistent_in_both_formats(
     ) -> Result<(), Box<dyn Error>> {
-        for locale in [Locale::EN_US, Locale::ZH_CN] {
+        for locale in [Locale::en_us(), Locale::zh_cn()] {
             let borrowed: RenderedMessage = t!(name: "rule.module_file_layout", locale: locale)?;
             let owned: RenderedMessage = t!(
                 name: "rule.item_spacing",
@@ -390,14 +390,14 @@ mod tests {
             &result,
             Path::new("/workspace"),
             ReportFormat::Human,
-            Locale::ZH_CN,
+            Locale::zh_cn(),
         )?
         .replace(['\u{2068}', '\u{2069}'], "");
         let english = Reporter::render(
             &result,
             Path::new("/workspace"),
             ReportFormat::Human,
-            Locale::EN_US,
+            Locale::en_us(),
         )?
         .replace(['\u{2068}', '\u{2069}'], "");
 
@@ -411,7 +411,7 @@ mod tests {
     {
         let message = t!(
             name: "config.file_read_error",
-            locale: Locale::EN_US,
+            locale: Locale::en_us(),
             args: { path: "cargo-cop.toml" }
         )?;
         let diagnostic = Diagnostic::tool(ToolErrorKind::Configuration, message)
@@ -422,7 +422,7 @@ mod tests {
             &result,
             Path::new("/workspace"),
             ReportFormat::Json,
-            Locale::EN_US,
+            Locale::en_us(),
         )?;
         let report = from_str::<Value>(&rendered)?;
         let diagnostic = &report["diagnostics"][0];

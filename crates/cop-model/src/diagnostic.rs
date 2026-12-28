@@ -21,6 +21,8 @@ pub enum RuleId {
     ImplLocality,
     TraitImplLocality,
     PrivateFieldsForBehaviorTypes,
+    PrivateConstants,
+    PrivateStatics,
     ChildPublicFreeFunctions,
     DeclarationBeforeUse,
     ParameterLimit,
@@ -103,7 +105,7 @@ pub struct Diagnostic {
 }
 
 impl RuleId {
-    pub const ALL: [Self; 26] = [
+    const ALL: [Self; 28] = [
         Self::ModuleFileLayout,
         Self::NoLintRelaxation,
         Self::ItemSpacing,
@@ -115,6 +117,8 @@ impl RuleId {
         Self::ImplLocality,
         Self::TraitImplLocality,
         Self::PrivateFieldsForBehaviorTypes,
+        Self::PrivateConstants,
+        Self::PrivateStatics,
         Self::ChildPublicFreeFunctions,
         Self::DeclarationBeforeUse,
         Self::ParameterLimit,
@@ -145,6 +149,8 @@ impl RuleId {
             Self::ImplLocality => "impl_locality",
             Self::TraitImplLocality => "trait_impl_locality",
             Self::PrivateFieldsForBehaviorTypes => "private_fields_for_behavior_types",
+            Self::PrivateConstants => "private_constants",
+            Self::PrivateStatics => "private_statics",
             Self::ChildPublicFreeFunctions => "child_public_free_functions",
             Self::DeclarationBeforeUse => "declaration_before_use",
             Self::ParameterLimit => "parameter_limit",
@@ -420,5 +426,17 @@ mod tests {
 
         assert!(matches!(borrowed.message, Cow::Borrowed("static")));
         assert!(matches!(owned.message, Cow::Owned(message) if message == "formatted"));
+    }
+
+    #[test]
+    fn rule_ids_round_trip_to_their_stable_names() {
+        for rule_id in RuleId::all() {
+            assert_eq!(
+                rule_id.as_str().parse::<RuleId>().expect("known rule ID"),
+                *rule_id
+            );
+        }
+        assert_eq!(RuleId::PrivateConstants.as_str(), "private_constants");
+        assert_eq!(RuleId::PrivateStatics.as_str(), "private_statics");
     }
 }

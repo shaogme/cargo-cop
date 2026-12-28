@@ -217,6 +217,8 @@ impl LocalService {
 * **Fields on Types with Behavior**: Module-level and block-level structs, enums, and unions must keep all fields private whenever the type has an inherent or trait `impl`. An `impl` that targets the type through an alias also counts.
 * **DTOs**: A struct with no `impl` block may expose fields as a data transfer object. Types with behavior should expose state through methods.
 
+* **Constant and Static Visibility**: Module-scope, associated, and block-level `const` items must use private visibility. Module-scope and block-level `static` items, and foreign static declarations in `extern` blocks, must also use private visibility. Any explicit visibility is non-private, including `pub(self)`. `const fn` items are functions and are not constants for this rule. Trait associated constants without an explicit visibility modifier are not reported because Rust does not allow such a modifier there. Expose values or access needed outside the declaring scope through an associated function or method on a type.
+
 * **Standalone Function Visibility**: Independent functions in non-root modules must remain private. The implementation flags any non-private visibility, including `pub`, `pub(crate)`, and restricted visibility such as `pub(super)`. Expose functional capabilities via associated functions or methods attached to a type instead. Functions in the crate root are outside this rule.
 
 ```rust

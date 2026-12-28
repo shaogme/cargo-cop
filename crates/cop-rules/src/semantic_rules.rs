@@ -1,4 +1,5 @@
 mod declaration_scope;
+mod private_visibility;
 mod target_origin;
 mod trait_target;
 mod unnecessary_pub_crate;
@@ -40,6 +41,18 @@ impl SemanticRuleSet {
             Self::inherent_impl_locality(module, snapshot, diagnostics, &adapter)?;
             Self::trait_impl_locality(module, snapshot, diagnostics, &adapter)?;
             Self::private_behavior_fields(module, snapshot, diagnostics, &adapter)?;
+            private_visibility::PrivateVisibilityRules::private_constants(
+                module,
+                snapshot,
+                diagnostics,
+                &adapter,
+            )?;
+            private_visibility::PrivateVisibilityRules::private_statics(
+                module,
+                snapshot,
+                diagnostics,
+                &adapter,
+            )?;
             Self::public_free_functions(snapshot, module, diagnostics, &adapter)?;
         }
         unnecessary_pub_crate::UnnecessaryPubCrateRule::run(snapshot, diagnostics, &adapter)?;

@@ -11,7 +11,7 @@ use cop_syntax::{
 
 use crate::{CfgDecision, ConfiguredAst};
 
-pub(super) const NESTED_EXPANSION_CHAIN_LIMIT: usize = 32;
+const NESTED_EXPANSION_CHAIN_LIMIT: usize = 32;
 
 const NESTED_EXPANSION_CALL_LIMIT: usize = 512;
 const NESTED_EXPANSION_OUTPUT_LIMIT: usize = 1_000_000;
@@ -156,6 +156,10 @@ struct NestedReplacement {
 pub(super) struct NestedMacroExpander;
 
 impl NestedMacroExpander {
+    pub(super) const fn chain_limit() -> usize {
+        NESTED_EXPANSION_CHAIN_LIMIT
+    }
+
     pub(super) fn expand(
         mut output: Arc<ParseOutput>,
         mut token_provenance: Vec<MacroExpansionToken>,

@@ -18,10 +18,7 @@ use cop_syntax::{
     SyntaxNodeKind,
 };
 
-use self::nested::{
-    NestedExpansionBudget, NestedExpansionContext, NestedMacroExpander,
-    NESTED_EXPANSION_CHAIN_LIMIT as EXPANSION_CHAIN_LIMIT,
-};
+use self::nested::{NestedExpansionBudget, NestedExpansionContext, NestedMacroExpander};
 use crate::{
     analysis::WorkspaceMacroCatalog,
     symbol_index::{SymbolIndexSupport, SymbolRecord},
@@ -325,7 +322,7 @@ impl MacroExpansionCollector {
             let expansion_depth = module
                 .expansion_origin()
                 .map_or(0, |origin| origin.expansion_depth().saturating_add(1));
-            if expansion_depth > EXPANSION_CHAIN_LIMIT {
+            if expansion_depth > NestedMacroExpander::chain_limit() {
                 batch.limited_calls.insert(callsite_key);
                 continue;
             }

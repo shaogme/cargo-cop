@@ -949,6 +949,8 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "impl_locality",
             "trait_impl_locality",
             "private_fields_for_behavior_types",
+            "private_constants",
+            "private_statics",
             "child_public_free_functions",
             "declaration_before_use",
             "parameter_limit",
@@ -1020,6 +1022,8 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         "no_pub_in_visibility",
         "use_group_spacing",
         "no_glob_imports",
+        "private_constants",
+        "private_statics",
     ] {
         let explanation = fixture.run(&[
             "--explain-rule",
@@ -1052,6 +1056,31 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         assert_eq!(english["rule_id"], chinese["rule_id"]);
         assert_ne!(english["summary"], chinese["summary"]);
         assert_ne!(english["description"], chinese["description"]);
+    }
+    for rule_id in ["private_constants", "private_statics"] {
+        for locale in ["en-US", "zh-CN"] {
+            let explanation = fixture.run(&[
+                "--explain-rule",
+                rule_id,
+                "--format",
+                "json",
+                "--locale",
+                locale,
+            ]);
+            let report = from_str::<Value>(&explanation.stdout).expect("localized rule JSON");
+            assert_eq!(explanation.status, 0, "{}", explanation.stderr);
+            assert_eq!(report["rule"]["rule_id"], rule_id);
+            assert_eq!(report["rule"]["default_enabled"], true);
+            assert_eq!(report["rule"]["default_severity"], "error");
+            assert!(!report["rule"]["summary"]
+                .as_str()
+                .expect("localized rule summary")
+                .is_empty());
+            assert!(!report["rule"]["description"]
+                .as_str()
+                .expect("localized rule description")
+                .is_empty());
+        }
     }
     let chinese_glob_rule = chinese_rules
         .iter()
@@ -1120,7 +1149,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (26 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (28 rules):"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
@@ -1136,6 +1165,129 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
     assert!(human_list
         .stdout
         .contains("sibling_item_trivia_order [enabled, error]"));
+    assert!(human_list
+        .stdout
+        .contains("private_constants [enabled, error]"));
+    assert!(human_list
+        .stdout
+        .contains("private_statics [enabled, error]"));
+}
+
+#[test]
+fn checks_private_constants_and_statics_across_supported_item_scopes() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("private_constants_statics"));
+    let source = "pub const PUBLIC_CONSTANT: usize = 1;\n\
+pub(crate) const CRATE_CONSTANT: usize = 2;\n\
+pub(super) const PARENT_CONSTANT: usize = 3;\n\
+pub(self) const SELF_CONSTANT: usize = 4;\n\
+const PRIVATE_CONSTANT: usize = 5;\n\
+const fn constant_function() -> usize { 6 }\n\
+struct AssociatedConstants;\n\
+impl AssociatedConstants {\n\
+    pub const ASSOCIATED_CONSTANT: usize = 7;\n\
+    const PRIVATE_ASSOCIATED_CONSTANT: usize = 8;\
+}\n\
+trait TraitConstants {\n\
+    const TRAIT_CONSTANT: usize;\
+}\n\
+pub static PUBLIC_STATIC: usize = 1;\n\
+pub(crate) static CRATE_STATIC: usize = 2;\n\
+pub(super) static PARENT_STATIC: usize = 3;\n\
+pub(self) static SELF_STATIC: usize = 4;\n\
+static PRIVATE_STATIC: usize = 5;\
+\
+extern \"C\" {\n\
+    pub static FOREIGN_STATIC: usize;\n\
+    static PRIVATE_FOREIGN_STATIC: usize;\n\
+}\n\
+fn block_items() {\n\
+    pub const BLOCK_CONSTANT: usize = 9;\n\
+    const PRIVATE_BLOCK_CONSTANT: usize = 10;\n\
+    pub static BLOCK_STATIC: usize = 9;\n\
+    static PRIVATE_BLOCK_STATIC: usize = 10;\n\
+}\n\
+#[cfg(any())] pub const DISABLED_CONSTANT: usize = 11;\n\
+#[cfg(all())] pub const ENABLED_CONSTANT: usize = 12;\n\
+#[cfg(any())] pub static DISABLED_STATIC: usize = 11;\n\
+#[cfg(all())] pub static ENABLED_STATIC: usize = 12;\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let constants = rule_diagnostics(&output, "private_constants");
+    let statics = rule_diagnostics(&output, "private_statics");
+    assert_eq!(output.status, 1, "{}", output.stderr);
+    assert_eq!(constants.len(), 7, "{}", output.stdout);
+    assert_eq!(statics.len(), 7, "{}", output.stdout);
+    assert!(constants
+        .iter()
+        .chain(&statics)
+        .all(|diagnostic| diagnostic["severity"] == "error"));
+    let constant_excerpts = constants
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+    for expected in [
+        "pub const PUBLIC_CONSTANT: usize = 1;",
+        "pub(crate) const CRATE_CONSTANT: usize = 2;",
+        "pub(super) const PARENT_CONSTANT: usize = 3;",
+        "pub(self) const SELF_CONSTANT: usize = 4;",
+        "pub const ASSOCIATED_CONSTANT: usize = 7;",
+        "pub const BLOCK_CONSTANT: usize = 9;",
+        "#[cfg(all())] pub const ENABLED_CONSTANT: usize = 12;",
+    ] {
+        assert!(constant_excerpts.contains(&expected), "missing {expected}");
+    }
+    let static_excerpts = statics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+    for expected in [
+        "pub static PUBLIC_STATIC: usize = 1;",
+        "pub(crate) static CRATE_STATIC: usize = 2;",
+        "pub(super) static PARENT_STATIC: usize = 3;",
+        "pub(self) static SELF_STATIC: usize = 4;",
+        "pub static FOREIGN_STATIC: usize;",
+        "pub static BLOCK_STATIC: usize = 9;",
+        "#[cfg(all())] pub static ENABLED_STATIC: usize = 12;",
+    ] {
+        assert!(static_excerpts.contains(&expected), "missing {expected}");
+    }
+    assert!(constants.iter().all(|diagnostic| {
+        !diagnostic_message(diagnostic).is_empty()
+            && diagnostic_message(diagnostic).contains("private")
+    }));
+    assert!(statics.iter().all(|diagnostic| {
+        !diagnostic_message(diagnostic).is_empty()
+            && diagnostic_message(diagnostic).contains("private")
+    }));
+
+    let cli_overrides = fixture.run(&[
+        "--format",
+        "json",
+        "--disable-rule",
+        "private_constants",
+        "--severity",
+        "private_statics=warning",
+    ]);
+    assert!(rule_diagnostics(&cli_overrides, "private_constants").is_empty());
+    let cli_statics = rule_diagnostics(&cli_overrides, "private_statics");
+    assert_eq!(cli_statics.len(), 7, "{}", cli_overrides.stdout);
+    assert!(cli_statics
+        .iter()
+        .all(|diagnostic| diagnostic["severity"] == "warning"));
+
+    fixture.write(
+        "rules.toml",
+        "version = 4\n\n[rules.private_constants]\nseverity = \"warning\"\n\n[rules.private_statics]\nenabled = false\n",
+    );
+    let config_overrides = fixture.run(&["--format", "json", "--config", "rules.toml"]);
+    let config_constants = rule_diagnostics(&config_overrides, "private_constants");
+    assert_eq!(config_constants.len(), 7, "{}", config_overrides.stdout);
+    assert!(config_constants
+        .iter()
+        .all(|diagnostic| diagnostic["severity"] == "warning"));
+    assert!(rule_diagnostics(&config_overrides, "private_statics").is_empty());
 }
 
 #[test]

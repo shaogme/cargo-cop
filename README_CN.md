@@ -6,7 +6,7 @@
 
 `cargo-cop` 是一个 Rust 源码静态检查工具。它会按照仓库规范检查选定的 Cargo package 和 target，覆盖模块布局、可见性、声明顺序、导入组织及源码结构等方面。
 
-项目提供 26 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
+项目提供 28 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
 
 ## 检查内容
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.31
+      version: 0.3.32
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.31
+      version: 0.3.32
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -184,6 +184,8 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `impl_locality` | 固有 impl 只能面向同一源文件中定义的仓库类型。这包括函数、闭包或嵌套 block 内声明的局部 struct、enum、union，以及最终指向这些类型的别名；其他文件中的类型、外部类型和基本类型都会报告诊断。 |
 | `trait_impl_locality` | trait impl 必须与其仓库内归属类型位于同一 analysis context 和 module namespace；局部 block item 也可作为归属锚点。对外部 trait，按 orphan rule 顺序检查 `Self` 和 trait 类型参数；首个符合顺序约束的本地名义类型作为归属锚点，类型别名会展开泛型实参和默认类型。引用、`Box` 和解析身份明确的 `Pin` 等 fundamental wrapper 可暴露其类型参数；`Vec` 等普通外部 wrapper 不会。对本地 trait，若 `Self` 为外部或基本类型，仍以 trait 定义模块为锚点；但 impl 当前模块的直接 private inline 子模块内若声明 `pub trait Sealed`，外部 target 不会触发 trait 定义作用域诊断。该例外不适用于其他模块可见性、外部子模块或更深层子模块，本地 target 的归属检查仍然生效。结构化 `Self` 目标跳过此规则。已知标准库 trait 按 target edition、std/core prelude 和模块级 `no_implicit_prelude` 解析；已知标准库非 trait 被写入 impl trait 位置时会报告分析 warning。未收录的外部路径保持 opaque；影响锚点判断的未知类型或别名会报告分析 warning。 |
 | `private_fields_for_behavior_types` | 有 impl 块的模块级或 block 级 struct、enum 或 union，其字段必须保持私有；通过别名指向该类型的 impl 也计入。 |
+| `private_constants` | 模块作用域、impl 和源码 block 中的 const item 必须使用私有可见性。`const fn` 和未显式添加可见性修饰符的 trait 关联常量不在此规则范围内。需要对外提供的值应通过关联函数或方法暴露。 |
+| `private_statics` | 模块作用域和源码 block 中的 static item，以及 extern block 中的 foreign static，必须使用私有可见性。需要对外提供的访问能力应通过关联函数或方法暴露。 |
 | `unnecessary_pub_crate` | 只有当私有模块范围之外的引用或仍保留的 crate 可见 API 的可见类型接口需要时，item 或关联 item 才保留 `pub(crate)`。依赖会沿函数签名、约束、别名、可见字段、枚举 payload 和受支持的 foreign item 传递；函数体和私有字段不计入。遇到无法解析的语法或宏调用时会保守处理。 |
 | `child_public_free_functions` | 子模块中的独立函数必须保持私有。 |
 | `declaration_before_use` | 同一源文件和模块命名空间中的模块级 struct、enum、union、类型别名、trait、const 和 static 声明，必须先于解析到它们的受支持路径、调用或非 glob use 引用；仅当引用与声明的 `cfg` 条件可能同时成立时才比较。 |
@@ -247,7 +249,7 @@ Workspace 将命令行应用与分析流程分层：
 | `cop-cfg` | 共享 `cfg` 表达式解析、规范化和三态求值。 |
 | `cop-syntax` | 自有 Rust 词法分析器、语法树、解析器和解析覆盖状态。 |
 | `cop-analysis` | `cfg` 求值、模块图发现、不可变定义/引用事实、路径解析、API 依赖和 impl 所有者索引、分析状态。 |
-| `cop-rules` | 25 条源码规范规则和 1 条 Cargo manifest 规则。 |
+| `cop-rules` | 27 条源码规范规则和 1 条 Cargo manifest 规则。 |
 | `cop-model` | 共享规则 ID、诊断、源码位置和扫描状态类型。 |
 | `cop-report` | 诊断稳定排序、人类可读和 JSON 渲染。 |
 | `cop-i18n` | 英文和简体中文消息。 |

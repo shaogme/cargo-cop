@@ -11,7 +11,7 @@ use std::{
     process::ExitCode,
 };
 
-use self::errors::{ApplicationError, STDERR_LOGGER};
+use self::errors::{ApplicationError, StderrLogger};
 use crate::rule_catalog::{RuleQuery, RuleQueryError};
 use clap::{error::ErrorKind as ClapErrorKind, ArgAction, Parser, ValueEnum};
 use cop_analysis::{AnalysisRequest, ProjectAnalyzer, WorkspaceMacroCatalog};
@@ -144,7 +144,7 @@ impl OutputFormat {
 
 impl Application {
     pub(super) fn run() -> Result<ExitCode, ApplicationFailure> {
-        let _ = set_logger(&STDERR_LOGGER);
+        let _ = set_logger(StderrLogger::instance());
         set_max_level(LevelFilter::Error);
         let mut arguments = env::args_os().collect::<Vec<_>>();
         if arguments.get(1).is_some_and(|argument| argument == "cop") {
@@ -160,7 +160,7 @@ impl Application {
             None,
             &[lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref()],
         )
-        .unwrap_or(Locale::EN_US);
+        .unwrap_or(Locale::en_us());
         set_current_locale(environment_locale.as_tag());
         let query_requested = rule_query_requested(&arguments);
         let startup = match Self::startup_locale(&arguments, environment_locale, !query_requested) {

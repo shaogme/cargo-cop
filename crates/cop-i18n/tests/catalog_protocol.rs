@@ -4,9 +4,9 @@ use cop_i18n::{set_current_locale, t, Locale, PluralCount, RenderError};
 
 #[test]
 fn renders_catalog_calls_with_explicit_locale_and_named_arguments() -> Result<(), RenderError> {
-    set_current_locale(Locale::EN_US.as_tag());
+    set_current_locale(Locale::en_us().as_tag());
     let implicit = t!("rule.module_file_layout")?;
-    let explicit = t!(name: "rule.module_file_layout", locale: Locale::ZH_CN)?;
+    let explicit = t!(name: "rule.module_file_layout", locale: Locale::zh_cn())?;
     assert!(matches!(
         implicit,
         Cow::Borrowed("Submodule entry files must not use the mod.rs layout")
@@ -44,7 +44,7 @@ fn renders_catalog_calls_with_explicit_locale_and_named_arguments() -> Result<()
     }
     let explicit_with_args = t!(
         name: "rule.item_spacing",
-        locale: Locale::ZH_CN,
+        locale: Locale::zh_cn(),
         args: { actual: PluralCount::new(2), expected: 3 }
     )?;
     assert_eq!(explicit_with_args, "相邻定义之间应有 3 个空行，当前有 2 个");
