@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use cop_syntax::{
-    AssociatedRelationSyntax, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax,
-    ItemSyntaxKind, MacroCaptureCoverage, MacroInputParseResult, MacroMatcherOutcome, PathSyntax,
-    PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind, TraitBoundKind, TraitBoundSyntax,
-    TypeSyntax, TypeSyntaxKind, WherePredicateKind,
+    AssociatedRelationSyntax, AstNodeId, ExpressionSyntax, ExpressionSyntaxKind,
+    GenericArgumentSyntax, ItemSyntaxKind, MacroCaptureCoverage, MacroInputParseResult,
+    MacroMatcherOutcome, PathSyntax, PatternSyntax, PatternSyntaxKind, SyntaxNode, SyntaxNodeKind,
+    TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind, WherePredicateKind,
 };
 
 use crate::{use_leaf::UseLeaf, CfgDecision, ModuleNode, PathNamespace};
@@ -26,6 +26,7 @@ pub(super) struct RawReference {
     pub(super) bounds: Range<usize>,
     pub(super) condition: Option<String>,
     pub(super) supported: bool,
+    pub(super) type_structure_owner: Option<AstNodeId>,
     pub(super) alias: Option<String>,
     pub(super) glob: bool,
 }
@@ -81,7 +82,13 @@ impl SyntaxFactCollector {
                 }
             }
             if let Some(syntax) = node.type_syntax() {
+                let reference_start = self.references.len();
                 collect_type_paths(syntax, &mut self.references);
+                if let Some(owner) = type_structure_owner(module, node) {
+                    for reference in &mut self.references[reference_start..] {
+                        reference.type_structure_owner = Some(owner);
+                    }
+                }
             }
             if let Some(syntax) = node.pattern_syntax() {
                 collect_pattern_paths(syntax, &mut self.references);
@@ -119,6 +126,7 @@ impl SyntaxFactCollector {
                 segments: path_segments(path),
                 condition: None,
                 supported: true,
+                type_structure_owner: None,
                 bounds: path.bounds(),
                 alias: None,
                 glob: false,
@@ -141,6 +149,7 @@ impl SyntaxFactCollector {
                     bounds: leaf.bounds(),
                     condition: configured.availability_condition().map(str::to_owned),
                     supported: true,
+                    type_structure_owner: None,
                     alias: leaf.alias().map(str::to_owned),
                     glob: leaf.is_glob(),
                     segments: leaf.into_path(),
@@ -172,16 +181,56 @@ impl SyntaxFactCollector {
                 .then_with(|| (left.kind as u8).cmp(&(right.kind as u8)))
                 .then_with(|| left.segments.cmp(&right.segments))
         });
-        self.references.dedup_by(|left, right| {
-            left.bounds == right.bounds
-                && left.segments == right.segments
-                && left.kind == right.kind
-                && left.namespace == right.namespace
-                && left.alias == right.alias
-                && left.glob == right.glob
-        });
-        self.references
+        let mut deduplicated = Vec::<RawReference>::with_capacity(self.references.len());
+        for reference in self.references {
+            if let Some(previous) = deduplicated.last_mut().filter(|previous| {
+                previous.bounds == reference.bounds
+                    && previous.segments == reference.segments
+                    && previous.kind == reference.kind
+                    && previous.namespace == reference.namespace
+                    && previous.alias == reference.alias
+                    && previous.glob == reference.glob
+            }) {
+                previous.type_structure_owner = previous
+                    .type_structure_owner
+                    .or(reference.type_structure_owner);
+                previous.supported &= reference.supported;
+            } else {
+                deduplicated.push(reference);
+            }
+        }
+        deduplicated
     }
+}
+
+fn type_structure_owner(module: &ModuleNode, node: &SyntaxNode) -> Option<AstNodeId> {
+    let output = module.parse_output();
+    let mut current = Some(node.id());
+    let mut belongs_to_field = false;
+    while let Some(id) = current {
+        if id == module.scope_id() {
+            return None;
+        }
+        let ancestor = output.node(id)?;
+        match ancestor.kind() {
+            SyntaxNodeKind::GenericParameter | SyntaxNodeKind::WherePredicate => return None,
+            SyntaxNodeKind::Field | SyntaxNodeKind::EnumVariant => belongs_to_field = true,
+            _ => {}
+        }
+        if ancestor.parent() == Some(module.scope_id()) {
+            let item = ancestor.item_syntax()?;
+            let is_type_structure = match item.kind() {
+                ItemSyntaxKind::Struct(_) | ItemSyntaxKind::Union(_) | ItemSyntaxKind::Enum(_) => {
+                    belongs_to_field
+                }
+                ItemSyntaxKind::TypeAlias(_) => !belongs_to_field,
+                _ => false,
+            };
+            return is_type_structure.then_some(id);
+        }
+        current = ancestor.parent();
+    }
+    None
 }
 
 fn typed_syntax_ownership(module: &ModuleNode, node: &SyntaxNode) -> TypedSyntaxOwnership {
@@ -362,6 +411,7 @@ fn collect_expression_paths(expression: &ExpressionSyntax, references: &mut Vec<
                 bounds: expression.bounds(),
                 condition: None,
                 supported: true,
+                type_structure_owner: None,
                 alias: None,
                 glob: false,
             });
@@ -620,6 +670,7 @@ fn collect_path_paths_in_namespace(
         segments: path_segments(path),
         condition: None,
         supported: true,
+        type_structure_owner: None,
         bounds,
         alias: None,
         glob: false,
@@ -650,6 +701,7 @@ fn collect_macro_path_paths(path: &PathSyntax, references: &mut Vec<RawReference
         segments: path_segments(path),
         condition: None,
         supported: true,
+        type_structure_owner: None,
         bounds,
         alias: None,
         glob: false,

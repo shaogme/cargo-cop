@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.34
+      version: 0.3.35
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.34
+      version: 0.3.35
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -188,7 +188,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `private_statics` | 模块作用域和源码 block 中的 static item，以及 extern block 中的 foreign static，必须使用私有可见性。需要对外提供的访问能力应通过关联函数或方法暴露。 |
 | `unnecessary_pub_crate` | 只有当私有模块范围之外的引用或仍保留的 crate 可见 API 的可见类型接口需要时，item 或关联 item 才保留 `pub(crate)`。依赖会沿函数签名、约束、别名、可见字段、枚举 payload 和受支持的 foreign item 传递；函数体和私有字段不计入。遇到无法解析的语法或宏调用时会保守处理。 |
 | `child_public_free_functions` | 子模块中的独立函数必须保持私有。 |
-| `declaration_before_use` | 同一源文件和模块命名空间中的模块级 struct、enum、union、类型别名、trait、const 和 static 声明，必须先于解析到它们的受支持路径、调用或非 glob use 引用；仅当引用与声明的 `cfg` 条件可能同时成立时才比较。 |
+| `declaration_before_use` | 同一源文件、模块命名空间和分析上下文中的模块级 struct、enum、union、类型别名、trait、const 和 static 声明，必须先于解析到它们的受支持引用；仅当引用与声明的 `cfg` 条件可能同时成立时才比较。struct/union 字段、enum payload 和类型别名右侧中的前向类型引用，只有在同一模块图内存在返回所属声明的闭环路径，且所有声明与边的条件整体可共存时才豁免。判断前会固定当前 target 已知的 `cfg` 值。泛型约束或默认类型、where 子句、常量、函数签名或函数体、`use` 和结构体表达式不适用此例外；此例外也不验证递归布局或类型别名是否合法。 |
 | `parameter_limit` | 函数、方法和闭包的参数数量最多为 5 个；带 `extern` 修饰符的函数项除外。extern 函数体内的闭包仍受限制。 |
 | `tuple_arity` | tuple 类型和表达式最多包含 2 个元素。 |
 | `no_inline_qualified_path` | 报告代码中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或显式模块路径 `crate::`、`self::`、`super::` 为根的限定路径；使用前应导入所需名称。 |

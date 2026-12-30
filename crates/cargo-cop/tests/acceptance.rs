@@ -3102,6 +3102,278 @@ fn conditionally_active_local_bindings_only_shadow_coexisting_references() {
 }
 
 #[test]
+fn exempts_only_forward_edges_inside_recursive_type_structures() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("recursive_types"));
+    let source = r#"
+struct OneWay {
+    next: Later,
+}
+
+struct Later;
+
+struct PairA {
+    next: Option<Box<PairB>>,
+}
+
+struct PairB {
+    previous: Option<Box<PairA>>,
+}
+
+struct ChainA {
+    next: Option<Box<ChainB>>,
+}
+
+struct ChainB {
+    next: Option<Box<ChainC>>,
+}
+
+struct ChainC {
+    previous: Option<Box<ChainA>>,
+}
+
+struct AliasOwner {
+    next: AliasLink,
+}
+
+type AliasLink = Option<Box<AliasBack>>;
+
+struct AliasBack {
+    previous: AliasOwner,
+}
+
+struct RingStart {
+    next: RingEnum,
+}
+
+enum RingEnum {
+    Next(RingUnion),
+}
+
+union RingUnion {
+    value: std::mem::ManuallyDrop<RingStart>,
+}
+
+struct RingOutside {
+    inside: RingBack,
+    outside: Terminal,
+}
+
+struct RingBack {
+    previous: RingOutside,
+}
+
+struct Terminal;
+
+struct SelfReference {
+    next: Option<Box<SelfReference>>,
+}
+
+struct InfiniteA {
+    next: InfiniteB,
+}
+
+struct InfiniteB {
+    next: InfiniteA,
+}
+
+type AliasCycleA = AliasCycleB;
+type AliasCycleB = AliasCycleA;
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert_eq!(diagnostics.len(), 2, "{}", output.stdout);
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic_excerpt(source, diagnostic) == "Later" }));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic_excerpt(source, diagnostic) == "Terminal" }));
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        [
+            "PairB",
+            "ChainB",
+            "ChainC",
+            "AliasLink",
+            "RingEnum",
+            "InfiniteB",
+            "AliasCycleB",
+        ]
+        .contains(&diagnostic_excerpt(source, diagnostic))
+    }));
+}
+
+#[test]
+fn opaque_type_macro_input_cannot_complete_a_recursive_type_path() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("opaque_recursive_type"));
+    let source = r#"
+struct OpaqueA {
+    next: OpaqueB,
+}
+
+struct OpaqueB {
+    previous: opaque_type!(OpaqueA),
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(diagnostic_excerpt(source, &diagnostics[0]), "OpaqueB");
+}
+
+#[test]
+fn recursive_type_exemptions_do_not_cover_other_reference_positions() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("recursive_reference_positions"),
+    );
+    let source = r#"
+use ImportedLater as Imported;
+
+fn signature(value: SignatureLater) -> SignatureLater {
+    value
+}
+
+struct RecursiveA {
+    next: RecursiveB,
+}
+
+struct RecursiveB {
+    previous: RecursiveA,
+}
+
+struct Generic<T: BoundLater>
+where
+    T: WhereLater,
+{
+    next: RecursiveB,
+}
+
+const EARLY: usize = LATE;
+const LATE: usize = 1;
+
+fn body() {
+    let _: BodyLater;
+}
+
+fn struct_expression() {
+    let _ = ExpressionLater { value: 0 };
+}
+
+struct SignatureLater;
+trait BoundLater {}
+trait WhereLater {}
+struct BodyLater;
+struct ExpressionLater {
+    value: u8,
+}
+struct ImportedLater;
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<Vec<_>>();
+
+    assert_eq!(diagnostics.len(), 8, "{}", output.stdout);
+    for expected in [
+        "SignatureLater",
+        "BoundLater",
+        "WhereLater",
+        "LATE",
+        "BodyLater",
+        "ExpressionLater",
+        "ImportedLater as Imported",
+    ] {
+        assert!(excerpts.contains(&expected), "{expected}: {excerpts:?}");
+    }
+    assert!(!excerpts.contains(&"RecursiveB"), "{excerpts:?}");
+}
+
+#[test]
+fn recursive_type_cfg_conditions_require_one_satisfiable_closed_path() {
+    let satisfiable_fixture = Fixture::new();
+    satisfiable_fixture.write("Cargo.toml", &package_manifest("recursive_cfg_satisfiable"));
+    let satisfiable_source = r#"
+#[cfg_attr(outer, cfg_attr(inner, cfg(custom_gate)))]
+struct NestedA {
+    next: NestedB,
+}
+
+struct NestedB {
+    previous: NestedA,
+}
+"#;
+    satisfiable_fixture.write("src/lib.rs", satisfiable_source);
+    let snapshot = analyze_fixture(&satisfiable_fixture);
+    let module = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let nested_edge = snapshot
+        .facts()
+        .references_for_module(module)
+        .find(|reference| {
+            reference
+                .segments()
+                .last()
+                .is_some_and(|name| name == "NestedB")
+        })
+        .expect("forward type edge");
+    let condition = nested_edge.condition().expect("effective cfg condition");
+    assert!(condition.contains("outer"), "{condition}");
+    assert!(condition.contains("inner"), "{condition}");
+    let satisfiable_output = satisfiable_fixture.run(&["--format", "json"]);
+    assert!(
+        !satisfiable_output.has_rule("declaration_before_use"),
+        "{}",
+        satisfiable_output.stdout
+    );
+
+    let impossible_fixture = Fixture::new();
+    impossible_fixture.write("Cargo.toml", &package_manifest("recursive_cfg_impossible"));
+    let impossible_source = r#"
+struct ImpossibleA {
+    #[cfg(all(a, b))]
+    next: ImpossibleB,
+}
+
+struct ImpossibleB {
+    #[cfg(any(not(a), c))]
+    next: ImpossibleC,
+}
+
+struct ImpossibleC {
+    #[cfg(any(not(b), not(c)))]
+    previous: ImpossibleA,
+}
+"#;
+    impossible_fixture.write("src/lib.rs", impossible_source);
+    let impossible = impossible_fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&impossible, "declaration_before_use");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(impossible_source, diagnostic))
+        .collect::<Vec<_>>();
+
+    assert_eq!(diagnostics.len(), 2, "{}", impossible.stdout);
+    assert!(excerpts.contains(&"ImpossibleB"), "{excerpts:?}");
+    assert!(excerpts.contains(&"ImpossibleC"), "{excerpts:?}");
+}
+
+#[test]
 fn conditionally_active_local_items_shadow_only_when_enabled() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));

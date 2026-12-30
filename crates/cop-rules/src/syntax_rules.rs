@@ -753,6 +753,9 @@ fn check_ordered_path(
     if bounds.start >= declaration_span.byte_range().start {
         return Ok(());
     }
+    if snapshot.facts().is_recursive_type_reference(reference.id()) {
+        return Ok(());
+    }
     adapter.push(
         module,
         diagnostics,

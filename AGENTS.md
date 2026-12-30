@@ -265,7 +265,11 @@ impl Worker {
 
 ### 3.5 Declaration Before Use
 
-Within one source file and module namespace, module-scope declarations of structs, enums, unions, type aliases, traits, constants, and statics must appear before supported path, call, and non-glob use references that resolve to them. A reference is checked only when its `cfg` condition may coexist with the declaration's condition. The rule does not require every Rust item, including functions or block-local declarations, to appear before use.
+Within one source file, module namespace, and analysis context, module-scope declarations of structs, enums, unions, type aliases, traits, constants, and statics must appear before supported path, call, and non-glob use references that resolve to them. A reference is checked only when its `cfg` condition may coexist with the declaration's condition. The rule does not require every Rust item, including functions or block-local declarations, to appear before use.
+
+There is a narrow exception for forward type references that are part of a module-scope struct or union field type, an enum variant payload type, or a type alias right-hand side. Such a reference may be exempt only when its resolved type declaration has a supported, fully parsed path back to the owning declaration in the same analysis module instance. The graph is isolated by module instance, source file, module namespace, target, and analysis context. Check the complete conjunction of all participating declaration and edge `cfg` conditions after fixing values known for the current target; pairwise coexistence and membership in the same strongly connected component are not sufficient. A failed condition parse, incomplete or opaque syntax, unresolved ownership or target, or exhausted search budget must retain the declaration-before-use diagnostic.
+
+This exception does not apply to generic bounds or defaults, where clauses, constant expressions, function or method signatures or bodies, `use` items, ordinary expressions, or struct expressions. A self-reference normally occurs after its declaration and therefore needs no ordering exception; it must not exempt other references from that declaration. The exception does not determine whether recursive layouts or type alias cycles are legal Rust.
 
 ```rust
 // Bad: Referenced in a function/variable before being declared
