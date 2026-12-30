@@ -941,7 +941,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "module_file_layout",
             "no_lint_relaxation",
             "item_spacing",
-            "sibling_item_trivia_order",
+            "item_trivia_order",
             "child_module_visibility",
             "no_parent_path_attribute",
             "no_parent_private_dependency",
@@ -1164,7 +1164,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         .contains("use_group_spacing [enabled, error]"));
     assert!(human_list
         .stdout
-        .contains("sibling_item_trivia_order [enabled, error]"));
+        .contains("item_trivia_order [enabled, error]"));
     assert!(human_list
         .stdout
         .contains("private_constants [enabled, error]"));
@@ -8621,7 +8621,7 @@ fn accepts_sibling_item_separators_in_blank_comment_attribute_order() {
     let output = fixture.run(&["--format", "json"]);
 
     assert!(
-        rule_diagnostics(&output, "sibling_item_trivia_order").is_empty(),
+        rule_diagnostics(&output, "item_trivia_order").is_empty(),
         "{}",
         output.stdout
     );
@@ -8638,7 +8638,7 @@ fn reports_the_first_sibling_item_separator_order_inversion() {
     fixture.write("src/lib.rs", source);
 
     let output = fixture.run(&["--format", "json", "--locale", "en-US"]);
-    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
     let excerpts = diagnostics
         .iter()
         .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
@@ -8647,14 +8647,9 @@ fn reports_the_first_sibling_item_separator_order_inversion() {
         "--format",
         "json",
         "--severity",
-        "sibling_item_trivia_order=warning",
+        "item_trivia_order=warning",
     ]);
-    let disabled = fixture.run(&[
-        "--format",
-        "json",
-        "--disable-rule",
-        "sibling_item_trivia_order",
-    ]);
+    let disabled = fixture.run(&["--format", "json", "--disable-rule", "item_trivia_order"]);
     let chinese = fixture.run(&["--format", "json", "--locale", "zh-CN"]);
 
     assert_eq!(diagnostics.len(), 4, "{}", output.stdout);
@@ -8663,24 +8658,24 @@ fn reports_the_first_sibling_item_separator_order_inversion() {
         diagnostic_message(diagnostic).contains("blank lines must come before comments")
     }));
     assert!(
-        rule_diagnostics(&warning, "sibling_item_trivia_order")
+        rule_diagnostics(&warning, "item_trivia_order")
             .iter()
             .all(|diagnostic| diagnostic["severity"] == "warning"),
         "{}",
         warning.stdout
     );
     assert!(
-        rule_diagnostics(&disabled, "sibling_item_trivia_order").is_empty(),
+        rule_diagnostics(&disabled, "item_trivia_order").is_empty(),
         "{}",
         disabled.stdout
     );
-    assert!(rule_diagnostics(&chinese, "sibling_item_trivia_order")
+    assert!(rule_diagnostics(&chinese, "item_trivia_order")
         .iter()
-        .all(|diagnostic| diagnostic_message(diagnostic).contains("同级 item")));
+        .all(|diagnostic| diagnostic_message(diagnostic).contains("外层属性")));
 }
 
 #[test]
-fn checks_sibling_item_trivia_order_in_associated_foreign_and_block_scopes() {
+fn checks_item_trivia_order_in_associated_foreign_and_block_scopes() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));
     let source = "struct Service;\n\
@@ -8691,7 +8686,7 @@ fn checks_sibling_item_trivia_order_in_associated_foreign_and_block_scopes() {
     fixture.write("src/lib.rs", source);
 
     let output = fixture.run(&["--format", "json"]);
-    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
     let excerpts = diagnostics
         .iter()
         .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
@@ -8710,6 +8705,112 @@ fn checks_sibling_item_trivia_order_in_associated_foreign_and_block_scopes() {
 }
 
 #[test]
+fn reports_outer_attribute_before_doc_comments_on_single_associated_item() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!("{}[features]\npanic-api = []\n", package_manifest("sample")),
+    );
+    let source = r#"trait Release {}
+
+struct Box<T, A>(T, A);
+
+impl<T, A: Release> Box<T, A> {
+    #[cfg(feature = "panic-api")]
+    /// Like [`Self::try_new_in`].
+    /// Use the fallible constructor to recover the inputs.
+    #[track_caller]
+    pub fn new_in(value: T, allocator: A) -> Self {
+        Self(value, allocator)
+    }
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run_cargo_subcommand(&[
+        "--all-targets",
+        "--all-features",
+        "--workspace",
+        "--format",
+        "json",
+    ]);
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(
+        diagnostic_excerpt(source, &diagnostics[0]),
+        "/// Like [`Self::try_new_in`]."
+    );
+}
+
+#[test]
+fn accepts_scope_start_item_trivia_in_blank_comment_attribute_order() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "mod documented {\n    // documentation follows comments\n    #[derive(Clone)]\n    struct Only;\n}\n\
+         mod plain {\n    struct Only;\n}\n\
+         mod inner_attribute {\n    #![cfg_attr(\n        any(),\n        // This comment belongs to the inner attribute.\n        allow(dead_code)\n    )]\n    #[derive(Clone)]\n    struct Only;\n}\n\
+         mod use_boundary {\n    use core::fmt::Debug;\n    #[derive(Clone)]\n    // This is after the item's attribute.\n    struct After;\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "item_trivia_order").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn reports_scope_start_trivia_in_a_single_block_item() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "fn body() {\n    #[derive(Clone)]\n    /// Documentation follows an outer attribute.\n    #[repr(C)]\n    struct Only;\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(
+        diagnostic_excerpt(source, &diagnostics[0]),
+        "/// Documentation follows an outer attribute."
+    );
+}
+
+#[test]
+fn rejects_the_legacy_item_trivia_order_rule_id() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write("src/lib.rs", "struct Only;\n");
+
+    let cli = fixture.run(&[
+        "--format",
+        "json",
+        "--disable-rule",
+        "sibling_item_trivia_order",
+    ]);
+    let cli_report = from_str::<Value>(&cli.stdout).expect("旧 CLI 规则 ID 错误 JSON");
+    assert_eq!(cli.status, 2, "{}", cli.stdout);
+    assert_eq!(cli_report["diagnostics"][0]["tool_error"], "arguments");
+
+    fixture.write(
+        "cargo-cop.toml",
+        "version = 4\n\n[rules.sibling_item_trivia_order]\nenabled = false\n",
+    );
+    let config = fixture.run(&["--format", "json"]);
+    let config_report = from_str::<Value>(&config.stdout).expect("旧配置规则 ID 错误 JSON");
+    assert_eq!(config.status, 2, "{}", config.stdout);
+    assert_eq!(
+        config_report["diagnostics"][0]["tool_error"],
+        "configuration"
+    );
+}
+
+#[test]
 fn cfg_disabled_sibling_items_remain_boundaries_for_trivia_order() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));
@@ -8721,7 +8822,7 @@ fn cfg_disabled_sibling_items_remain_boundaries_for_trivia_order() {
     let output = fixture.run(&["--format", "json"]);
 
     assert!(
-        rule_diagnostics(&output, "sibling_item_trivia_order").is_empty(),
+        rule_diagnostics(&output, "item_trivia_order").is_empty(),
         "{}",
         output.stdout
     );
@@ -8738,7 +8839,7 @@ fn non_item_scope_children_break_sibling_item_pairs() {
     fixture.write("src/lib.rs", source);
 
     let output = fixture.run(&["--format", "json"]);
-    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
     let excerpts = diagnostics
         .iter()
         .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
@@ -8757,7 +8858,7 @@ fn skips_provably_exclusive_cfg_siblings_but_checks_unknown_compatible_siblings(
     fixture.write("src/lib.rs", source);
 
     let output = fixture.run(&["--format", "json"]);
-    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
 
     assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
     assert_eq!(
@@ -8775,7 +8876,7 @@ fn projects_cfg_select_siblings_without_visiting_ordinary_macro_payloads() {
     fixture.write("src/lib.rs", source);
 
     let output = fixture.run(&["--format", "json"]);
-    let diagnostics = rule_diagnostics(&output, "sibling_item_trivia_order");
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
 
     assert_eq!(diagnostics.len(), 2, "{}", output.stdout);
     assert_eq!(

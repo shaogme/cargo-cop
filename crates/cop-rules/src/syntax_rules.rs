@@ -9,7 +9,8 @@ use cop_config::ResolvedConfig;
 use cop_i18n::{t, RenderError};
 use cop_model::{Diagnostic, RuleId};
 use cop_syntax::{
-    ItemSyntaxKind, ParseIssue, ParseOutput, SyntaxNode, SyntaxNodeKind, TriviaKind, VisibilityKind,
+    Delimiter, ItemSyntaxKind, ParseIssue, ParseOutput, SyntaxNode, SyntaxNodeKind, TokenKind,
+    TriviaKind, VisibilityKind,
 };
 
 pub(super) struct SyntaxRuleSet;
@@ -29,6 +30,13 @@ enum SeparatorEventKind {
 struct SeparatorEvent {
     kind: SeparatorEventKind,
     bounds: Range<usize>,
+}
+
+struct ItemSeparatorInput<'a> {
+    module: &'a ModuleNode,
+    gap_start: usize,
+    current: &'a SyntaxNode,
+    excluded_attributes: &'a [Range<usize>],
 }
 
 impl ScopeEntry<'_> {
@@ -70,14 +78,14 @@ impl SyntaxRuleSet {
             }
             Self::lint_relaxation(module, diagnostics, &adapter)?;
             Self::no_pub_in_visibility(module, diagnostics, &adapter)?;
-            Self::sibling_item_trivia_order(module, diagnostics, &adapter)?;
+            Self::item_trivia_order(module, diagnostics, &adapter)?;
             Self::syntax_shapes(module, snapshot, diagnostics, &adapter)?;
             Self::declaration_order(module, snapshot, diagnostics, &adapter)?;
         }
         Ok(())
     }
 
-    fn sibling_item_trivia_order(
+    fn item_trivia_order(
         module: &ModuleNode,
         diagnostics: &mut Vec<Diagnostic>,
         adapter: &RuleDiagnosticAdapter<'_>,
@@ -187,6 +195,12 @@ impl SyntaxRuleSet {
             (bounds.start, bounds.end)
         });
 
+        if let Some(current) = entries.first().and_then(ScopeEntry::node) {
+            if is_sibling_item(current) {
+                Self::check_scope_start(module, scope, current, diagnostics, adapter)?;
+            }
+        }
+
         for pair in entries.windows(2) {
             let (Some(previous), Some(current)) = (pair[0].node(), pair[1].node()) else {
                 continue;
@@ -211,7 +225,6 @@ impl SyntaxRuleSet {
         if !configured.is_enabled_range(previous.start(), previous.end())
             || !configured.is_enabled_range(current.start(), current.end())
             || !item_range_is_supported(configured, output, previous)
-            || !item_range_is_supported(configured, output, current)
             || !SyntaxSupport::conditions_may_coexist(
                 configured.condition_for_span(previous.start(), previous.end()),
                 configured.condition_for_span(current.start(), current.end()),
@@ -219,11 +232,70 @@ impl SyntaxRuleSet {
         {
             return Ok(());
         }
+        Self::check_item_separator(
+            ItemSeparatorInput {
+                module,
+                gap_start: previous.end(),
+                current,
+                excluded_attributes: &[],
+            },
+            diagnostics,
+            adapter,
+        )
+    }
+
+    fn check_scope_start(
+        module: &ModuleNode,
+        scope: &SyntaxNode,
+        current: &SyntaxNode,
+        diagnostics: &mut Vec<Diagnostic>,
+        adapter: &RuleDiagnosticAdapter<'_>,
+    ) -> Result<(), RenderError> {
+        let output = module.parse_output();
+        let Some(gap_start) = scope_content_start(output, scope) else {
+            return Ok(());
+        };
+        let inner_attributes = scope
+            .attributes()
+            .iter()
+            .filter(|attribute| attribute.is_inner() && attribute.end() <= current.start())
+            .map(|attribute| attribute.start()..attribute.end())
+            .collect::<Vec<_>>();
+        Self::check_item_separator(
+            ItemSeparatorInput {
+                module,
+                gap_start,
+                current,
+                excluded_attributes: &inner_attributes,
+            },
+            diagnostics,
+            adapter,
+        )
+    }
+
+    fn check_item_separator(
+        input: ItemSeparatorInput<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+        adapter: &RuleDiagnosticAdapter<'_>,
+    ) -> Result<(), RenderError> {
+        let ItemSeparatorInput {
+            module,
+            gap_start,
+            current,
+            excluded_attributes,
+        } = input;
+        let configured = module.configured_ast();
+        let output = module.parse_output();
+        if !configured.is_enabled_range(current.start(), current.end())
+            || !item_range_is_supported(configured, output, current)
+        {
+            return Ok(());
+        }
         let Some(header_start) = item_header_start(module, current) else {
             return Ok(());
         };
-        if previous.end() > header_start
-            || !configured.is_supported_range(output, previous.end(), header_start)
+        if gap_start > header_start
+            || !configured.is_supported_range(output, gap_start, header_start)
         {
             return Ok(());
         }
@@ -236,11 +308,22 @@ impl SyntaxRuleSet {
             .collect::<Vec<_>>();
         if outer_attributes
             .iter()
-            .any(|bounds| bounds.start < previous.end() || bounds.end > header_start)
+            .chain(excluded_attributes)
+            .any(|bounds| bounds.start < gap_start || bounds.end > header_start)
         {
             return Ok(());
         }
-        let events = separator_events(module, previous.end()..header_start, &outer_attributes);
+        let ignored_attributes = outer_attributes
+            .iter()
+            .cloned()
+            .chain(excluded_attributes.iter().cloned())
+            .collect::<Vec<_>>();
+        let events = separator_events(
+            module,
+            gap_start..header_start,
+            &outer_attributes,
+            &ignored_attributes,
+        );
         let Some(event) = first_inversion_event(&events) else {
             return Ok(());
         };
@@ -257,8 +340,8 @@ impl SyntaxRuleSet {
             module,
             diagnostics,
             RuleReport::new(
-                RuleId::SiblingItemTriviaOrder,
-                t!("rule.sibling_item_trivia_order")?,
+                RuleId::ItemTriviaOrder,
+                t!("rule.item_trivia_order")?,
                 Some(bounds),
             ),
         );
@@ -416,6 +499,20 @@ fn is_sibling_item(node: &SyntaxNode) -> bool {
         && (node.item_syntax().is_some() || node.foreign_item_syntax().is_some())
 }
 
+fn scope_content_start(output: &ParseOutput, scope: &SyntaxNode) -> Option<usize> {
+    if scope.kind() == SyntaxNodeKind::Crate {
+        return Some(scope.start());
+    }
+    output
+        .tokens()
+        .iter()
+        .find(|token| {
+            token.start() == scope.start()
+                && matches!(token.kind(), TokenKind::OpenDelimiter(Delimiter::Brace))
+        })
+        .map(|token| token.end())
+}
+
 fn item_range_is_supported(
     configured: &ConfiguredAst,
     output: &ParseOutput,
@@ -462,7 +559,8 @@ fn item_header_start(module: &ModuleNode, node: &SyntaxNode) -> Option<usize> {
 fn separator_events(
     module: &ModuleNode,
     gap: Range<usize>,
-    outer_attributes: &[Range<usize>],
+    attributes: &[Range<usize>],
+    ignored_attributes: &[Range<usize>],
 ) -> Vec<SeparatorEvent> {
     let output = module.parse_output();
     let mut comment_ranges = Vec::new();
@@ -478,7 +576,7 @@ fn separator_events(
         ) {
             let bounds = trivia.start()..trivia.end();
             if ranges_overlap(&bounds, &gap)
-                && !outer_attributes
+                && !ignored_attributes
                     .iter()
                     .any(|attribute| ranges_overlap(attribute, &bounds))
             {
@@ -494,15 +592,10 @@ fn separator_events(
             kind: SeparatorEventKind::Comment,
             bounds,
         })
-        .chain(
-            outer_attributes
-                .iter()
-                .cloned()
-                .map(|bounds| SeparatorEvent {
-                    kind: SeparatorEventKind::Attribute,
-                    bounds,
-                }),
-        )
+        .chain(attributes.iter().cloned().map(|bounds| SeparatorEvent {
+            kind: SeparatorEventKind::Attribute,
+            bounds,
+        }))
         .collect::<Vec<_>>();
     let Some((first_line, _)) = output.source().line_column(gap.start) else {
         return events;
@@ -522,7 +615,7 @@ fn separator_events(
         };
         let contains_nontrivia = comment_ranges
             .iter()
-            .chain(outer_attributes.iter())
+            .chain(ignored_attributes.iter())
             .any(|trivia| physical_line_overlaps(&bounds, trivia));
         if text.chars().all(char::is_whitespace) && !contains_nontrivia {
             events.push(SeparatorEvent {
