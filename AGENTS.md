@@ -115,9 +115,9 @@ fn get_user() -> User {
 
 ```
 
-### 2.4 Sibling Item Separator Order
+### 2.4 Item Trivia Order
 
-Between adjacent direct items in the same source scope, separator content must follow this order: blank lines, comments, then the outer attributes of the next item immediately before its header. Any category may be omitted or repeated. This applies to module scopes, trait and impl associated items, foreign items, and source block scopes. A non-item node or parse boundary breaks adjacency. Inner attributes and attributes nested inside another attribute are not separator events.
+At the start of a source scope through the first direct item's header, and between adjacent direct items, separator content must follow this order: blank lines, comments, then the current item's outer attributes immediately before its header. The scope-start region is checked even when the scope contains only one item. For brace-delimited scopes, this region starts just after the opening brace. Any category may be omitted or repeated. This applies to module scopes, trait and impl associated items, foreign items, and source block scopes. A non-item node or parse boundary stops the region; checks must not cross it. Scope inner attributes and attributes nested inside another attribute are not separator events.
 
 Valid ordering:
 
