@@ -382,7 +382,10 @@ impl SyntaxSupport {
             .filter(|trivia| {
                 matches!(
                     trivia.kind(),
-                    TriviaKind::LineComment | TriviaKind::BlockComment
+                    TriviaKind::LineComment
+                        | TriviaKind::BlockComment
+                        | TriviaKind::InnerDocComment
+                        | TriviaKind::OuterDocComment
                 )
             })
             .map(|trivia| trivia.start()..trivia.end())

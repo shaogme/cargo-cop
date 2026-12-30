@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.33
+      version: 0.3.34
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.33
+      version: 0.3.34
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -176,7 +176,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `module_file_layout` | 外部子模块文件不能使用 `mod.rs` 布局；crate 根文件不受此项限制。 |
 | `no_lint_relaxation` | 禁止 `allow` lint 属性，包括通过 `cfg_attr` 注入的 `allow`。 |
 | `item_spacing` | 检查同一 item 作用域内相邻的结构体、枚举、union、类型别名、trait、常量、静态变量、函数和 impl 块之间的空行。除连续同类常量、静态变量或类型别名外，其他受检组合之间留一行，包括 impl 块与其他列出类型的组合；同类常量、静态变量或类型别名之间允许留 0 或 1 个空行。`const fn` 按函数处理。 |
-| `item_trivia_order` | 源码作用域起点到首个直接 item，以及相邻直接 item 之间，分隔内容按空行、注释、当前 item 的外层属性排列；适用于模块、关联项、foreign item 和源码 block 作用域。 |
+| `item_trivia_order` | 源码作用域起点到首个直接 item，以及相邻直接 item 之间，分隔内容按空行、注释、当前 item 的外层属性排列；适用于模块、关联项、foreign item 和源码 block 作用域。作用域 inner attribute 和 inner doc comment 不属于分隔事件，outer doc comment 仍按注释处理。 |
 | `child_module_visibility` | 子模块默认私有；仅含嵌套模块、私有、`pub` 或 `pub(crate)` `use` 导入、`macro_rules!` 定义、类型别名、结构体、枚举、trait、union、常量或静态变量时，才可使用 `pub` 或 `pub(crate)`。 |
 | `no_parent_path_attribute` | 外部模块的 `#[path]` 属性不能包含 `..` 路径分量，包括嵌套在 `cfg_attr` 中的路径属性。 |
 | `no_parent_private_dependency` | 子模块不能通过显式 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |

@@ -8765,6 +8765,77 @@ fn accepts_scope_start_item_trivia_in_blank_comment_attribute_order() {
 }
 
 #[test]
+fn ignores_inner_doc_comments_at_crate_and_inline_module_scope_starts() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        r#"//! Crate-level line documentation.
+
+/*! Crate-level block documentation.
+
+   This blank line belongs to the block comment.
+*/
+
+mod documented {
+    //! Module-level line documentation.
+
+    /*! Module-level block documentation.
+
+       This blank line belongs to the block comment.
+    */
+
+    #[derive(Clone)]
+    struct Only;
+}
+"#,
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "item_trivia_order").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn keeps_outer_doc_comments_in_scope_start_separator_order() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "mod line_doc {\n    /// Outer line documentation.\n\n    struct Only;\n}\n\
+        mod block_doc {\n    /** Outer block documentation. */\n\n    struct Only;\n}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "item_trivia_order");
+
+    assert_eq!(diagnostics.len(), 2, "{}", output.stdout);
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic_excerpt(source, diagnostic).is_empty()));
+}
+
+#[test]
+fn keeps_multiline_doc_comment_contents_out_of_blank_line_counts() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write(
+        "src/lib.rs",
+        "struct First;\n/** Outer documentation.\n\n    This blank line belongs to the comment.\n*/\n\nstruct Second;\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+
+    assert!(
+        rule_diagnostics(&output, "item_spacing").is_empty(),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
 fn reports_scope_start_trivia_in_a_single_block_item() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("sample"));

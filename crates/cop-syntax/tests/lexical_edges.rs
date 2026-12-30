@@ -50,6 +50,39 @@ fn inspect<'a>(value: &'a str) {
 }
 
 #[test]
+fn classifies_doc_comment_direction_without_matching_similar_prefixes() {
+    let source = SourceFile::new(
+        "src/lib.rs",
+        "//! inner line\n/// outer line\n// ordinary line\n/*! inner block */\n/** outer block */\n/* ordinary block */\n//// ordinary line boundary\n/*** ordinary block boundary */\n///! outer line punctuation\n/**! outer block punctuation */\n////! ordinary line boundary with punctuation\n/***! ordinary block boundary with punctuation */\n",
+    );
+    let lexed = RustLexer::lex(&source).expect("catalog messages render");
+
+    assert!(lexed.issues().is_empty());
+    assert_eq!(
+        lexed
+            .trailing_trivia()
+            .iter()
+            .filter(|trivia| trivia.kind() != TriviaKind::Whitespace)
+            .map(|trivia| trivia.kind())
+            .collect::<Vec<_>>(),
+        [
+            TriviaKind::InnerDocComment,
+            TriviaKind::OuterDocComment,
+            TriviaKind::LineComment,
+            TriviaKind::InnerDocComment,
+            TriviaKind::OuterDocComment,
+            TriviaKind::BlockComment,
+            TriviaKind::LineComment,
+            TriviaKind::BlockComment,
+            TriviaKind::OuterDocComment,
+            TriviaKind::OuterDocComment,
+            TriviaKind::LineComment,
+            TriviaKind::BlockComment,
+        ]
+    );
+}
+
+#[test]
 fn keeps_member_names_separate_from_tuple_index_literals() {
     let source = SourceFile::new(
         "src/lib.rs",

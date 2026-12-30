@@ -36,7 +36,7 @@ struct ItemSeparatorInput<'a> {
     module: &'a ModuleNode,
     gap_start: usize,
     current: &'a SyntaxNode,
-    excluded_attributes: &'a [Range<usize>],
+    excluded_ranges: &'a [Range<usize>],
 }
 
 impl ScopeEntry<'_> {
@@ -237,7 +237,7 @@ impl SyntaxRuleSet {
                 module,
                 gap_start: previous.end(),
                 current,
-                excluded_attributes: &[],
+                excluded_ranges: &[],
             },
             diagnostics,
             adapter,
@@ -255,18 +255,31 @@ impl SyntaxRuleSet {
         let Some(gap_start) = scope_content_start(output, scope) else {
             return Ok(());
         };
-        let inner_attributes = scope
+        let Some(header_start) = item_header_start(module, current) else {
+            return Ok(());
+        };
+        let mut excluded_ranges = scope
             .attributes()
             .iter()
             .filter(|attribute| attribute.is_inner() && attribute.end() <= current.start())
             .map(|attribute| attribute.start()..attribute.end())
             .collect::<Vec<_>>();
+        excluded_ranges.extend(
+            output
+                .tokens()
+                .iter()
+                .flat_map(|token| token.leading_trivia())
+                .chain(output.trailing_trivia())
+                .filter(|trivia| trivia.kind() == TriviaKind::InnerDocComment)
+                .filter(|trivia| trivia.start() >= gap_start && trivia.end() <= header_start)
+                .map(|trivia| trivia.start()..trivia.end()),
+        );
         Self::check_item_separator(
             ItemSeparatorInput {
                 module,
                 gap_start,
                 current,
-                excluded_attributes: &inner_attributes,
+                excluded_ranges: &excluded_ranges,
             },
             diagnostics,
             adapter,
@@ -282,7 +295,7 @@ impl SyntaxRuleSet {
             module,
             gap_start,
             current,
-            excluded_attributes,
+            excluded_ranges,
         } = input;
         let configured = module.configured_ast();
         let output = module.parse_output();
@@ -308,21 +321,21 @@ impl SyntaxRuleSet {
             .collect::<Vec<_>>();
         if outer_attributes
             .iter()
-            .chain(excluded_attributes)
+            .chain(excluded_ranges)
             .any(|bounds| bounds.start < gap_start || bounds.end > header_start)
         {
             return Ok(());
         }
-        let ignored_attributes = outer_attributes
+        let non_separator_ranges = outer_attributes
             .iter()
             .cloned()
-            .chain(excluded_attributes.iter().cloned())
+            .chain(excluded_ranges.iter().cloned())
             .collect::<Vec<_>>();
         let events = separator_events(
             module,
             gap_start..header_start,
             &outer_attributes,
-            &ignored_attributes,
+            &non_separator_ranges,
         );
         let Some(event) = first_inversion_event(&events) else {
             return Ok(());
@@ -560,32 +573,32 @@ fn separator_events(
     module: &ModuleNode,
     gap: Range<usize>,
     attributes: &[Range<usize>],
-    ignored_attributes: &[Range<usize>],
+    non_separator_ranges: &[Range<usize>],
 ) -> Vec<SeparatorEvent> {
     let output = module.parse_output();
-    let mut comment_ranges = Vec::new();
+    let mut occupied_comment_ranges = Vec::new();
+    let mut separator_comment_ranges = Vec::new();
     for trivia in output
         .tokens()
         .iter()
         .flat_map(|token| token.leading_trivia())
         .chain(output.trailing_trivia())
     {
-        if matches!(
-            trivia.kind(),
-            TriviaKind::LineComment | TriviaKind::BlockComment
-        ) {
+        if is_comment_trivia(trivia.kind()) {
             let bounds = trivia.start()..trivia.end();
-            if ranges_overlap(&bounds, &gap)
-                && !ignored_attributes
+            if ranges_overlap(&bounds, &gap) {
+                occupied_comment_ranges.push(bounds.clone());
+                if !non_separator_ranges
                     .iter()
-                    .any(|attribute| ranges_overlap(attribute, &bounds))
-            {
-                comment_ranges.push(bounds);
+                    .any(|range| ranges_overlap(range, &bounds))
+                {
+                    separator_comment_ranges.push(bounds);
+                }
             }
         }
     }
 
-    let mut events = comment_ranges
+    let mut events = separator_comment_ranges
         .iter()
         .cloned()
         .map(|bounds| SeparatorEvent {
@@ -613,9 +626,9 @@ fn separator_events(
         let Some(text) = output.source().slice(bounds.start, bounds.end) else {
             continue;
         };
-        let contains_nontrivia = comment_ranges
+        let contains_nontrivia = occupied_comment_ranges
             .iter()
-            .chain(ignored_attributes.iter())
+            .chain(non_separator_ranges.iter())
             .any(|trivia| physical_line_overlaps(&bounds, trivia));
         if text.chars().all(char::is_whitespace) && !contains_nontrivia {
             events.push(SeparatorEvent {
@@ -626,6 +639,16 @@ fn separator_events(
     }
     events.sort_by_key(|event| (event.bounds.start, event.kind.rank()));
     events
+}
+
+fn is_comment_trivia(kind: TriviaKind) -> bool {
+    matches!(
+        kind,
+        TriviaKind::LineComment
+            | TriviaKind::BlockComment
+            | TriviaKind::InnerDocComment
+            | TriviaKind::OuterDocComment
+    )
 }
 
 fn first_inversion_event(events: &[SeparatorEvent]) -> Option<&SeparatorEvent> {

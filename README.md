@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.33
+      version: 0.3.34
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.33
+      version: 0.3.34
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -177,7 +177,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `module_file_layout` | An out-of-line child module file must not use the `mod.rs` layout. Crate roots are exempt. |
 | `no_lint_relaxation` | Reject `allow` lint attributes, including `cfg_attr` attributes that inject `allow`. |
 | `item_spacing` | Enforce blank-line spacing between adjacent structs, enums, unions, type aliases, traits, constants, statics, functions, and impl blocks in an item scope. All other checked pairs require one blank line, including impl blocks next to any listed kind; consecutive constants, statics, or type aliases of the same kind allow zero or one blank line. `const fn` items follow the function rule. |
-| `item_trivia_order` | At the start of a source scope and between adjacent direct items, order separator content as blank lines, comments, then the item's outer attributes. |
+| `item_trivia_order` | At the start of a source scope and between adjacent direct items, order separator content as blank lines, comments, then the item's outer attributes. Scope inner attributes and inner doc comments are not separator events; outer doc comments remain comments. |
 | `child_module_visibility` | Child modules are private by default. `pub` and `pub(crate)` are allowed only for modules containing nested modules, `use` items with private, `pub`, or `pub(crate)` visibility, `macro_rules!` definitions, type aliases, structs, enums, traits, unions, constants, or statics. |
 | `no_parent_path_attribute` | An external module's `#[path]` attribute must not contain a `..` path component, including paths nested in `cfg_attr`. |
 | `no_parent_private_dependency` | A child module must not resolve an explicit `super::`/`crate::` path to a private ancestor item. |

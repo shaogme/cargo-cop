@@ -91,6 +91,8 @@ pub enum TriviaKind {
     Whitespace,
     LineComment,
     BlockComment,
+    InnerDocComment,
+    OuterDocComment,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -280,6 +282,13 @@ impl Scanner<'_> {
                     end: self.cursor,
                 });
             } else if self.starts_with("//") {
+                let kind = if self.starts_with("//!") {
+                    TriviaKind::InnerDocComment
+                } else if self.starts_with("///") && !self.starts_with("////") {
+                    TriviaKind::OuterDocComment
+                } else {
+                    TriviaKind::LineComment
+                };
                 self.cursor += 2;
                 while let Some(character) = self.current_character() {
                     if character == '\n' {
@@ -288,19 +297,26 @@ impl Scanner<'_> {
                     self.advance_character();
                 }
                 self.pending_trivia.push(Trivia {
-                    kind: TriviaKind::LineComment,
+                    kind,
                     start,
                     end: self.cursor,
                 });
             } else if self.starts_with("/*") {
-                self.scan_block_comment(start)?;
+                let kind = if self.starts_with("/*!") {
+                    TriviaKind::InnerDocComment
+                } else if self.starts_with("/**") && !self.starts_with("/***") {
+                    TriviaKind::OuterDocComment
+                } else {
+                    TriviaKind::BlockComment
+                };
+                self.scan_block_comment(start, kind)?;
             } else {
                 return Ok(());
             }
         }
     }
 
-    fn scan_block_comment(&mut self, start: usize) -> Result<(), RenderError> {
+    fn scan_block_comment(&mut self, start: usize, kind: TriviaKind) -> Result<(), RenderError> {
         self.cursor += 2;
         let mut depth = 1usize;
         while self.cursor < self.source.len() && depth > 0 {
@@ -323,7 +339,7 @@ impl Scanner<'_> {
             });
         }
         self.pending_trivia.push(Trivia {
-            kind: TriviaKind::BlockComment,
+            kind,
             start,
             end: self.cursor,
         });
