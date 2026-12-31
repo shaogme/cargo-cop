@@ -1,136 +1,189 @@
 mod cfg_solver;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    slice::from_ref,
+};
 
 use cop_cargo::TargetContext;
 use cop_cfg::{CfgCondition, CfgDecision, CfgEvaluator, CfgExpression};
-use cop_syntax::{AstNodeId, ItemSyntaxKind};
+use cop_syntax::ItemSyntaxKind;
 
-use super::{AnalysisReference, ModuleId, ReferenceId, ReferenceKind};
+use super::{AnalysisReference, ReferenceId, ReferenceKind};
 use crate::{
     module_graph::ModuleNode, DefinitionId, PathNamespace, ResolutionTarget, SymbolIndex,
-    SymbolKind,
+    SymbolKind, SymbolRecord,
 };
 
 use self::cfg_solver::{CfgSatisfiability, Satisfiability};
 
-struct TypeNode {
+struct DeclarationNode {
+    context_index: usize,
+    target_name: String,
+    target_triple: String,
     condition: CfgCondition,
 }
 
-struct TypeEdge {
+struct DeclarationEdge {
     reference: ReferenceId,
     source: usize,
     target: usize,
+    context_index: usize,
     condition: CfgCondition,
 }
 
-struct RouteSearch<'a, Evaluate> {
-    component: usize,
-    components: &'a [usize],
-    nodes: &'a [TypeNode],
-    edges: &'a [TypeEdge],
-    outgoing: &'a [Vec<usize>],
-    satisfiability: &'a CfgSatisfiability<Evaluate>,
-    visited: Vec<bool>,
-    budget: usize,
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ModuleIdentity {
+    context_index: usize,
+    target_name: String,
+    namespace: Vec<String>,
+    file_path: PathBuf,
 }
 
-pub(super) struct RecursiveTypeInput<'a> {
-    pub(super) module: &'a ModuleNode,
-    pub(super) module_id: ModuleId,
-    pub(super) target: &'a TargetContext,
+impl ModuleIdentity {
+    fn from_module(module: &ModuleNode) -> Self {
+        Self {
+            context_index: module.context_index(),
+            target_name: module.target_name().to_owned(),
+            namespace: module.namespace().to_vec(),
+            file_path: module.file_path().to_path_buf(),
+        }
+    }
+
+    fn from_symbol(symbol: &SymbolRecord) -> Self {
+        Self {
+            context_index: symbol.context_index(),
+            target_name: symbol.target_name().to_owned(),
+            namespace: symbol.namespace().to_vec(),
+            file_path: symbol.file_path().to_path_buf(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct DefinitionLocation {
+    module_index: usize,
+    start: usize,
+    end: usize,
+}
+
+impl DefinitionLocation {
+    fn new(module_index: usize, start: usize, end: usize) -> Self {
+        Self {
+            module_index,
+            start,
+            end,
+        }
+    }
+}
+
+struct ClosedPathSearch<'a, Evaluate> {
+    nodes: &'a [DeclarationNode],
+    edges: &'a [DeclarationEdge],
+    outgoing: &'a [Vec<usize>],
+    components: &'a [usize],
+    satisfiability: &'a CfgSatisfiability<Evaluate>,
+}
+
+pub(super) struct DeclarationCycleInput<'a> {
+    pub(super) modules: &'a [ModuleNode],
+    pub(super) targets: &'a [TargetContext],
     pub(super) references: &'a [AnalysisReference],
-    pub(super) definitions_by_node: &'a BTreeMap<AstNodeId, DefinitionId>,
     pub(super) symbols: &'a SymbolIndex,
 }
 
-pub(super) struct RecursiveTypeAnalysis;
+pub(super) struct ClosedDeclarationCycleAnalysis;
 
-impl RecursiveTypeAnalysis {
-    pub(super) fn recursive_references(input: RecursiveTypeInput<'_>) -> BTreeSet<ReferenceId> {
-        let RecursiveTypeInput {
-            module,
-            module_id,
-            target,
+impl ClosedDeclarationCycleAnalysis {
+    pub(super) fn closed_references(input: DeclarationCycleInput<'_>) -> BTreeSet<ReferenceId> {
+        let DeclarationCycleInput {
+            modules,
+            targets,
             references,
-            definitions_by_node,
             symbols,
         } = input;
-        let module_condition = match module.cfg_condition() {
-            Some(condition) => match CfgCondition::parse(condition) {
-                Ok(condition) => condition,
-                Err(_) => return BTreeSet::new(),
-            },
-            None => CfgCondition::Constant(true),
-        };
         let mut nodes = Vec::new();
-        let mut node_indices = BTreeMap::new();
-        for item in module.source_item_nodes() {
-            let Some(configured) = module.configured_ast().node(item.id()) else {
+        let mut node_by_definition = BTreeMap::new();
+        let mut node_by_owner = BTreeMap::new();
+        let definitions_by_location = definitions_by_location(modules, symbols);
+
+        for (module_index, module) in modules.iter().enumerate() {
+            let Some(module_condition) = module_condition(module) else {
                 continue;
             };
-            if configured.availability_decision() == CfgDecision::False
-                || !module.configured_ast().is_supported_range(
-                    module.parse_output(),
-                    item.start(),
-                    item.end(),
-                )
-            {
-                continue;
+            for item in module.source_item_nodes() {
+                let Some(configured) = module.configured_ast().node(item.id()) else {
+                    continue;
+                };
+                if configured.availability_decision() == CfgDecision::False
+                    || !module.configured_ast().is_supported_range(
+                        module.parse_output(),
+                        item.start(),
+                        item.end(),
+                    )
+                {
+                    continue;
+                }
+                let Some(kind) = item.item_syntax().map(|syntax| syntax.kind()) else {
+                    continue;
+                };
+                if !is_declaration_node(kind) {
+                    continue;
+                }
+                let Some(definition) = definitions_by_location
+                    .get(&DefinitionLocation::new(
+                        module_index,
+                        item.start(),
+                        item.end(),
+                    ))
+                    .copied()
+                else {
+                    continue;
+                };
+                let condition = match configured.availability_condition() {
+                    Some(condition) => match CfgCondition::parse(condition) {
+                        Ok(condition) => CfgCondition::all([module_condition.clone(), condition]),
+                        Err(_) => continue,
+                    },
+                    None => module_condition.clone(),
+                };
+                let node_index = nodes.len();
+                node_by_definition.insert(definition, node_index);
+                node_by_owner.insert((module_index, item.id()), node_index);
+                nodes.push(DeclarationNode {
+                    context_index: module.context_index(),
+                    target_name: module.target_name().to_owned(),
+                    target_triple: module.target_triple().to_owned(),
+                    condition,
+                });
             }
-            let Some(kind) = item.item_syntax().map(|syntax| syntax.kind()) else {
-                continue;
-            };
-            if !matches!(
-                kind,
-                ItemSyntaxKind::Struct(_)
-                    | ItemSyntaxKind::Enum(_)
-                    | ItemSyntaxKind::Union(_)
-                    | ItemSyntaxKind::TypeAlias(_)
-            ) {
-                continue;
-            }
-            let Some(definition) = definitions_by_node.get(&item.id()).copied() else {
-                continue;
-            };
-            if !is_local_type(symbols, definition, module) {
-                continue;
-            }
-            let condition = match configured.availability_condition() {
-                Some(condition) => match CfgCondition::parse(condition) {
-                    Ok(condition) => CfgCondition::all([module_condition.clone(), condition]),
-                    Err(_) => continue,
-                },
-                None => module_condition.clone(),
-            };
-            node_indices.insert(definition, nodes.len());
-            nodes.push(TypeNode { condition });
         }
+
         let mut edges = Vec::new();
         for reference in references.iter().filter(|reference| {
-            reference.module_id() == module_id
-                && reference.is_supported()
+            reference.is_supported()
                 && reference.kind() == ReferenceKind::Path
                 && reference.namespace() == PathNamespace::Type
         }) {
-            let Some(owner) = reference.type_structure_owner() else {
+            let module_index = reference.module_id().index();
+            let Some(module) = modules.get(module_index) else {
                 continue;
             };
-            let Some(source_definition) = definitions_by_node.get(&owner) else {
+            let Some(owner) = reference.declaration_dependency_owner() else {
                 continue;
             };
-            let Some(source) = node_indices.get(source_definition).copied() else {
+            let Some(source) = node_by_owner.get(&(module_index, owner)).copied() else {
                 continue;
             };
             let ResolutionTarget::Definition(target_definition) = reference.resolution().target()
             else {
                 continue;
             };
-            let Some(destination) = node_indices.get(target_definition).copied() else {
+            let Some(target) = node_by_definition.get(target_definition).copied() else {
                 continue;
             };
-            if !is_local_type(symbols, *target_definition, module) {
+            if !same_analysis_target(&nodes[source], &nodes[target]) {
                 continue;
             }
             let condition = match reference.condition() {
@@ -140,10 +193,11 @@ impl RecursiveTypeAnalysis {
                 },
                 None => CfgCondition::Constant(true),
             };
-            edges.push(TypeEdge {
+            edges.push(DeclarationEdge {
                 reference: reference.id(),
                 source,
-                target: destination,
+                target,
+                context_index: module.context_index(),
                 condition,
             });
         }
@@ -156,59 +210,102 @@ impl RecursiveTypeAnalysis {
         for (edge_index, edge) in edges.iter().enumerate() {
             outgoing[edge.source].push(edge_index);
         }
-        let cfg_context = target.source_cfg_context();
-        let evaluator = CfgEvaluator::new(&cfg_context);
-        let satisfiability = CfgSatisfiability::new(|expression| evaluator.evaluate(expression));
-        let mut recursive = BTreeSet::new();
-        for edge in &edges {
-            if components[edge.source] != components[edge.target] {
-                continue;
-            }
-            let conditions = vec![
-                nodes[edge.source].condition.clone(),
-                nodes[edge.target].condition.clone(),
-                edge.condition.clone(),
-            ];
-            if satisfiability.check(&conditions) != Satisfiability::Satisfiable {
-                continue;
-            }
-            let mut search = RouteSearch {
-                component: components[edge.source],
-                components: &components,
+        let mut closed = BTreeSet::new();
+        for (context_index, target) in targets.iter().enumerate() {
+            let cfg_context = target.source_cfg_context();
+            let evaluator = CfgEvaluator::new(&cfg_context);
+            let satisfiability =
+                CfgSatisfiability::new(|expression: &CfgExpression| evaluator.evaluate(expression));
+            let search = ClosedPathSearch {
                 nodes: &nodes,
                 edges: &edges,
                 outgoing: &outgoing,
+                components: &components,
                 satisfiability: &satisfiability,
-                visited: vec![false; nodes.len()],
-                budget: 4_096,
             };
-            search.visited[edge.target] = true;
-            let route = search.find(edge.target, edge.source, &conditions);
-            if route == RouteResult::Found {
-                recursive.insert(edge.reference);
+            for edge in edges
+                .iter()
+                .filter(|edge| edge.context_index == context_index)
+            {
+                if components[edge.source] != components[edge.target] {
+                    continue;
+                }
+                if search.has_satisfiable_closed_path(edge) {
+                    closed.insert(edge.reference);
+                }
             }
         }
-        recursive
+        closed
     }
 }
 
-fn is_local_type(symbols: &SymbolIndex, definition: DefinitionId, module: &ModuleNode) -> bool {
-    symbols
-        .definitions()
-        .get(definition.index())
-        .and_then(|record| record.module_symbol())
-        .is_some_and(|symbol| {
-            matches!(
-                symbol.kind(),
-                SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union | SymbolKind::TypeAlias
-            ) && symbol.context_index() == module.context_index()
-                && symbol.target_name() == module.target_name()
-                && symbol.namespace() == module.namespace()
-                && symbol.file_path() == module.file_path()
-        })
+fn is_declaration_node(kind: &ItemSyntaxKind) -> bool {
+    matches!(
+        kind,
+        ItemSyntaxKind::Struct(_)
+            | ItemSyntaxKind::Enum(_)
+            | ItemSyntaxKind::Union(_)
+            | ItemSyntaxKind::TypeAlias(_)
+            | ItemSyntaxKind::Trait(_)
+    )
 }
 
-fn strongly_connected_components(node_count: usize, edges: &[TypeEdge]) -> Vec<usize> {
+fn module_condition(module: &ModuleNode) -> Option<CfgCondition> {
+    match module.cfg_condition() {
+        Some(condition) => CfgCondition::parse(condition).ok(),
+        None => Some(CfgCondition::Constant(true)),
+    }
+}
+
+fn definitions_by_location(
+    modules: &[ModuleNode],
+    symbols: &SymbolIndex,
+) -> BTreeMap<DefinitionLocation, DefinitionId> {
+    let module_indices = modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| (ModuleIdentity::from_module(module), index))
+        .collect::<BTreeMap<_, _>>();
+    let mut definitions = BTreeMap::new();
+    for definition in symbols.definitions() {
+        let Some(symbol) = definition.module_symbol() else {
+            continue;
+        };
+        if !matches!(
+            symbol.kind(),
+            SymbolKind::Struct
+                | SymbolKind::Enum
+                | SymbolKind::Union
+                | SymbolKind::TypeAlias
+                | SymbolKind::Trait
+        ) {
+            continue;
+        }
+        let Some(module_index) = module_indices
+            .get(&ModuleIdentity::from_symbol(symbol))
+            .copied()
+        else {
+            continue;
+        };
+        let Some(span) = symbol.span() else {
+            continue;
+        };
+        let bounds = span.byte_range();
+        definitions.insert(
+            DefinitionLocation::new(module_index, bounds.start, bounds.end),
+            definition.definition_id(),
+        );
+    }
+    definitions
+}
+
+fn same_analysis_target(source: &DeclarationNode, target: &DeclarationNode) -> bool {
+    source.context_index == target.context_index
+        && source.target_name == target.target_name
+        && source.target_triple == target.target_triple
+}
+
+fn strongly_connected_components(node_count: usize, edges: &[DeclarationEdge]) -> Vec<usize> {
     let mut outgoing = vec![Vec::new(); node_count];
     let mut incoming = vec![Vec::new(); node_count];
     for edge in edges {
@@ -257,59 +354,87 @@ fn strongly_connected_components(node_count: usize, edges: &[TypeEdge]) -> Vec<u
     components
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RouteResult {
-    Found,
-    Missing,
-    Unknown,
-}
-
-impl<Evaluate> RouteSearch<'_, Evaluate>
+impl<Evaluate> ClosedPathSearch<'_, Evaluate>
 where
     Evaluate: Fn(&CfgExpression) -> CfgDecision,
 {
-    fn find(&mut self, current: usize, goal: usize, conditions: &[CfgCondition]) -> RouteResult {
-        if current == goal {
-            return if self.satisfiability.check(conditions) == Satisfiability::Satisfiable {
-                RouteResult::Found
-            } else {
-                RouteResult::Missing
-            };
+    fn has_satisfiable_closed_path(&self, edge: &DeclarationEdge) -> bool {
+        let initial = CfgCondition::all([
+            self.nodes[edge.source].condition.clone(),
+            self.nodes[edge.target].condition.clone(),
+            edge.condition.clone(),
+        ]);
+        if self.satisfiability.check(from_ref(&initial)) != Satisfiability::Satisfiable {
+            return false;
         }
-        if self.budget == 0 {
-            return RouteResult::Unknown;
+        if edge.target == edge.source {
+            return true;
         }
-        self.budget -= 1;
-        let mut uncertain = false;
-        for edge_index in &self.outgoing[current] {
-            let edge = &self.edges[*edge_index];
-            if self.components[edge.target] != self.component || self.visited[edge.target] {
-                continue;
-            }
-            let mut candidate = conditions.to_vec();
-            candidate.push(edge.condition.clone());
-            candidate.push(self.nodes[edge.target].condition.clone());
-            match self.satisfiability.check(&candidate) {
-                Satisfiability::Unsatisfiable => continue,
-                Satisfiability::Unknown => {
-                    uncertain = true;
+
+        let component = self.components[edge.source];
+        let mut pending = vec![(edge.target, initial.clone())];
+        let mut visited = BTreeSet::from([(edge.target, initial.normalized())]);
+        while let Some((current, conditions)) = pending.pop() {
+            for edge_index in &self.outgoing[current] {
+                let next_edge = &self.edges[*edge_index];
+                if self.components[next_edge.target] != component {
                     continue;
                 }
-                Satisfiability::Satisfiable => {}
-            }
-            self.visited[edge.target] = true;
-            let route = self.find(edge.target, goal, &candidate);
-            self.visited[edge.target] = false;
-            match route {
-                RouteResult::Found => return RouteResult::Found,
-                RouteResult::Unknown => uncertain = true,
-                RouteResult::Missing => {}
+                let candidate = CfgCondition::all([
+                    conditions.clone(),
+                    next_edge.condition.clone(),
+                    self.nodes[next_edge.target].condition.clone(),
+                ]);
+                if self.satisfiability.check(from_ref(&candidate)) != Satisfiability::Satisfiable {
+                    continue;
+                }
+                if next_edge.target == edge.source {
+                    return true;
+                }
+                let state = (next_edge.target, candidate.normalized());
+                if visited.insert(state) {
+                    pending.push((next_edge.target, candidate));
+                }
             }
         }
-        if uncertain {
-            RouteResult::Unknown
-        } else {
-            RouteResult::Missing
-        }
+        false
     }
+}
+
+#[cfg(test)]
+#[test]
+fn finds_closed_paths_longer_than_the_old_search_limit() {
+    let node_count = 4_200;
+    let nodes = (0..node_count)
+        .map(|_| DeclarationNode {
+            context_index: 0,
+            target_name: "library".to_owned(),
+            target_triple: "test-target".to_owned(),
+            condition: CfgCondition::Constant(true),
+        })
+        .collect::<Vec<_>>();
+    let edges = (0..node_count)
+        .map(|source| DeclarationEdge {
+            reference: ReferenceId::new(source),
+            source,
+            target: (source + 1) % node_count,
+            context_index: 0,
+            condition: CfgCondition::Constant(true),
+        })
+        .collect::<Vec<_>>();
+    let mut outgoing = vec![Vec::new(); node_count];
+    for (index, edge) in edges.iter().enumerate() {
+        outgoing[edge.source].push(index);
+    }
+    let components = strongly_connected_components(node_count, &edges);
+    let satisfiability = CfgSatisfiability::new(|_| CfgDecision::Unknown);
+    let search = ClosedPathSearch {
+        nodes: &nodes,
+        edges: &edges,
+        outgoing: &outgoing,
+        components: &components,
+        satisfiability: &satisfiability,
+    };
+
+    assert!(search.has_satisfiable_closed_path(&edges[0]));
 }

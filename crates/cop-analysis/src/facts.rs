@@ -29,7 +29,7 @@ use self::{
     api_surface::{ApiSurfaceCollector, ApiSurfaceRange, PendingDeclaration},
     collector::SyntaxFactCollector,
     impl_owner::{ImplOwnerResolveInput, ImplOwnerResolver},
-    recursive_types::{RecursiveTypeAnalysis, RecursiveTypeInput},
+    recursive_types::{ClosedDeclarationCycleAnalysis, DeclarationCycleInput},
 };
 use crate::{
     module_graph::{ExpansionRecord, ModuleNode},
@@ -53,6 +53,11 @@ impl ModuleId {
 pub struct ReferenceId(usize);
 
 impl ReferenceId {
+    #[cfg(test)]
+    pub(super) fn new(index: usize) -> Self {
+        Self(index)
+    }
+
     pub fn index(self) -> usize {
         self.0
     }
@@ -103,7 +108,7 @@ pub struct AnalysisFacts {
     syntax_by_module: Vec<ModuleSyntaxFacts>,
     definitions_by_location: BTreeMap<DefinitionLocation, DefinitionId>,
     declarations_by_definition: BTreeMap<DefinitionId, DeclarationFact>,
-    recursive_type_references: BTreeSet<ReferenceId>,
+    closed_declaration_cycle_references: BTreeSet<ReferenceId>,
     pending_declarations: Vec<PendingDeclaration>,
     api_ranges_by_declaration: BTreeMap<(usize, AstNodeId), Vec<ApiSurfaceRange>>,
     cfg_macros: Vec<CfgMacroFact>,
@@ -190,7 +195,7 @@ impl AnalysisFacts {
                     module_id,
                     kind: raw.kind,
                     namespace: raw.namespace,
-                    type_structure_owner: raw.type_structure_owner,
+                    declaration_dependency_owner: raw.declaration_dependency_owner,
                     segments: raw.segments,
                     bounds: raw.bounds,
                     condition: raw.condition,
@@ -244,39 +249,13 @@ impl AnalysisFacts {
                 definition.definition_id(),
             );
         }
-        for (index, module) in modules.iter().enumerate() {
-            let Some(target) = package.targets().get(module.context_index()) else {
-                continue;
-            };
-            let module_id = ModuleId(index);
-            let definitions_by_node = module
-                .source_item_nodes()
-                .into_iter()
-                .filter_map(|node| {
-                    facts
-                        .definitions_by_location
-                        .get(&DefinitionLocation {
-                            module_id,
-                            start: node.start(),
-                            end: node.end(),
-                        })
-                        .copied()
-                        .map(|definition| (node.id(), definition))
-                })
-                .collect::<BTreeMap<_, _>>();
-            facts
-                .recursive_type_references
-                .extend(RecursiveTypeAnalysis::recursive_references(
-                    RecursiveTypeInput {
-                        module,
-                        module_id,
-                        target,
-                        references: &facts.references,
-                        definitions_by_node: &definitions_by_node,
-                        symbols: &facts.symbols,
-                    },
-                ));
-        }
+        facts.closed_declaration_cycle_references =
+            ClosedDeclarationCycleAnalysis::closed_references(DeclarationCycleInput {
+                modules,
+                targets: package.targets(),
+                references: &facts.references,
+                symbols: &facts.symbols,
+            });
         facts.declarations_by_definition =
             ApiDependencyCollector::finish_declarations(DeclarationCollectionInput {
                 facts: &facts,
@@ -314,8 +293,9 @@ impl AnalysisFacts {
         &self.references
     }
 
-    pub fn is_recursive_type_reference(&self, reference: ReferenceId) -> bool {
-        self.recursive_type_references.contains(&reference)
+    pub fn is_closed_declaration_cycle_reference(&self, reference: ReferenceId) -> bool {
+        self.closed_declaration_cycle_references
+            .contains(&reference)
     }
 
     pub fn references_for_module(

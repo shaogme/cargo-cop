@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.35
+      version: 0.3.36
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.35
+      version: 0.3.36
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -189,7 +189,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `private_statics` | Static items at module scope and in source blocks, plus foreign statics in extern blocks, must use private visibility. Expose required access through an associated function or method. |
 | `unnecessary_pub_crate` | A `pub(crate)` item or associated item is retained when an outside reference or a retained crate-visible API's visible type interface requires it. Dependencies propagate through signatures, constraints, aliases, visible fields, enum payloads, and supported foreign items; function bodies and private fields do not count. Unresolved syntax and macro invocations are handled conservatively. |
 | `child_public_free_functions` | Free functions in child modules must be private. |
-| `declaration_before_use` | In one source file, module namespace, and analysis context, module-scope struct, enum, union, type alias, trait, const, and static declarations must precede supported references that resolve to them when their `cfg` conditions may coexist. Forward type references in struct or union fields, enum payloads, and type alias right-hand sides are exempt only when a supported path returns to the owning declaration through a closed type-dependency path whose full set of declaration and edge conditions can coexist. Known target `cfg` values are fixed before checking the complete condition formula. The exception does not cover generic bounds or defaults, where clauses, constants, function signatures or bodies, `use` items, or struct expressions, and it does not validate recursive layout or alias legality. |
+| `declaration_before_use` | In one source file, module namespace, and analysis context, module-scope struct, enum, union, type alias, trait, const, and static declarations must precede supported references that resolve to them when their `cfg` conditions may coexist. A forward type reference in a struct, enum, or union field or payload, a type alias right-hand side, or a trait declaration dependency is exempt only when that specific edge belongs to a closed path back to its owning declaration. Trait dependencies include supertraits, associated type declarations, method signatures, and the declarations' generic bounds or defaults and where predicates. Paths may cross resolved modules in the same Cargo target and analysis context, including inline and external module files; declaration order is still compared only within one source file. The complete conjunction of declaration, module, and edge conditions is checked after fixing known target `cfg` values. Constant and ordinary expressions, function and method bodies, top-level function signatures, `use` items, and struct expressions are not dependency edges. This exception does not validate recursive layout or alias legality. |
 | `parameter_limit` | Functions, methods, and closures may have at most five parameters; function items with an `extern` modifier are exempt. Closures inside extern functions remain subject to the limit. |
 | `tuple_arity` | Tuple types and expressions may have at most two elements. |
 | `no_inline_qualified_path` | Report code paths rooted at a crate name available to the current target, including dependencies and the package library linked into targets such as integration tests; also report explicit `crate::`, `self::`, or `super::` roots. Import the required names before use. |

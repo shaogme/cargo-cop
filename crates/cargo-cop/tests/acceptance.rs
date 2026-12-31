@@ -3207,6 +3207,27 @@ type AliasCycleB = AliasCycleA;
 }
 
 #[test]
+fn recognizes_recursive_cycles_through_trait_object_signatures() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("recursive_trait_object"));
+    let source = r#"
+enum ReflectRef {
+    Sequence(&'static dyn SequenceView),
+}
+
+trait SequenceView {
+    fn get(&self) -> ReflectRef;
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert!(diagnostics.is_empty(), "{}", output.stdout);
+}
+
+#[test]
 fn opaque_type_macro_input_cannot_complete_a_recursive_type_path() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("opaque_recursive_type"));
@@ -3229,7 +3250,7 @@ struct OpaqueB {
 }
 
 #[test]
-fn recursive_type_exemptions_do_not_cover_other_reference_positions() {
+fn only_references_in_closed_declaration_cycles_are_exempt() {
     let fixture = Fixture::new();
     fixture.write(
         "Cargo.toml",
@@ -3299,6 +3320,148 @@ struct ImportedLater;
         assert!(excerpts.contains(&expected), "{expected}: {excerpts:?}");
     }
     assert!(!excerpts.contains(&"RecursiveB"), "{excerpts:?}");
+}
+
+#[test]
+fn generic_and_where_bounds_participate_in_declaration_cycles() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("generic_declaration_cycles"),
+    );
+    let source = r#"
+struct GenericOwner<T: GenericView> {
+    value: T,
+}
+
+trait GenericView: Sized {
+    fn get(&self) -> GenericOwner<Self>;
+}
+
+struct WhereOwner<T>
+where
+    T: WhereView,
+{
+    value: T,
+}
+
+trait WhereView: Sized {
+    fn get(&self) -> WhereOwner<Self>;
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert!(diagnostics.is_empty(), "{}", output.stdout);
+}
+
+#[test]
+fn method_bodies_do_not_complete_declaration_cycles() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("method_body_declaration_cycle"),
+    );
+    let source = r#"
+struct BodyOwner {
+    view: &'static dyn BodyView,
+}
+
+trait BodyView {
+    fn inspect() {
+        let _: BodyOwner;
+    }
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(diagnostic_excerpt(source, &diagnostics[0]), "BodyView");
+}
+
+#[test]
+fn trait_associated_value_expressions_do_not_complete_declaration_cycles() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("associated_value_expression_cycle"),
+    );
+    let source = r#"
+struct ExprOwner {
+    view: &'static dyn ExprView,
+}
+
+trait ExprView {
+    const HANDLER: fn() = |value: &ExprOwner| {};
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert_eq!(diagnostics.len(), 1, "{}", output.stdout);
+    assert_eq!(diagnostic_excerpt(source, &diagnostics[0]), "ExprView");
+}
+
+#[test]
+fn trait_supertraits_and_associated_type_bounds_participate_in_cycles() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("trait_declaration_cycles"));
+    let source = r#"
+trait SuperView: SuperBase {}
+
+trait SuperBase {
+    fn view(&self) -> &'static dyn SuperView;
+}
+
+struct AssocOwner;
+
+trait AssocView {
+    type Item: AssocBound;
+}
+
+trait AssocBound {
+    fn owner(&self, view: &'static dyn AssocView<Item = AssocOwner>);
+}
+"#;
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert!(diagnostics.is_empty(), "{}", output.stdout);
+}
+
+#[test]
+fn declaration_cycles_can_cross_resolved_module_files() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("cross_module_declaration_cycle"),
+    );
+    fixture.write(
+        "src/lib.rs",
+        "#[path = \"cycles/left.rs\"]\nmod left;\nmod right;\nmod inline {\n    pub(crate) struct Bridge {\n        back: crate::left::Begin,\n    }\n}\n",
+    );
+    fixture.write(
+        "src/cycles/left.rs",
+        "use crate::right::Remote;\n\npub(crate) struct Begin {\n    next: Finish,\n}\n\npub(crate) struct Finish {\n    remote: Remote,\n}\n",
+    );
+    fixture.write(
+        "src/right.rs",
+        "use crate::inline::Bridge;\n\npub(crate) struct Remote {\n    bridge: Bridge,\n}\n",
+    );
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "declaration_before_use");
+
+    assert!(diagnostics.is_empty(), "{}", output.stdout);
 }
 
 #[test]

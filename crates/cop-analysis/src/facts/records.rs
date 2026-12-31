@@ -12,7 +12,7 @@ pub struct AnalysisReference {
     module_id: ModuleId,
     kind: ReferenceKind,
     namespace: PathNamespace,
-    type_structure_owner: Option<AstNodeId>,
+    declaration_dependency_owner: Option<AstNodeId>,
     segments: Vec<String>,
     bounds: Range<usize>,
     condition: Option<String>,
@@ -28,7 +28,7 @@ pub(super) struct AnalysisReferenceData {
     pub(super) module_id: ModuleId,
     pub(super) kind: ReferenceKind,
     pub(super) namespace: PathNamespace,
-    pub(super) type_structure_owner: Option<AstNodeId>,
+    pub(super) declaration_dependency_owner: Option<AstNodeId>,
     pub(super) segments: Vec<String>,
     pub(super) bounds: Range<usize>,
     pub(super) condition: Option<String>,
@@ -46,7 +46,7 @@ impl AnalysisReference {
             module_id: data.module_id,
             kind: data.kind,
             namespace: data.namespace,
-            type_structure_owner: data.type_structure_owner,
+            declaration_dependency_owner: data.declaration_dependency_owner,
             segments: data.segments,
             bounds: data.bounds,
             condition: data.condition,
@@ -74,8 +74,8 @@ impl AnalysisReference {
         self.namespace
     }
 
-    pub(super) fn type_structure_owner(&self) -> Option<AstNodeId> {
-        self.type_structure_owner
+    pub(super) fn declaration_dependency_owner(&self) -> Option<AstNodeId> {
+        self.declaration_dependency_owner
     }
 
     pub fn segments(&self) -> &[String] {

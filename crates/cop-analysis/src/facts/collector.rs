@@ -26,7 +26,7 @@ pub(super) struct RawReference {
     pub(super) bounds: Range<usize>,
     pub(super) condition: Option<String>,
     pub(super) supported: bool,
-    pub(super) type_structure_owner: Option<AstNodeId>,
+    pub(super) declaration_dependency_owner: Option<AstNodeId>,
     pub(super) alias: Option<String>,
     pub(super) glob: bool,
 }
@@ -84,9 +84,9 @@ impl SyntaxFactCollector {
             if let Some(syntax) = node.type_syntax() {
                 let reference_start = self.references.len();
                 collect_type_paths(syntax, &mut self.references);
-                if let Some(owner) = type_structure_owner(module, node) {
+                if let Some(owner) = declaration_dependency_owner(module, node) {
                     for reference in &mut self.references[reference_start..] {
-                        reference.type_structure_owner = Some(owner);
+                        reference.declaration_dependency_owner = Some(owner);
                     }
                 }
             }
@@ -94,6 +94,7 @@ impl SyntaxFactCollector {
                 collect_pattern_paths(syntax, &mut self.references);
             }
             if let Some(parameter) = node.generic_parameter_syntax() {
+                let reference_start = self.references.len();
                 for bound in parameter.bounds() {
                     collect_trait_bound_paths(bound, &mut self.references);
                 }
@@ -103,6 +104,11 @@ impl SyntaxFactCollector {
                 if let Some(ty) = parameter.default_type() {
                     collect_type_paths(ty, &mut self.references);
                 }
+                if let Some(owner) = declaration_dependency_owner(module, node) {
+                    for reference in &mut self.references[reference_start..] {
+                        reference.declaration_dependency_owner = Some(owner);
+                    }
+                }
             }
             if let Some(predicate) = node.where_predicate_syntax() {
                 if let WherePredicateKind::Type {
@@ -111,9 +117,15 @@ impl SyntaxFactCollector {
                     ..
                 } = predicate.kind()
                 {
+                    let reference_start = self.references.len();
                     collect_type_paths(bounded_type, &mut self.references);
                     for bound in bounds {
                         collect_trait_bound_paths(bound, &mut self.references);
+                    }
+                    if let Some(owner) = declaration_dependency_owner(module, node) {
+                        for reference in &mut self.references[reference_start..] {
+                            reference.declaration_dependency_owner = Some(owner);
+                        }
                     }
                 }
             }
@@ -126,7 +138,7 @@ impl SyntaxFactCollector {
                 segments: path_segments(path),
                 condition: None,
                 supported: true,
-                type_structure_owner: None,
+                declaration_dependency_owner: None,
                 bounds: path.bounds(),
                 alias: None,
                 glob: false,
@@ -149,7 +161,7 @@ impl SyntaxFactCollector {
                     bounds: leaf.bounds(),
                     condition: configured.availability_condition().map(str::to_owned),
                     supported: true,
-                    type_structure_owner: None,
+                    declaration_dependency_owner: None,
                     alias: leaf.alias().map(str::to_owned),
                     glob: leaf.is_glob(),
                     segments: leaf.into_path(),
@@ -191,9 +203,9 @@ impl SyntaxFactCollector {
                     && previous.alias == reference.alias
                     && previous.glob == reference.glob
             }) {
-                previous.type_structure_owner = previous
-                    .type_structure_owner
-                    .or(reference.type_structure_owner);
+                previous.declaration_dependency_owner = previous
+                    .declaration_dependency_owner
+                    .or(reference.declaration_dependency_owner);
                 previous.supported &= reference.supported;
             } else {
                 deduplicated.push(reference);
@@ -203,30 +215,28 @@ impl SyntaxFactCollector {
     }
 }
 
-fn type_structure_owner(module: &ModuleNode, node: &SyntaxNode) -> Option<AstNodeId> {
+fn declaration_dependency_owner(module: &ModuleNode, node: &SyntaxNode) -> Option<AstNodeId> {
     let output = module.parse_output();
     let mut current = Some(node.id());
-    let mut belongs_to_field = false;
     while let Some(id) = current {
         if id == module.scope_id() {
             return None;
         }
         let ancestor = output.node(id)?;
-        match ancestor.kind() {
-            SyntaxNodeKind::GenericParameter | SyntaxNodeKind::WherePredicate => return None,
-            SyntaxNodeKind::Field | SyntaxNodeKind::EnumVariant => belongs_to_field = true,
-            _ => {}
+        if ancestor.kind() == SyntaxNodeKind::Block || ancestor.expression_syntax().is_some() {
+            return None;
         }
         if ancestor.parent() == Some(module.scope_id()) {
             let item = ancestor.item_syntax()?;
-            let is_type_structure = match item.kind() {
-                ItemSyntaxKind::Struct(_) | ItemSyntaxKind::Union(_) | ItemSyntaxKind::Enum(_) => {
-                    belongs_to_field
-                }
-                ItemSyntaxKind::TypeAlias(_) => !belongs_to_field,
-                _ => false,
-            };
-            return is_type_structure.then_some(id);
+            return matches!(
+                item.kind(),
+                ItemSyntaxKind::Struct(_)
+                    | ItemSyntaxKind::Union(_)
+                    | ItemSyntaxKind::Enum(_)
+                    | ItemSyntaxKind::TypeAlias(_)
+                    | ItemSyntaxKind::Trait(_)
+            )
+            .then_some(id);
         }
         current = ancestor.parent();
     }
@@ -411,7 +421,7 @@ fn collect_expression_paths(expression: &ExpressionSyntax, references: &mut Vec<
                 bounds: expression.bounds(),
                 condition: None,
                 supported: true,
-                type_structure_owner: None,
+                declaration_dependency_owner: None,
                 alias: None,
                 glob: false,
             });
@@ -670,7 +680,7 @@ fn collect_path_paths_in_namespace(
         segments: path_segments(path),
         condition: None,
         supported: true,
-        type_structure_owner: None,
+        declaration_dependency_owner: None,
         bounds,
         alias: None,
         glob: false,
@@ -701,7 +711,7 @@ fn collect_macro_path_paths(path: &PathSyntax, references: &mut Vec<RawReference
         segments: path_segments(path),
         condition: None,
         supported: true,
-        type_structure_owner: None,
+        declaration_dependency_owner: None,
         bounds,
         alias: None,
         glob: false,

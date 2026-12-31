@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use cop_cfg::{CfgCondition, CfgDecision, CfgExpression};
-
-const MAX_VARIABLES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Satisfiability {
@@ -13,6 +11,7 @@ pub(super) enum Satisfiability {
 
 pub(super) struct CfgSatisfiability<Evaluate> {
     evaluate: Evaluate,
+    cache: RefCell<BTreeMap<String, Satisfiability>>,
 }
 
 impl<Evaluate> CfgSatisfiability<Evaluate>
@@ -20,30 +19,29 @@ where
     Evaluate: Fn(&CfgExpression) -> CfgDecision,
 {
     pub(super) fn new(evaluate: Evaluate) -> Self {
-        Self { evaluate }
+        Self {
+            evaluate,
+            cache: RefCell::new(BTreeMap::new()),
+        }
     }
 
     pub(super) fn check(&self, conditions: &[CfgCondition]) -> Satisfiability {
-        self.check_with_budget(conditions, 16_384)
-    }
-
-    fn check_with_budget(&self, conditions: &[CfgCondition], mut budget: usize) -> Satisfiability {
+        let condition = CfgCondition::all(conditions.iter().cloned());
+        let key = condition.normalized();
+        if let Some(result) = self.cache.borrow().get(&key).copied() {
+            return result;
+        }
         let mut assignments = BTreeMap::new();
-        for condition in conditions {
-            collect_fixed_assignments(condition, &self.evaluate, &mut assignments);
-        }
         let mut variables = BTreeMap::<String, ()>::new();
-        for condition in conditions {
-            collect_unknown_variables(condition, &self.evaluate, &mut variables);
-        }
-        if variables.len() > MAX_VARIABLES {
-            return Satisfiability::Unknown;
-        }
-        match search(conditions, &variables, &mut assignments, &mut budget) {
+        collect_fixed_assignments(&condition, &self.evaluate, &mut assignments);
+        collect_unknown_variables(&condition, &self.evaluate, &mut variables);
+        let result = match search(&condition, &variables, &mut assignments) {
             SearchResult::Satisfiable => Satisfiability::Satisfiable,
             SearchResult::Unsatisfiable => Satisfiability::Unsatisfiable,
-            SearchResult::Exhausted => Satisfiability::Unknown,
-        }
+            SearchResult::Unknown => Satisfiability::Unknown,
+        };
+        self.cache.borrow_mut().insert(key, result);
+        result
     }
 }
 
@@ -58,7 +56,7 @@ enum PartialValue {
 enum SearchResult {
     Satisfiable,
     Unsatisfiable,
-    Exhausted,
+    Unknown,
 }
 
 fn collect_fixed_assignments<Evaluate>(
@@ -112,50 +110,48 @@ fn collect_unknown_variables<Evaluate>(
 }
 
 fn search(
-    conditions: &[CfgCondition],
+    condition: &CfgCondition,
     variables: &BTreeMap<String, ()>,
     assignments: &mut BTreeMap<String, bool>,
-    budget: &mut usize,
 ) -> SearchResult {
-    if *budget == 0 {
-        return SearchResult::Exhausted;
-    }
-    *budget -= 1;
-    let mut unresolved = false;
-    for condition in conditions {
+    let mut frames = Vec::<(String, bool)>::new();
+    loop {
         match evaluate_partial(condition, assignments) {
-            PartialValue::False => return SearchResult::Unsatisfiable,
-            PartialValue::Unknown => unresolved = true,
-            PartialValue::True => {}
-        }
-    }
-    if !unresolved {
-        return SearchResult::Satisfiable;
-    }
-    let Some(variable) = variables
-        .keys()
-        .find(|variable| !assignments.contains_key(*variable))
-    else {
-        return SearchResult::Unsatisfiable;
-    };
-    let variable = variable.clone();
-    let mut exhausted = false;
-    for value in [false, true] {
-        assignments.insert(variable.clone(), value);
-        match search(conditions, variables, assignments, budget) {
-            SearchResult::Satisfiable => {
-                assignments.remove(&variable);
-                return SearchResult::Satisfiable;
+            PartialValue::True => return SearchResult::Satisfiable,
+            PartialValue::False => {
+                if !backtrack(&mut frames, assignments) {
+                    return SearchResult::Unsatisfiable;
+                }
             }
-            SearchResult::Exhausted => exhausted = true,
-            SearchResult::Unsatisfiable => {}
+            PartialValue::Unknown => {
+                let Some(variable) = variables
+                    .keys()
+                    .find(|variable| !assignments.contains_key(*variable))
+                    .cloned()
+                else {
+                    return SearchResult::Unknown;
+                };
+                assignments.insert(variable.clone(), false);
+                frames.push((variable, true));
+            }
         }
     }
-    assignments.remove(&variable);
-    if exhausted {
-        SearchResult::Exhausted
-    } else {
-        SearchResult::Unsatisfiable
+}
+
+fn backtrack(frames: &mut Vec<(String, bool)>, assignments: &mut BTreeMap<String, bool>) -> bool {
+    loop {
+        let Some((variable, next_value)) = frames.last_mut() else {
+            return false;
+        };
+        assignments.remove(variable);
+        if *next_value {
+            *next_value = false;
+            assignments.insert(variable.clone(), true);
+            return true;
+        }
+        let variable = variable.clone();
+        frames.pop();
+        assignments.remove(&variable);
     }
 }
 
@@ -256,14 +252,27 @@ mod tests {
     }
 
     #[test]
-    fn returns_unknown_when_the_search_budget_is_exhausted() {
+    fn resolves_formulas_with_more_than_sixty_four_unknown_atoms() {
         let solver = CfgSatisfiability::new(|_| CfgDecision::Unknown);
-        let conditions = [CfgCondition::parse("custom_gate").expect("condition")];
+        let atoms = (0..96)
+            .map(|index| format!("gate_{index}"))
+            .collect::<Vec<_>>();
+        let condition =
+            CfgCondition::parse(&format!("all({})", atoms.join(","))).expect("condition");
 
-        assert_eq!(
-            solver.check_with_budget(&conditions, 0),
-            Satisfiability::Unknown
-        );
+        assert_eq!(solver.check(&[condition]), Satisfiability::Satisfiable);
+    }
+
+    #[test]
+    fn proves_unsatisfiable_formulas_with_more_than_sixty_four_unknown_atoms() {
+        let solver = CfgSatisfiability::new(|_| CfgDecision::Unknown);
+        let atoms = (0..96)
+            .map(|index| format!("gate_{index}"))
+            .collect::<Vec<_>>();
+        let condition = format!("all({}, not(gate_0))", atoms.join(","));
+        let conditions = [CfgCondition::parse(&condition).expect("condition")];
+
+        assert_eq!(solver.check(&conditions), Satisfiability::Unsatisfiable);
     }
 
     #[test]
