@@ -6,7 +6,7 @@
 
 `cargo-cop` is a static checker for Rust source code. It checks selected Cargo packages and targets against repository conventions, including module layout, visibility, declaration order, imports, and source structure.
 
-The project provides 29 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
+The project provides 30 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
 
 ## What it checks
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.37
+      version: 0.3.38
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.37
+      version: 0.3.38
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -183,6 +183,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `no_path_attribute_in_src` | Source files under a package's `src/` directory must not use `#[path]`; source under `tests/` and `benches/` is exempt, including with `--all-targets`. |
 | `no_parent_private_dependency` | A child module must not resolve an explicit `super::`/`crate::` path to a private ancestor item. |
 | `child_module_line_count` | Each out-of-line child-module file may contain at most 800 effective code lines. Files without direct out-of-line child modules must also contain at least 70. Blank lines, comments, and `#[cfg(test)]` code are excluded. |
+| `crate_root_line_count` | Cargo `bin`, `lib`, and `proc-macro` crate roots may contain at most 600 effective code lines, including custom root paths. Blank lines, comments, inactive configured code, and `#[cfg(test)]` scopes are excluded. Other target kinds are outside the rule. |
 | `impl_locality` | An inherent impl may target only a repository type defined in the same source file. This includes local structs, enums, and unions declared inside functions, closures, or nested blocks, plus aliases that resolve to those types. Targets defined in another file, external types, and primitive types are reported. |
 | `trait_impl_locality` | A trait impl must share the analysis context and module namespace of its repository-defined ownership type. Local block items can provide the ownership anchor. For external traits, the first local nominal type in `Self` and then the trait's type arguments is the ownership anchor when it satisfies orphan-rule ordering; aliases are expanded with generic arguments and defaults. Fundamental wrappers such as references, `Box`, and resolved `Pin` expose their type arguments, while ordinary external wrappers such as `Vec` do not. A local trait still falls back to its own definition module when `Self` is external or primitive, except that a `pub trait Sealed` in a direct private inline child module of the current impl module does not trigger a trait definition scope diagnostic for an external target. This exception does not apply to modules with other visibilities, out-of-line child modules, or deeper nested modules. The ownership check for repository-defined targets still applies. Structural `Self` targets are skipped. Known standard library traits are resolved using the target edition, std/core prelude, and module-scoped `no_implicit_prelude`; known standard library non-traits in the impl trait position produce an analysis warning. Uncatalogued external paths remain opaque. Unresolved type or alias information that affects the anchor produces an analysis warning. |
 | `private_fields_for_behavior_types` | Fields of a module-level or block-level struct, enum, or union with an impl block must be private. Alias-targeted impls count for their nominal type. |
@@ -251,7 +252,7 @@ The workspace separates the command-line application from the analysis pipeline:
 | `cop-cfg` | Shared `cfg` expression parsing, normalization, and three-valued evaluation. |
 | `cop-syntax` | Project-owned Rust lexer, syntax tree, parser, and parser coverage status. |
 | `cop-analysis` | `cfg` evaluation, module graph discovery, immutable definition/reference facts, path resolution, API dependency and impl-owner indexes, analysis status. |
-| `cop-rules` | The 28 source convention rules and one Cargo manifest rule. |
+| `cop-rules` | The 29 source convention rules and one Cargo manifest rule. |
 | `cop-model` | Shared rule IDs, diagnostics, source locations, and scan-status types. |
 | `cop-report` | Stable diagnostic ordering and human/JSON rendering. |
 | `cop-i18n` | English and Simplified Chinese messages. |

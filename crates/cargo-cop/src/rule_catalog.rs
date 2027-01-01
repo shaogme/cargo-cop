@@ -107,6 +107,10 @@ impl RuleCatalog {
                 name: "rule_catalog.child_module_line_count.summary",
                 locale: locale.as_tag().as_locale(),
             ),
+            RuleId::CrateRootLineCount => t!(
+                name: "rule_catalog.crate_root_line_count.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
             RuleId::ImplLocality => t!(
                 name: "rule_catalog.impl_locality.summary",
                 locale: locale.as_tag().as_locale(),
@@ -226,6 +230,10 @@ impl RuleCatalog {
             ),
             RuleId::ChildModuleLineCount => t!(
                 name: "rule_catalog.child_module_line_count.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::CrateRootLineCount => t!(
+                name: "rule_catalog.crate_root_line_count.description",
                 locale: locale.as_tag().as_locale(),
             ),
             RuleId::ImplLocality => t!(

@@ -63,8 +63,9 @@ At the start of a source scope through the first direct item's header, and betwe
 
 After applying `cargo fmt`, each external child-module source file must contain at most **800 effective lines of code (ELOC)**. A file without any direct out-of-line child module must also contain at least **70 ELOC**. Crate root files and inline modules are not counted as separate files.
 
-* **Measurement Rules**: Blank lines, comments, inactive configured code, and scopes annotated via `#[cfg(test)]` are excluded from this count. A module entry file and its child module files are counted separately.
-* **Remediation**: Files below 70 ELOC with no direct out-of-line child modules should be merged into related modules; files exceeding 800 ELOC must be split into dedicated submodules following the Single Responsibility Principle.
+Cargo `bin`, `lib`, and `proc-macro` crate roots must contain at most **600 ELOC**. This requirement is enabled by default and uses `error` severity by default. A custom crate root path from `Cargo.toml` is included. Test, bench, example, and build-script roots are excluded. For both crate roots and child-module files, blank lines, comments, inactive configured code, and scopes annotated via `#[cfg(test)]` count as zero ELOC. A module entry file and its child-module files are counted separately.
+
+* **Remediation**: Child-module files below 70 ELOC with no direct out-of-line child modules should be merged into related modules. Files above their applicable 800- or 600-ELOC maximum should be split into dedicated submodules following the Single Responsibility Principle.
 
 ### 3.3 Module Implementation (`impl`) Scope Isolation
 

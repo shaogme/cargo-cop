@@ -69,7 +69,7 @@ Use [`cargo cop --list-rules`](../README.md#command-line-options) or `cargo cop 
 | `[rules.<ID>].enabled` | boolean | `true` | Whether the named rule runs. CLI `--disable-rule <ID>` can turn it off. |
 | `[rules.<ID>].severity` | `"warning"` or `"error"` | `"error"` | Severity assigned to diagnostics from the named rule. CLI `--severity ID=LEVEL` takes precedence. |
 
-`[rules]` may contain any of the 29 IDs in the rule catalog below. Each rule table accepts only `enabled` and `severity`. A setting for one rule has no effect on other rules. For example, `[rules.no_glob_imports]` can disable glob import checks or lower their severity.
+`[rules]` may contain any of the 30 IDs in the rule catalog below. Each rule table accepts only `enabled` and `severity`. A setting for one rule has no effect on other rules. For example, `[rules.no_glob_imports]` can disable glob import checks or lower their severity.
 
 ## Rule IDs
 
@@ -85,7 +85,9 @@ severity = "warning"
 
 Available IDs:
 
-`module_file_layout`, `no_lint_relaxation`, `item_spacing`, `item_trivia_order`, `child_module_visibility`, `no_parent_path_attribute`, `no_path_attribute_in_src`, `no_parent_private_dependency`, `child_module_line_count`, `impl_locality`, `trait_impl_locality`, `private_fields_for_behavior_types`, `private_constants`, `private_statics`, `unnecessary_pub_crate`, `child_public_free_functions`, `declaration_before_use`, `parameter_limit`, `tuple_arity`, `no_inline_qualified_path`, `no_glob_imports`, `merge_common_prefix_imports`, `extern_crate_at_scope_start`, `imports_at_scope_start`, `out_of_line_modules_at_scope_start`, `use_group_spacing`, `cfg_inside_use_tree`, `no_pub_in_visibility`, and `no_member_path_dependencies`.
+`module_file_layout`, `no_lint_relaxation`, `item_spacing`, `item_trivia_order`, `child_module_visibility`, `no_parent_path_attribute`, `no_path_attribute_in_src`, `no_parent_private_dependency`, `child_module_line_count`, `crate_root_line_count`, `impl_locality`, `trait_impl_locality`, `private_fields_for_behavior_types`, `private_constants`, `private_statics`, `unnecessary_pub_crate`, `child_public_free_functions`, `declaration_before_use`, `parameter_limit`, `tuple_arity`, `no_inline_qualified_path`, `no_glob_imports`, `merge_common_prefix_imports`, `extern_crate_at_scope_start`, `imports_at_scope_start`, `out_of_line_modules_at_scope_start`, `use_group_spacing`, `cfg_inside_use_tree`, `no_pub_in_visibility`, and `no_member_path_dependencies`.
+
+`crate_root_line_count` limits Cargo `bin`, `lib`, and `proc-macro` crate roots to 600 effective code lines. Custom root paths from `Cargo.toml` are checked too. Blank lines, comments, code disabled for the current configuration, and code inside `#[cfg(test)]` scopes do not count. Other target kinds, including tests, benches, examples, and build scripts, are outside this rule; out-of-line child modules remain checked by `child_module_line_count`.
 
 Rule diagnostics can be disabled or changed to `warning`. Tool errors and analysis issues are not rules, so rule settings cannot hide them. An analysis warning can still make the overall scan status `partial` even when `allow_warnings = true` suppresses it from the printed diagnostic list.
 

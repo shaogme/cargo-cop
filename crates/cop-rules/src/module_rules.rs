@@ -25,6 +25,16 @@ struct ModuleLineCountKey {
     file_path: PathBuf,
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct CrateRootLineCountKey {
+    package_manifest_path: PathBuf,
+    package_name: String,
+    target_name: String,
+    target_kind: Vec<String>,
+    target_triple: String,
+    file_path: PathBuf,
+}
+
 fn has_direct_out_of_line_child(
     modules: &[&ModuleNode],
     parent_namespaces_by_context: &BTreeMap<usize, BTreeSet<Vec<String>>>,
@@ -170,6 +180,7 @@ impl ModuleRuleSet {
             Self::item_spacing(snapshot, module, diagnostics, &adapter)?;
         }
         Self::child_module_line_count(snapshot, diagnostics, &adapter)?;
+        Self::crate_root_line_count(snapshot, diagnostics, &adapter)?;
         Ok(())
     }
 
@@ -433,6 +444,67 @@ impl ModuleRuleSet {
                 module,
                 diagnostics,
                 RuleReport::new(RuleId::ChildModuleLineCount, message, Some(0..0)),
+            );
+        }
+        Ok(())
+    }
+
+    fn crate_root_line_count(
+        snapshot: &AnalysisSnapshot,
+        diagnostics: &mut Vec<Diagnostic>,
+        adapter: &RuleDiagnosticAdapter<'_>,
+    ) -> Result<(), RenderError> {
+        let mut roots_by_target = BTreeMap::<CrateRootLineCountKey, Vec<&ModuleNode>>::new();
+        for module in snapshot.modules() {
+            if !module.is_crate_root()
+                || module.is_order_only()
+                || !module
+                    .target_kind()
+                    .iter()
+                    .any(|kind| matches!(kind.as_str(), "bin" | "lib" | "proc-macro"))
+            {
+                continue;
+            }
+            let key = CrateRootLineCountKey {
+                package_manifest_path: module.package_manifest_path().to_path_buf(),
+                package_name: module.package_name().to_owned(),
+                target_name: module.target_name().to_owned(),
+                target_kind: module.target_kind().to_vec(),
+                target_triple: module.target_triple().to_owned(),
+                file_path: module.file_path().to_path_buf(),
+            };
+            roots_by_target.entry(key).or_default().push(module);
+        }
+
+        for roots in roots_by_target.values() {
+            let Some(module) = roots
+                .iter()
+                .find(|module| !module.cfg_test())
+                .or_else(|| roots.first())
+            else {
+                continue;
+            };
+            let line_count = snapshot
+                .facts()
+                .syntax_for_module(module)
+                .map_or(0, |syntax| syntax.code_line_count());
+            if line_count <= 600 {
+                continue;
+            }
+            let file_name = module
+                .display_path()
+                .file_name()
+                .unwrap_or_else(|| Path::new("").as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            adapter.push(
+                module,
+                diagnostics,
+                RuleReport::new(
+                    RuleId::CrateRootLineCount,
+                    t!(name: "rule.crate_root_line_count", args: { file: file_name.as_str(), actual: line_count as i64, maximum: 600 })?,
+                    Some(0..0),
+                ),
             );
         }
         Ok(())

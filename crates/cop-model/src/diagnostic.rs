@@ -19,6 +19,7 @@ pub enum RuleId {
     NoPathAttributeInSrc,
     NoParentPrivateDependency,
     ChildModuleLineCount,
+    CrateRootLineCount,
     ImplLocality,
     TraitImplLocality,
     PrivateFieldsForBehaviorTypes,
@@ -106,7 +107,7 @@ pub struct Diagnostic {
 }
 
 impl RuleId {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::ModuleFileLayout,
         Self::NoLintRelaxation,
         Self::ItemSpacing,
@@ -116,6 +117,7 @@ impl RuleId {
         Self::NoPathAttributeInSrc,
         Self::NoParentPrivateDependency,
         Self::ChildModuleLineCount,
+        Self::CrateRootLineCount,
         Self::ImplLocality,
         Self::TraitImplLocality,
         Self::PrivateFieldsForBehaviorTypes,
@@ -149,6 +151,7 @@ impl RuleId {
             Self::NoPathAttributeInSrc => "no_path_attribute_in_src",
             Self::NoParentPrivateDependency => "no_parent_private_dependency",
             Self::ChildModuleLineCount => "child_module_line_count",
+            Self::CrateRootLineCount => "crate_root_line_count",
             Self::ImplLocality => "impl_locality",
             Self::TraitImplLocality => "trait_impl_locality",
             Self::PrivateFieldsForBehaviorTypes => "private_fields_for_behavior_types",

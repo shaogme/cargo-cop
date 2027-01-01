@@ -947,6 +947,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "no_path_attribute_in_src",
             "no_parent_private_dependency",
             "child_module_line_count",
+            "crate_root_line_count",
             "impl_locality",
             "trait_impl_locality",
             "private_fields_for_behavior_types",
@@ -1034,6 +1035,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         "use_group_spacing",
         "no_glob_imports",
         "no_path_attribute_in_src",
+        "crate_root_line_count",
         "private_constants",
         "private_statics",
     ] {
@@ -1052,6 +1054,35 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             .as_str()
             .expect("完整规则说明")
             .is_empty());
+    }
+
+    for locale in ["en-US", "zh-CN"] {
+        let explanation = fixture.run(&[
+            "--explain-rule",
+            "crate_root_line_count",
+            "--format",
+            "json",
+            "--locale",
+            locale,
+        ]);
+        let report = from_str::<Value>(&explanation.stdout).expect("crate root 规则说明 JSON");
+        assert_eq!(explanation.status, 0, "{}", explanation.stderr);
+        assert_eq!(report["rule"]["rule_id"], "crate_root_line_count");
+        assert_eq!(report["rule"]["default_enabled"], true);
+        assert_eq!(report["rule"]["default_severity"], "error");
+        assert!(!report["rule"]["summary"]
+            .as_str()
+            .expect("crate root 规则简述")
+            .is_empty());
+        assert!(!report["rule"]["description"]
+            .as_str()
+            .expect("crate root 规则说明")
+            .is_empty());
+        let description = report["rule"]["description"]
+            .as_str()
+            .expect("crate root 规则说明");
+        assert!(description.contains("600"));
+        assert!(description.contains("Cargo.toml"));
     }
 
     let cargo_list =
@@ -1161,7 +1192,10 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (29 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (30 rules):"));
+    assert!(human_list
+        .stdout
+        .contains("crate_root_line_count [enabled, error]"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
@@ -8133,6 +8167,283 @@ fn excludes_false_cfg_items_from_child_module_line_counts() {
 
     assert_eq!(output.status, 0, "{}", output.stdout);
     assert!(!output.has_rule("child_module_line_count"));
+}
+
+#[test]
+fn crate_root_line_count_checks_library_and_binary_boundaries() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n\n[[bin]]\nname = \"worker\"\npath = \"src/main.rs\"\n",
+    );
+    fixture.write("src/lib.rs", &code_lines_for_count(600));
+    fixture.write("src/main.rs", &code_lines_for_count(600));
+
+    let passing = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    assert_eq!(passing.status, 0, "{}", passing.stdout);
+    assert!(rule_diagnostics(&passing, "crate_root_line_count").is_empty());
+
+    fixture.write("src/lib.rs", &code_lines_for_count(601));
+    let oversized_library = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let library_diagnostics = rule_diagnostics(&oversized_library, "crate_root_line_count");
+    assert_eq!(oversized_library.status, 1, "{}", oversized_library.stdout);
+    assert_eq!(library_diagnostics.len(), 1, "{}", oversized_library.stdout);
+    assert_eq!(library_diagnostics[0]["path"], "src/lib.rs");
+    assert_eq!(library_diagnostics[0]["target"], "sample");
+    assert_eq!(library_diagnostics[0]["target_kind"], json!(["lib"]));
+    assert!(diagnostic_message(&library_diagnostics[0]).contains("is 601"));
+    assert!(diagnostic_message(&library_diagnostics[0]).contains("at most 600"));
+    assert_eq!(library_diagnostics[0]["start"]["line"], 1);
+    assert_eq!(library_diagnostics[0]["start"]["column"], 1);
+    assert!(library_diagnostics[0]["target_triple"].is_string());
+
+    fixture.write("src/lib.rs", &code_lines_for_count(600));
+    fixture.write("src/main.rs", &code_lines_for_count(601));
+    let oversized_binary = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let binary_diagnostics = rule_diagnostics(&oversized_binary, "crate_root_line_count");
+    assert_eq!(oversized_binary.status, 1, "{}", oversized_binary.stdout);
+    assert_eq!(binary_diagnostics.len(), 1, "{}", oversized_binary.stdout);
+    assert_eq!(binary_diagnostics[0]["path"], "src/main.rs");
+    assert_eq!(binary_diagnostics[0]["target"], "worker");
+    assert_eq!(binary_diagnostics[0]["target_kind"], json!(["bin"]));
+    assert!(diagnostic_message(&binary_diagnostics[0]).contains("is 601"));
+
+    let chinese = fixture.run(&[
+        "--format",
+        "json",
+        "--locale",
+        "zh-CN",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let chinese_diagnostics = rule_diagnostics(&chinese, "crate_root_line_count");
+    assert_eq!(chinese.status, 1, "{}", chinese.stdout);
+    assert_eq!(chinese_diagnostics.len(), 1, "{}", chinese.stdout);
+    assert!(diagnostic_message(&chinese_diagnostics[0]).contains("有效代码行数为 601"));
+    assert!(diagnostic_message(&chinese_diagnostics[0]).contains("不得超过 600 行"));
+}
+
+#[test]
+fn crate_root_line_count_excludes_non_code_lines_and_inactive_code() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let ignored = code_lines_for_count(10);
+    let test_only = code_lines_for_count(10);
+    let source = format!(
+        "{}// comment one\n\n// comment two\n#[cfg(any())]\nmod inactive {{\n{}\n}}\n#[cfg(test)]\nmod tests {{\n{}\n}}\n",
+        code_lines_for_count(600),
+        ignored,
+        test_only
+    );
+    fixture.write("src/lib.rs", &source);
+
+    let output = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    assert_eq!(output.status, 0, "{}", output.stdout);
+    assert!(rule_diagnostics(&output, "crate_root_line_count").is_empty());
+
+    fixture.write("src/lib.rs", &format!("{source}fn active_extra() {{}}\n"));
+    let extended = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let diagnostics = rule_diagnostics(&extended, "crate_root_line_count");
+    assert_eq!(extended.status, 1, "{}", extended.stdout);
+    assert_eq!(diagnostics.len(), 1, "{}", extended.stdout);
+    assert!(diagnostic_message(&diagnostics[0]).contains("is 601"));
+}
+
+#[test]
+fn crate_root_line_count_checks_custom_bin_lib_and_proc_macro_paths() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"proc-macros\"]\nresolver = \"2\"\n\n[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"source/library.rs\"\n\n[[bin]]\nname = \"worker\"\npath = \"source/worker.rs\"\n",
+    );
+    fixture.write("source/library.rs", &code_lines_for_count(601));
+    fixture.write("source/worker.rs", &code_lines_for_count(601));
+    fixture.write(
+        "proc-macros/Cargo.toml",
+        "[package]\nname = \"proc-macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\npath = \"code/entry.rs\"\n",
+    );
+    fixture.write("proc-macros/code/entry.rs", &code_lines_for_count(601));
+
+    let output = fixture.run(&[
+        "--format",
+        "json",
+        "--workspace",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let diagnostics = rule_diagnostics(&output, "crate_root_line_count");
+    assert_eq!(output.status, 1, "{}", output.stdout);
+    assert_eq!(diagnostics.len(), 3, "{}", output.stdout);
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["path"] == "source/library.rs"
+            && diagnostic["target"] == "sample"
+            && diagnostic["target_kind"] == json!(["lib"])
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["path"] == "source/worker.rs"
+            && diagnostic["target"] == "worker"
+            && diagnostic["target_kind"] == json!(["bin"])
+    }));
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic["path"] == "proc-macros/code/entry.rs"
+                && diagnostic["target"] == "proc_macros"
+                && diagnostic["target_kind"] == json!(["proc-macro"])
+        }),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn crate_root_line_count_deduplicates_test_contexts_and_keeps_targets_and_triples() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n\n[[bin]]\nname = \"worker\"\npath = \"src/main.rs\"\n",
+    );
+    fixture.write("src/lib.rs", &code_lines_for_count(601));
+    fixture.write("src/main.rs", &code_lines_for_count(601));
+
+    let output = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--target",
+        "aarch64-unknown-linux-gnu",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let diagnostics = rule_diagnostics(&output, "crate_root_line_count");
+    assert_eq!(output.status, 1, "{}", output.stdout);
+    assert_eq!(diagnostics.len(), 4, "{}", output.stdout);
+    for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        let triple_diagnostics = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["target_triple"] == triple)
+            .collect::<Vec<_>>();
+        assert_eq!(triple_diagnostics.len(), 2, "{}", output.stdout);
+        assert!(triple_diagnostics.iter().any(|diagnostic| {
+            diagnostic["target"] == "sample"
+                && diagnostic["target_kind"] == json!(["lib"])
+                && diagnostic["path"] == "src/lib.rs"
+        }));
+        assert!(triple_diagnostics.iter().any(|diagnostic| {
+            diagnostic["target"] == "worker"
+                && diagnostic["target_kind"] == json!(["bin"])
+                && diagnostic["path"] == "src/main.rs"
+        }));
+    }
+}
+
+#[test]
+fn crate_root_line_count_ignores_other_target_kinds_and_keeps_child_rule() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"script/custom_build.rs\"\n\n[[test]]\nname = \"integration\"\npath = \"checks/integration.rs\"\n\n[[bench]]\nname = \"performance\"\npath = \"benchmarks/performance.rs\"\n\n[[example]]\nname = \"demo\"\npath = \"examples/demo.rs\"\n",
+    );
+    fixture.write("src/lib.rs", "");
+    fixture.write("script/custom_build.rs", &code_lines_for_count(601));
+    fixture.write("checks/integration.rs", &code_lines_for_count(601));
+    fixture.write("benchmarks/performance.rs", &code_lines_for_count(601));
+    fixture.write("examples/demo.rs", &code_lines_for_count(601));
+
+    let output = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    assert_eq!(output.status, 0, "{}", output.stdout);
+    assert!(rule_diagnostics(&output, "crate_root_line_count").is_empty());
+
+    fixture.write(
+        "src/lib.rs",
+        &format!("{}mod child;\n", code_lines_for_count(600)),
+    );
+    fixture.write("src/child.rs", &code_lines_for_count(801));
+    let module_output = fixture.run(&["--format", "json", "--disable-rule", "item_spacing"]);
+    let root_diagnostics = rule_diagnostics(&module_output, "crate_root_line_count");
+    let child_diagnostics = rule_diagnostics(&module_output, "child_module_line_count");
+    assert_eq!(module_output.status, 1, "{}", module_output.stdout);
+    assert_eq!(root_diagnostics.len(), 1, "{}", module_output.stdout);
+    assert_eq!(child_diagnostics.len(), 1, "{}", module_output.stdout);
+    assert_eq!(root_diagnostics[0]["path"], "src/lib.rs");
+    assert_eq!(child_diagnostics[0]["path"], "src/child.rs");
+}
+
+#[test]
+fn crate_root_line_count_obeys_disabled_and_warning_settings() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    fixture.write("src/lib.rs", &code_lines_for_count(601));
+    fixture.write(
+        "disabled.toml",
+        "version = 4\n\n[rules.crate_root_line_count]\nenabled = false\n",
+    );
+    let disabled = fixture.run(&[
+        "--format",
+        "json",
+        "--config",
+        "disabled.toml",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    assert_eq!(disabled.status, 0, "{}", disabled.stdout);
+    assert!(rule_diagnostics(&disabled, "crate_root_line_count").is_empty());
+
+    fixture.write(
+        "warning.toml",
+        "version = 4\n\n[rules.crate_root_line_count]\nseverity = \"warning\"\n",
+    );
+    let warning = fixture.run(&[
+        "--format",
+        "json",
+        "--config",
+        "warning.toml",
+        "--disable-rule",
+        "item_spacing",
+    ]);
+    let diagnostics = rule_diagnostics(&warning, "crate_root_line_count");
+    assert_eq!(warning.status, 0, "{}", warning.stdout);
+    assert_eq!(diagnostics.len(), 1, "{}", warning.stdout);
+    assert_eq!(diagnostics[0]["severity"], "warning");
 }
 
 #[test]
