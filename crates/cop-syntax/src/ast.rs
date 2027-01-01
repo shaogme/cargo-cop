@@ -24,8 +24,8 @@ pub use macro_input::{
 pub use macro_matcher::{
     MacroCapture, MacroCaptureCoverage, MacroCaptureNode, MacroCaptureOccurrence,
     MacroDefinitionArm, MacroDefinitionId, MacroDefinitionState, MacroFragmentSpecifier,
-    MacroMatcherElement, MacroMatcherOutcome, MacroRepetitionOperator, MacroTranscriberElement,
-    MacroTranscriberToken,
+    MacroMatcherElement, MacroMatcherOutcome, MacroMatcherToken, MacroRepetitionOperator,
+    MacroTranscriberElement, MacroTranscriberToken,
 };
 pub use syntax::{
     AssociatedHeadSyntax, AssociatedRelationSyntax, ClosureParameterSyntax, ExpressionBlockKind,

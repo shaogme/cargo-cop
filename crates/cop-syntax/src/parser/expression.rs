@@ -273,7 +273,7 @@ impl SyntaxCollector {
     }
 
     pub(super) fn macro_definition(
-        source: Option<&SourceFile>,
+        source: &SourceFile,
         tokens: &[Token],
         start: usize,
         scope: Option<AstNodeId>,
@@ -305,7 +305,19 @@ impl SyntaxCollector {
     }
 
     pub(super) fn macro_definition_end(tokens: &[Token], start: usize) -> Option<usize> {
-        Self::macro_definition(None, tokens, start, None, None).map(|(_, next_index)| next_index)
+        let (path, path_end) = ImplHeaderParser::path_at(tokens, start, tokens.len())?;
+        if !path
+            .segments()
+            .last()
+            .is_some_and(|name| name.name() == "macro_rules")
+            || !tokens
+                .get(path_end)
+                .is_some_and(|token| Recovery::is_punctuation(token, "!"))
+            || !matches!(tokens.get(path_end + 1)?.kind(), TokenKind::Identifier(_))
+        {
+            return None;
+        }
+        MacroDefinitionParser::definition_end(tokens, path_end + 1, path_end + 2)
     }
 
     pub(super) fn macro_item_end(tokens: &[Token], start: usize) -> Option<usize> {

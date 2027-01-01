@@ -59,13 +59,18 @@ pub enum MacroRepetitionOperator {
     ZeroOrOne,
 }
 
+/// A fixed token in a matcher, with spelling independent of its definition source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroMatcherToken {
+    kind: TokenKind,
+    text: String,
+    definition_bounds: Range<usize>,
+}
+
 /// One token-tree element in a matcher.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MacroMatcherElement {
-    Token {
-        kind: TokenKind,
-        bounds: Range<usize>,
-    },
+    Token(MacroMatcherToken),
     Group {
         delimiter: Delimiter,
         bounds: Range<usize>,
@@ -318,8 +323,8 @@ impl MacroTranscriberToken {
 impl MacroMatcherElement {
     pub fn bounds(&self) -> Range<usize> {
         match self {
-            Self::Token { bounds, .. }
-            | Self::Group { bounds, .. }
+            Self::Token(token) => token.definition_bounds(),
+            Self::Group { bounds, .. }
             | Self::Metavariable { bounds, .. }
             | Self::Repetition { bounds, .. } => bounds.clone(),
         }
@@ -341,6 +346,28 @@ impl MacroMatcherElement {
             Self::Metavariable { name, fragment, .. } => Some((name, *fragment)),
             _ => None,
         }
+    }
+}
+
+impl MacroMatcherToken {
+    pub fn new(kind: TokenKind, text: String, definition_bounds: Range<usize>) -> Self {
+        Self {
+            kind,
+            text,
+            definition_bounds,
+        }
+    }
+
+    pub fn kind(&self) -> &TokenKind {
+        &self.kind
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn definition_bounds(&self) -> Range<usize> {
+        self.definition_bounds.clone()
     }
 }
 

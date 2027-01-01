@@ -9,7 +9,7 @@ use crate::{
     ast::{
         MacroCapture, MacroCaptureCoverage, MacroCaptureOccurrence, MacroDefinitionArm,
         MacroDefinitionState, MacroFragmentSpecifier, MacroMatcherElement, MacroMatcherOutcome,
-        MacroRepetitionOperator, MacroTokenTree,
+        MacroMatcherToken, MacroRepetitionOperator, MacroTokenTree,
     },
     Delimiter, RustEdition, SourceFile, Token, TokenKind,
 };
@@ -86,12 +86,13 @@ pub(super) struct LocalMatcher;
 
 impl LocalMatcher {
     pub(super) fn parse(
+        source: &SourceFile,
         tokens: &[Token],
         start: usize,
         end: usize,
         edition: Option<RustEdition>,
     ) -> ParsedMatcher {
-        MatcherDefinitionParser::parse(tokens, start, end, edition)
+        MatcherDefinitionParser::parse(source, tokens, start, end, edition)
     }
 
     pub(super) fn match_arms(invocation: MatcherInvocation<'_>) -> MacroMatcherOutcome {
@@ -172,7 +173,7 @@ impl LocalMatcher {
                 | MacroMatcherElement::Repetition { elements, .. } => {
                     Self::ensure_capture_entries(elements, captures);
                 }
-                MacroMatcherElement::Token { .. } => {}
+                MacroMatcherElement::Token(_) => {}
             }
         }
     }
@@ -219,11 +220,11 @@ impl LocalMatcher {
             }
             state.budget.remaining -= 1;
             match element {
-                MacroMatcherElement::Token { kind, bounds } => {
+                MacroMatcherElement::Token(expected) => {
                     let Some(token) = trees.get(input_index) else {
                         return SequenceResult::Mismatch;
                     };
-                    if !Self::token_matches(kind, bounds, token, state.input.source()) {
+                    if !Self::token_matches(expected, token, state.input.source()) {
                         return SequenceResult::Mismatch;
                     }
                     input_index += 1;
@@ -661,13 +662,9 @@ impl LocalMatcher {
     ) -> bool {
         let tree = trees.get(input_index);
         match (tree, element) {
-            (
-                Some(tree),
-                MacroMatcherElement::Token {
-                    kind: expected,
-                    bounds,
-                },
-            ) => Self::token_matches(expected, bounds, tree, source),
+            (Some(tree), MacroMatcherElement::Token(expected)) => {
+                Self::token_matches(expected, tree, source)
+            }
             (
                 Some(MacroTokenTree::Group { delimiter, .. }),
                 MacroMatcherElement::Group {
@@ -697,17 +694,14 @@ impl LocalMatcher {
     }
 
     fn token_matches(
-        expected_kind: &TokenKind,
-        expected_bounds: &Range<usize>,
+        expected: &MacroMatcherToken,
         tree: &MacroTokenTree,
         source: &SourceFile,
     ) -> bool {
-        if tree.kind() != Some(expected_kind) {
+        if tree.kind() != Some(expected.kind()) {
             return false;
         }
-        let expected_text = source.slice(expected_bounds.start, expected_bounds.end);
         let actual_bounds = tree.bounds();
-        expected_text.is_some()
-            && expected_text == source.slice(actual_bounds.start, actual_bounds.end)
+        Some(expected.text()) == source.slice(actual_bounds.start, actual_bounds.end)
     }
 }

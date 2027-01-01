@@ -180,6 +180,146 @@ fn binary_targets_resolve_macros_through_the_implicit_library_edge() {
 }
 
 #[test]
+fn integration_target_matches_workspace_macro_tokens_from_provider_source() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nbase = { path = \"../base\" }\n\n[[test]]\nname = \"macro_consumer\"\npath = \"tests/macro_consumer.rs\"\n",
+    );
+    fixture.write("app/src/lib.rs", "pub fn app() {}\n");
+    fixture.write(
+        "app/tests/macro_consumer.rs",
+        &format!(
+            "//{}\n\
+             fn calls() {{\n\
+                 base::build_values![in {{ let allocator = make_allocator(); allocator }}; if ready() {{ return; }} else {{ fetch_value()? }}; count()?];\n\
+                 base::build_values![in make_allocator(); item(1)?, item(2)];\n\
+                 base::build_values![in make_allocator(); item(1), item(1)];\n\
+                 base::build_values![in make_allocator(); item(1), item(2),];\n\
+                 base::build_values![in {{}};];\n\
+                 base::build_values![in make_allocator(); if ready() {{ return; }} else {{ item(3) }}];\n\
+                 base::build_values![in make_allocator(); item(4); count()?];\n\
+             }}\n",
+            "c".repeat(4_096)
+        ),
+    );
+    fixture.write(
+        "base/Cargo.toml",
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "base/src/lib.rs",
+        &format!(
+            "//{}\n\
+             #[macro_export]\n\
+             macro_rules! build_values {{\n\
+                 (in $allocator:expr; $value:expr; $count:expr) => {{}};\n\
+                 (in $allocator:expr; $($item:expr),+ $(,)?) => {{}};\n\
+                 (in $allocator:expr;) => {{}};\
+             }}\n",
+            "p".repeat(2_048)
+        ),
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, false))
+            .with_workspace(true)
+            .with_all_targets(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select provider and consumer targets");
+    let plan = project.compilation_plan();
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("consumer package");
+    let base = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "base")
+        .expect("provider package");
+    let provider_unit = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == base.id()
+                && unit.target_kind().iter().any(|kind| kind == "lib")
+                && !unit.cfg_test()
+        })
+        .expect("provider library unit");
+    let consumer_unit = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == app.id()
+                && unit.target_name() == "macro_consumer"
+                && unit.target_kind().iter().any(|kind| kind == "test")
+        })
+        .expect("consumer integration test unit");
+    assert!(plan.dependency_edges().iter().any(|edge| {
+        edge.from() == consumer_unit.id()
+            && edge.dependency_key() == "base"
+            && edge.to() == Some(provider_unit.id())
+    }));
+
+    let provider = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(base)
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(provider_unit.id().as_str()),
+    )
+    .expect("analyze macro provider");
+    let consumer = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(app)
+            .with_workspace_macro_catalog(provider.workspace_macro_catalog())
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(consumer_unit.id().as_str()),
+    )
+    .expect("analyze macro consumer");
+    let invocations = consumer
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .filter_map(|node| node.macro_invocation())
+        .collect::<Vec<_>>();
+
+    assert_eq!(invocations.len(), 7);
+    for (invocation, expected_arm) in invocations.iter().zip([0, 1, 1, 1, 2, 1, 0]) {
+        assert!(
+            matches!(
+                invocation.input().status(),
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
+                    arm_index,
+                    ..
+                }) if *arm_index == expected_arm
+            ),
+            "expected arm {expected_arm}, got {:?}",
+            invocation.input().status()
+        );
+    }
+    assert!(
+        consumer.status().is_complete(),
+        "{:?}",
+        consumer.diagnostics()
+    );
+    assert!(!consumer.diagnostics().iter().any(|diagnostic| matches!(
+        diagnostic.kind(),
+        DiagnosticKind::Analysis(
+            AnalysisIssueKind::MacroMatcherNoArm | AnalysisIssueKind::MacroMatcherLimited
+        )
+    )));
+}
+
+#[test]
 fn inactive_provider_nodes_do_not_invalidate_workspace_macro_coverage() {
     let fixture = Fixture::new();
     fixture.write(

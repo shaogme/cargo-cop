@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::{
     ast::{
         ExpressionBlockKind, ExpressionSyntaxKind, MacroCaptureCoverage, MacroFragmentSpecifier,
-        MacroMatcherElement, MacroTokenTree,
+        MacroMatcherElement, MacroMatcherToken, MacroTokenTree,
     },
     parser::{
         attributes::AttributeParser,
@@ -50,18 +50,15 @@ pub(super) struct MacroFragmentParser;
 
 impl MacroFragmentParser {
     fn token_matches(
-        expected_kind: &TokenKind,
-        expected_bounds: &Range<usize>,
+        expected: &MacroMatcherToken,
         tree: &MacroTokenTree,
         source: &SourceFile,
     ) -> bool {
-        if tree.kind() != Some(expected_kind) {
+        if tree.kind() != Some(expected.kind()) {
             return false;
         }
-        let expected_text = source.slice(expected_bounds.start, expected_bounds.end);
         let actual_bounds = tree.bounds();
-        expected_text.is_some()
-            && expected_text == source.slice(actual_bounds.start, actual_bounds.end)
+        Some(expected.text()) == source.slice(actual_bounds.start, actual_bounds.end)
     }
 
     pub(super) fn ident_fragment_end(trees: &[MacroTokenTree], index: usize) -> Option<usize> {
@@ -160,13 +157,9 @@ impl MacroFragmentParser {
         source: &SourceFile,
     ) -> bool {
         match (tree, element) {
-            (
-                Some(tree),
-                MacroMatcherElement::Token {
-                    kind: expected,
-                    bounds,
-                },
-            ) => Self::token_matches(expected, bounds, tree, source),
+            (Some(tree), MacroMatcherElement::Token(expected)) => {
+                Self::token_matches(expected, tree, source)
+            }
             _ => false,
         }
     }

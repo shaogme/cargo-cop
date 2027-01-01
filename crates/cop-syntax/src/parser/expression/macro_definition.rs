@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(super) struct MacroDefinitionParseContext<'a> {
-    pub(super) source: Option<&'a SourceFile>,
+    pub(super) source: &'a SourceFile,
     pub(super) tokens: &'a [Token],
     pub(super) scope: Option<AstNodeId>,
     pub(super) edition: Option<RustEdition>,
@@ -27,6 +27,32 @@ enum TranscriberParseError {
 }
 
 impl MacroDefinitionParser {
+    pub(super) fn definition_end(
+        tokens: &[Token],
+        name_index: usize,
+        body_index: usize,
+    ) -> Option<usize> {
+        tokens.get(name_index)?.kind().identifier()?;
+        let Some(TokenKind::OpenDelimiter(_)) = tokens.get(body_index).map(Token::kind) else {
+            return Some(if body_index < tokens.len() {
+                tokens.len()
+            } else {
+                name_index + 1
+            });
+        };
+        let Some(body_close) = Recovery::matching_delimiter(tokens, body_index) else {
+            return Some(tokens.len());
+        };
+        let mut next_index = body_close + 1;
+        if tokens
+            .get(next_index)
+            .is_some_and(|token| Recovery::is_punctuation(token, ";"))
+        {
+            next_index += 1;
+        }
+        Some(next_index)
+    }
+
     pub(super) fn parse(
         context: MacroDefinitionParseContext<'_>,
         start: usize,
@@ -91,7 +117,7 @@ impl MacroDefinitionParser {
 
     fn parse_arms(
         tokens: &[Token],
-        source: Option<&SourceFile>,
+        source: &SourceFile,
         body_open: usize,
         body_close: usize,
         edition: Option<RustEdition>,
@@ -157,7 +183,7 @@ impl MacroDefinitionParser {
             } else if next_index < body_close {
                 state = MacroDefinitionState::Invalid;
             }
-            let parsed = LocalMatcher::parse(tokens, arm_start + 1, matcher_close, edition);
+            let parsed = LocalMatcher::parse(source, tokens, arm_start + 1, matcher_close, edition);
             let (transcriber, transcriber_state) = match Self::parse_transcriber(
                 tokens,
                 source,
@@ -215,7 +241,7 @@ impl MacroDefinitionParser {
 
     fn parse_transcriber(
         tokens: &[Token],
-        source: Option<&SourceFile>,
+        source: &SourceFile,
         start: usize,
         end: usize,
     ) -> Result<Vec<MacroTranscriberElement>, TranscriberParseError> {
@@ -325,7 +351,7 @@ impl MacroDefinitionParser {
         Ok(elements)
     }
 
-    fn transcriber_token(source: Option<&SourceFile>, token: &Token) -> MacroTranscriberToken {
+    fn transcriber_token(source: &SourceFile, token: &Token) -> MacroTranscriberToken {
         let leading_start = token
             .leading_trivia()
             .first()
@@ -333,11 +359,11 @@ impl MacroDefinitionParser {
         MacroTranscriberToken::new(
             token.kind().clone(),
             source
-                .and_then(|source| source.slice(token.start(), token.end()))
+                .slice(token.start(), token.end())
                 .unwrap_or("")
                 .to_owned(),
             source
-                .and_then(|source| source.slice(leading_start, token.start()))
+                .slice(leading_start, token.start())
                 .unwrap_or("")
                 .to_owned(),
             token.start()..token.end(),
@@ -395,7 +421,7 @@ impl MacroDefinitionParser {
                 | MacroMatcherElement::Repetition { elements, .. } => {
                     Self::collect_matcher_captures(elements, captures);
                 }
-                MacroMatcherElement::Token { .. } => {}
+                MacroMatcherElement::Token(_) => {}
             }
         }
     }

@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ast::{MacroFragmentSpecifier, MacroMatcherElement, MacroRepetitionOperator},
+    ast::{
+        MacroFragmentSpecifier, MacroMatcherElement, MacroMatcherToken, MacroRepetitionOperator,
+    },
     recovery::Recovery,
-    Delimiter, RustEdition, Token, TokenKind,
+    Delimiter, RustEdition, SourceFile, Token, TokenKind,
 };
 
 const MATCH_NESTING_LIMIT: usize = 128;
@@ -33,17 +35,25 @@ struct FirstCandidates {
     nullable: bool,
 }
 
+#[derive(Clone, Copy)]
+struct MatcherDefinitionInput<'a> {
+    source: &'a SourceFile,
+    tokens: &'a [Token],
+}
+
 pub(super) struct MatcherDefinitionParser;
 
 impl MatcherDefinitionParser {
     pub(super) fn parse(
+        source: &SourceFile,
         tokens: &[Token],
         start: usize,
         end: usize,
         edition: Option<RustEdition>,
     ) -> ParsedMatcher {
         let mut status = MatcherParseStatus::Usable;
-        let elements = Self::parse_sequence(tokens, start, end, &mut status, 0);
+        let input = MatcherDefinitionInput { source, tokens };
+        let elements = Self::parse_sequence(input, start, end, &mut status, 0);
         if !Self::validate_bindings(&elements) || !Self::validate_follow_sets(&elements, edition) {
             status = MatcherParseStatus::Invalid;
         }
@@ -73,7 +83,7 @@ impl MatcherDefinitionParser {
                         return false;
                     }
                 }
-                MacroMatcherElement::Token { .. } => {}
+                MacroMatcherElement::Token(_) => {}
             }
         }
         true
@@ -134,7 +144,7 @@ impl MatcherDefinitionParser {
                         return false;
                     }
                 }
-                MacroMatcherElement::Token { .. } => {}
+                MacroMatcherElement::Token(_) => {}
             }
         }
         true
@@ -148,8 +158,8 @@ impl MatcherDefinitionParser {
             };
         };
         match first {
-            MacroMatcherElement::Token { kind, .. } => FirstCandidates {
-                tokens: vec![FollowCandidate::Token(kind.clone())],
+            MacroMatcherElement::Token(token) => FirstCandidates {
+                tokens: vec![FollowCandidate::Token(token.kind().clone())],
                 nullable: false,
             },
             MacroMatcherElement::Group { delimiter, .. } => FirstCandidates {
@@ -199,7 +209,7 @@ impl MatcherDefinitionParser {
 
     fn matcher_element_candidate(element: &MacroMatcherElement) -> Option<FollowCandidate> {
         match element {
-            MacroMatcherElement::Token { kind, .. } => Some(FollowCandidate::Token(kind.clone())),
+            MacroMatcherElement::Token(token) => Some(FollowCandidate::Token(token.kind().clone())),
             MacroMatcherElement::Group { delimiter, .. } => {
                 Some(FollowCandidate::Token(TokenKind::OpenDelimiter(*delimiter)))
             }
@@ -326,7 +336,7 @@ impl MatcherDefinitionParser {
     }
 
     fn parse_sequence(
-        tokens: &[Token],
+        input: MatcherDefinitionInput<'_>,
         start: usize,
         end: usize,
         status: &mut MatcherParseStatus,
@@ -339,12 +349,12 @@ impl MatcherDefinitionParser {
             return elements;
         }
         while index < end {
-            let Some(token) = tokens.get(index) else {
+            let Some(token) = input.tokens.get(index) else {
                 *status = MatcherParseStatus::Invalid;
                 break;
             };
             if Recovery::is_punctuation(token, "$") {
-                if let Some(parsed) = Self::parse_dollar(tokens, index, end, status, depth + 1) {
+                if let Some(parsed) = Self::parse_dollar(input, index, end, status, depth + 1) {
                     elements.push(parsed.0);
                     index = parsed.1;
                 } else {
@@ -354,20 +364,20 @@ impl MatcherDefinitionParser {
                 continue;
             }
             if let TokenKind::OpenDelimiter(delimiter) = token.kind() {
-                let Some(close) = Recovery::matching_delimiter(tokens, index).filter(|i| *i < end)
+                let Some(close) =
+                    Recovery::matching_delimiter(input.tokens, index).filter(|i| *i < end)
                 else {
                     *status = MatcherParseStatus::Invalid;
-                    elements.push(MacroMatcherElement::Token {
-                        kind: token.kind().clone(),
-                        bounds: token.start()..token.end(),
-                    });
+                    if let Some(element) = Self::token_element(input.source, token) {
+                        elements.push(element);
+                    }
                     index += 1;
                     continue;
                 };
-                let nested = Self::parse_sequence(tokens, index + 1, close, status, depth + 1);
+                let nested = Self::parse_sequence(input, index + 1, close, status, depth + 1);
                 elements.push(MacroMatcherElement::Group {
                     delimiter: *delimiter,
-                    bounds: token.start()..tokens[close].end(),
+                    bounds: token.start()..input.tokens[close].end(),
                     elements: nested,
                 });
                 index = close + 1;
@@ -376,31 +386,33 @@ impl MatcherDefinitionParser {
             if matches!(token.kind(), TokenKind::CloseDelimiter(_)) {
                 *status = MatcherParseStatus::Invalid;
             }
-            elements.push(MacroMatcherElement::Token {
-                kind: token.kind().clone(),
-                bounds: token.start()..token.end(),
-            });
+            if let Some(element) = Self::token_element(input.source, token) {
+                elements.push(element);
+            } else {
+                *status = MatcherParseStatus::Invalid;
+            }
             index += 1;
         }
         elements
     }
 
     fn parse_dollar(
-        tokens: &[Token],
+        input: MatcherDefinitionInput<'_>,
         start: usize,
         end: usize,
         status: &mut MatcherParseStatus,
         depth: usize,
     ) -> Option<(MacroMatcherElement, usize)> {
         let next = start + 1;
-        match tokens.get(next)?.kind() {
+        match input.tokens.get(next)?.kind() {
             TokenKind::OpenDelimiter(Delimiter::Parenthesis) => {
-                let close = Recovery::matching_delimiter(tokens, next).filter(|i| *i < end)?;
+                let close =
+                    Recovery::matching_delimiter(input.tokens, next).filter(|i| *i < end)?;
                 let mut operator_index = close + 1;
                 let mut separator = None;
-                if !matches!(tokens.get(operator_index).map(Token::kind), Some(TokenKind::Punctuation(value)) if matches!(value.as_str(), "*" | "+" | "?"))
+                if !matches!(input.tokens.get(operator_index).map(Token::kind), Some(TokenKind::Punctuation(value)) if matches!(value.as_str(), "*" | "+" | "?"))
                 {
-                    let separator_token = tokens.get(operator_index)?;
+                    let separator_token = input.tokens.get(operator_index)?;
                     if matches!(
                         separator_token.kind(),
                         TokenKind::OpenDelimiter(_) | TokenKind::CloseDelimiter(_)
@@ -409,13 +421,13 @@ impl MatcherDefinitionParser {
                     {
                         return None;
                     }
-                    separator = Some(Box::new(MacroMatcherElement::Token {
-                        kind: separator_token.kind().clone(),
-                        bounds: separator_token.start()..separator_token.end(),
-                    }));
+                    separator = Some(Box::new(Self::token_element(
+                        input.source,
+                        separator_token,
+                    )?));
                     operator_index += 1;
                 }
-                let operator_token = tokens.get(operator_index)?;
+                let operator_token = input.tokens.get(operator_index)?;
                 let operator = match operator_token.kind() {
                     TokenKind::Punctuation(value) if value == "*" => {
                         MacroRepetitionOperator::ZeroOrMore
@@ -431,13 +443,13 @@ impl MatcherDefinitionParser {
                 if operator == MacroRepetitionOperator::ZeroOrOne && separator.is_some() {
                     *status = MatcherParseStatus::Invalid;
                 }
-                let inner = Self::parse_sequence(tokens, next + 1, close, status, depth + 1);
+                let inner = Self::parse_sequence(input, next + 1, close, status, depth + 1);
                 if inner.is_empty() {
                     *status = MatcherParseStatus::Invalid;
                 }
                 Some((
                     MacroMatcherElement::Repetition {
-                        bounds: tokens[start].start()..operator_token.end(),
+                        bounds: input.tokens[start].start()..operator_token.end(),
                         elements: inner,
                         separator,
                         operator,
@@ -446,11 +458,11 @@ impl MatcherDefinitionParser {
                 ))
             }
             TokenKind::Identifier(name) | TokenKind::WeakKeyword(name) if name != "crate" => {
-                let colon = tokens.get(start + 2)?;
+                let colon = input.tokens.get(start + 2)?;
                 if !Recovery::is_punctuation(colon, ":") {
                     return None;
                 }
-                let fragment_token = tokens.get(start + 3)?;
+                let fragment_token = input.tokens.get(start + 3)?;
                 let fragment_name = fragment_token.kind().identifier()?;
                 let fragment = Self::fragment_specifier(fragment_name)?;
                 if !Self::capture_supported(fragment) {
@@ -460,13 +472,22 @@ impl MatcherDefinitionParser {
                     MacroMatcherElement::Metavariable {
                         name: name.clone(),
                         fragment,
-                        bounds: tokens[start].start()..fragment_token.end(),
+                        bounds: input.tokens[start].start()..fragment_token.end(),
                     },
                     start + 4,
                 ))
             }
             _ => None,
         }
+    }
+
+    fn token_element(source: &SourceFile, token: &Token) -> Option<MacroMatcherElement> {
+        let text = source.slice(token.start(), token.end())?.to_owned();
+        Some(MacroMatcherElement::Token(MacroMatcherToken::new(
+            token.kind().clone(),
+            text,
+            token.start()..token.end(),
+        )))
     }
 
     fn fragment_specifier(name: &str) -> Option<MacroFragmentSpecifier> {
