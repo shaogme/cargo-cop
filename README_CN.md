@@ -6,7 +6,7 @@
 
 `cargo-cop` 是一个 Rust 源码静态检查工具。它会按照仓库规范检查选定的 Cargo package 和 target，覆盖模块布局、可见性、声明顺序、导入组织及源码结构等方面。
 
-项目提供 28 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
+项目提供 29 条可配置规则、人类可读和 JSON 报告，以及英文和简体中文规则说明与诊断信息。既可以直接运行 `cargo-cop`，也可以使用 Cargo 子命令 `cargo cop`。
 
 ## 检查内容
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.36
+      version: 0.3.37
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.36
+      version: 0.3.37
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -179,6 +179,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `item_trivia_order` | 源码作用域起点到首个直接 item，以及相邻直接 item 之间，分隔内容按空行、注释、当前 item 的外层属性排列；适用于模块、关联项、foreign item 和源码 block 作用域。作用域 inner attribute 和 inner doc comment 不属于分隔事件，outer doc comment 仍按注释处理。 |
 | `child_module_visibility` | 子模块默认私有；仅含嵌套模块、私有、`pub` 或 `pub(crate)` `use` 导入、`macro_rules!` 定义、类型别名、结构体、枚举、trait、union、常量或静态变量时，才可使用 `pub` 或 `pub(crate)`。 |
 | `no_parent_path_attribute` | 外部模块的 `#[path]` 属性不能包含 `..` 路径分量，包括嵌套在 `cfg_attr` 中的路径属性。 |
+| `no_path_attribute_in_src` | package 的 `src/` 目录树源码不能使用 `#[path]`；`tests/` 和 `benches/` 目录树不受此规则影响，包括使用 `--all-targets` 扫描时。 |
 | `no_parent_private_dependency` | 子模块不能通过显式 `super::` 或 `crate::` 路径访问祖先模块的私有 item。 |
 | `child_module_line_count` | 每个外部子模块文件最多 800 行有效代码；没有直接外部子模块的文件还须至少有 70 行。空行、注释和 `#[cfg(test)]` 代码不计入。 |
 | `impl_locality` | 固有 impl 只能面向同一源文件中定义的仓库类型。这包括函数、闭包或嵌套 block 内声明的局部 struct、enum、union，以及最终指向这些类型的别名；其他文件中的类型、外部类型和基本类型都会报告诊断。 |
@@ -249,7 +250,7 @@ Workspace 将命令行应用与分析流程分层：
 | `cop-cfg` | 共享 `cfg` 表达式解析、规范化和三态求值。 |
 | `cop-syntax` | 自有 Rust 词法分析器、语法树、解析器和解析覆盖状态。 |
 | `cop-analysis` | `cfg` 求值、模块图发现、不可变定义/引用事实、路径解析、API 依赖和 impl 所有者索引、分析状态。 |
-| `cop-rules` | 27 条源码规范规则和 1 条 Cargo manifest 规则。 |
+| `cop-rules` | 28 条源码规范规则和 1 条 Cargo manifest 规则。 |
 | `cop-model` | 共享规则 ID、诊断、源码位置和扫描状态类型。 |
 | `cop-report` | 诊断稳定排序、人类可读和 JSON 渲染。 |
 | `cop-i18n` | 英文和简体中文消息。 |

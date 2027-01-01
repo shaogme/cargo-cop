@@ -16,6 +16,7 @@ pub enum RuleId {
     ItemTriviaOrder,
     ChildModuleVisibility,
     NoParentPathAttribute,
+    NoPathAttributeInSrc,
     NoParentPrivateDependency,
     ChildModuleLineCount,
     ImplLocality,
@@ -105,13 +106,14 @@ pub struct Diagnostic {
 }
 
 impl RuleId {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::ModuleFileLayout,
         Self::NoLintRelaxation,
         Self::ItemSpacing,
         Self::ItemTriviaOrder,
         Self::ChildModuleVisibility,
         Self::NoParentPathAttribute,
+        Self::NoPathAttributeInSrc,
         Self::NoParentPrivateDependency,
         Self::ChildModuleLineCount,
         Self::ImplLocality,
@@ -144,6 +146,7 @@ impl RuleId {
             Self::ItemTriviaOrder => "item_trivia_order",
             Self::ChildModuleVisibility => "child_module_visibility",
             Self::NoParentPathAttribute => "no_parent_path_attribute",
+            Self::NoPathAttributeInSrc => "no_path_attribute_in_src",
             Self::NoParentPrivateDependency => "no_parent_private_dependency",
             Self::ChildModuleLineCount => "child_module_line_count",
             Self::ImplLocality => "impl_locality",

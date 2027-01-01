@@ -1,7 +1,8 @@
 use cop_i18n::{t, PluralCount, RenderError};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    ffi::OsStr,
+    path::{Component, Path, PathBuf},
 };
 
 use crate::support::{RuleDiagnosticAdapter, RuleReport, SyntaxSupport};
@@ -82,6 +83,19 @@ fn has_parent_component(path: &str) -> bool {
     path.split(['/', '\\']).any(|component| component == "..")
 }
 
+fn is_package_src_file(module: &ModuleNode) -> bool {
+    let Some(package_root) = module.package_manifest_path().parent() else {
+        return false;
+    };
+    let Ok(relative_path) = module.file_path().strip_prefix(package_root) else {
+        return false;
+    };
+    matches!(
+        relative_path.components().next(),
+        Some(Component::Normal(component)) if component == OsStr::new("src")
+    )
+}
+
 fn merge_condition(parent: Option<&str>, local: Option<&str>) -> Option<String> {
     match (parent, local) {
         (None, None) => None,
@@ -146,6 +160,7 @@ impl ModuleRuleSet {
         let adapter = RuleDiagnosticAdapter::new(configuration);
         for module in snapshot.modules() {
             Self::no_parent_path_attribute(snapshot, module, diagnostics, &adapter)?;
+            Self::no_path_attribute_in_src(snapshot, module, diagnostics, &adapter)?;
             if module.is_order_only() {
                 continue;
             }
@@ -235,6 +250,42 @@ impl ModuleRuleSet {
         adapter: &RuleDiagnosticAdapter<'_>,
     ) -> Result<(), RenderError> {
         check_parent_path_attributes(snapshot, module, diagnostics, adapter)
+    }
+
+    fn no_path_attribute_in_src(
+        snapshot: &AnalysisSnapshot,
+        module: &ModuleNode,
+        diagnostics: &mut Vec<Diagnostic>,
+        adapter: &RuleDiagnosticAdapter<'_>,
+    ) -> Result<(), RenderError> {
+        let Some(scope) = snapshot
+            .facts()
+            .syntax_for_module(module)
+            .and_then(|syntax| syntax.root_scope())
+        else {
+            return Ok(());
+        };
+        if !is_package_src_file(module) {
+            return Ok(());
+        }
+        for item in scope.items() {
+            for path_attribute in item.path_attributes() {
+                adapter.push_even_if_cfg_disabled(
+                    module,
+                    diagnostics,
+                    RuleReport::new(
+                        RuleId::NoPathAttributeInSrc,
+                        t!("rule.no_path_attribute_in_src")?,
+                        Some(path_attribute.bounds()),
+                    )
+                    .with_cfg_condition(merge_condition(
+                        item.condition(),
+                        path_attribute.condition(),
+                    )),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn child_module_visibility(

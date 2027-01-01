@@ -21,18 +21,6 @@ If you encounter latent logical flaws, security vulnerabilities, performance bot
 * Use comments exclusively to explain complex business intent, edge-case handling, or critical algorithmic decisions.
 * **Never use comments as work logs, technical draft spaces, refactoring memos, or PR change records**.
 
-```rust
-// Bad: Redundant description, or mixed with refactoring/history notes
-// Define a counter variable
-let mut count = 0;
-// [Refactoring Step 2]: Temporarily retained because the old logic caused memory leaks; replace with Arc later.
-
-// Good: Clearly explains business rationale and engineering trade-offs
-// Use exponential backoff retry to prevent upstream service cascading failures
-let delay = base_delay * 2u32.pow(attempts);
-
-```
-
 ---
 
 ## 2. Code Style
@@ -45,45 +33,9 @@ let delay = base_delay * 2u32.pow(attempts);
 * If `foo` defines child modules, create a matching directory named `foo/`, and place submodule files inside `foo/`.
 * The parent module's implementation logic remains in `foo.rs`; never use `foo/mod.rs`.
 
-```text
-# Bad (Legacy Rust 2015 layout)
-src/
-├── main.rs
-└── foo/
-    ├── mod.rs
-    └── sub.rs
-
-# Good (Idiomatic Rust 2018+ layout)
-src/
-├── main.rs
-├── foo.rs
-└── foo/
-    └── sub.rs
-
-```
-
 ### 2.2 No Lint Bypassing (Zero-Tolerance Policy on Permissive Attributes)
 
 Never introduce global or scoped bypass attributes (such as `#[allow(...)]` or `#![allow(...)]`) to silence Clippy or rustc compiler warnings. **Fix the root cause through proper code design.**
-
-```rust
-// Bad: Suppressing warnings with allow
-#[allow(clippy::too_many_arguments)]
-fn process_order(id: u64, user: String, item: String, qty: u32, price: f64, addr: String) {}
-
-// Good: Refactoring data structures to eliminate excessive arguments
-struct OrderParams {
-    id: u64,
-    user: String,
-    item: String,
-    qty: u32,
-    price: f64,
-    addr: String,
-}
-
-fn process_order(params: OrderParams) {}
-
-```
 
 ### 2.3 Blank Line Isolation for Top-Level and Sibling Definitions
 
@@ -91,53 +43,9 @@ Within the same immediate scope, the blank-line spacing check compares adjacent 
 
 **Exceptions:** Two consecutive constants, two consecutive `static` items, or two consecutive type aliases of the same AST kind may have zero or one blank line between them. `const fn` declarations are functions, not constants, so they require exactly one blank line next to every checked kind, including another function. All other checked pairs require exactly one blank line. These rules apply in both directions; for example, both `struct` followed by `impl` and `impl` followed by `struct` require one blank line. Items outside the listed kinds remain structural boundaries: comparisons do not skip over them to reach a later checked item. Pairs whose `cfg` conditions are provably mutually exclusive are not compared.
 
-```rust
-const FIRST: u8 = 1;
-const SECOND: u8 = 2;
-
-static FIRST_STATIC: u8 = 1;
-static SECOND_STATIC: u8 = 2;
-
-type FirstAlias = u8;
-type SecondAlias = u8;
-
-struct User {
-    id: u64,
-}
-
-struct Role {
-    name: String,
-}
-
-fn get_user() -> User {
-    User { id: 1 }
-}
-
-```
-
 ### 2.4 Item Trivia Order
 
 At the start of a source scope through the first direct item's header, and between adjacent direct items, separator content must follow this order: blank lines, comments, then the current item's outer attributes immediately before its header. The scope-start region is checked even when the scope contains only one item. For brace-delimited scopes, this region starts just after the opening brace. Any category may be omitted or repeated. This applies to module scopes, trait and impl associated items, foreign items, and source block scopes. A non-item node or parse boundary stops the region; checks must not cross it. Scope inner attributes, inner doc comments, and attributes nested inside another attribute are not separator events. Outer doc comments remain ordinary comment events.
-
-Valid ordering:
-
-```rust
-fn first() {}
-
-// Comment for the next item.
-#[cfg(feature = "extra")]
-fn second() {}
-```
-
-Invalid ordering: a blank line follows the comment.
-
-```rust
-fn first() {}
-// Comment for the next item.
-
-#[cfg(feature = "extra")]
-fn second() {}
-```
 
 ---
 
@@ -150,33 +58,6 @@ fn second() {}
 * Sibling submodules may import one another (`use crate::parent::sibling;`).
 * **Submodules must never depend backward on private implementations of parent modules**: Do not use `super::*` or absolute crate paths inside a submodule to read unexposed internal details from the parent module. Supply all required context and state explicitly downward via function arguments. Glob imports are diagnosed separately; explicit `super::` and `crate::` paths that resolve to private ancestor items are also reported.
 * The static rule reports supported non-glob references rooted at `super::` or `crate::` when they resolve to a private item declared in an ancestor module and the reference and declaration `cfg` conditions may coexist.
-
-```rust
-// ===== Parent Module (parent.rs) =====
-
-// Bad: Exposing a submodule containing executable implementations
-pub mod child;
-
-// Good: Default private submodule
-mod child;
-
-// Good: A submodule containing purely declarative definitions may be public
-pub mod declarations {
-    pub struct Record;
-}
-
-```
-
-```rust
-// ===== Submodule (parent/child.rs) =====
-
-// Bad: Reverse reference to private parent context
-use super::ParentContext;
-
-// Good: Depend only on siblings or public abstractions; pass state via arguments
-use crate::sibling::SiblingService;
-
-```
 
 ### 3.2 Submodule Line Count Bounds
 
@@ -191,27 +72,6 @@ Keep inherent implementations with their nominal repository type: the target str
 
 Trait impls are checked separately; do not apply the inherent-impl restriction to them. A trait impl must be placed with its repository-owned anchor in the same analysis context and module namespace. For external traits, the resolver follows orphan-rule order through `Self` and trait type parameters; recognized fundamental wrappers can expose type parameters, while ordinary wrappers such as `Vec` do not. A local trait can anchor an impl with an external target, subject to the direct private inline `Sealed` exception documented in `README_CN.md`. Unknown or unsupported ownership may produce an analysis warning; structural `Self` targets are skipped.
 
-```rust
-// ===== Current Module (service.rs) =====
-
-// Bad: Implementing methods on external or parent types across module boundaries
-impl super::ParentState {
-    fn update(&mut self) {}
-}
-
-impl crate::other::ExternalType {
-    fn handle(&self) {}
-}
-
-// Good: Only write implementations for types declared in the current module
-struct LocalService;
-
-impl LocalService {
-    fn update(&mut self) {}
-}
-
-```
-
 ### 3.4 Field Encapsulation and Function Visibility
 
 * **Fields on Types with Behavior**: Module-level and block-level structs, enums, and unions must keep all fields private whenever the type has an inherent or trait `impl`. An `impl` that targets the type through an alias also counts.
@@ -221,48 +81,6 @@ impl LocalService {
 
 * **Standalone Function Visibility**: Independent functions in non-root modules must remain private. The implementation flags any non-private visibility, including `pub`, `pub(crate)`, and restricted visibility such as `pub(super)`. Expose functional capabilities via associated functions or methods attached to a type instead. Functions in the crate root are outside this rule.
 
-```rust
-// ===== Inside Submodule (child.rs) =====
-
-// Bad: Struct with an impl block exposes public fields
-pub struct Worker {
-    pub task_id: u64,
-}
-
-impl Worker {
-    pub fn new(task_id: u64) -> Self {
-        Self { task_id }
-    }
-}
-
-// Bad: Standalone public function exposed from a submodule
-pub fn calculate_hash(data: &[u8]) -> u64 {
-    // ...
-}
-
-// Good: Pure DTO without any impl blocks exposes fields directly
-pub struct DataDto {
-    pub id: u64,
-    pub name: String,
-}
-
-// Good: Struct with domain logic keeps fields private and exposes accessor methods
-pub struct Worker {
-    task_id: u64,
-}
-
-impl Worker {
-    pub fn new(task_id: u64) -> Self {
-        Self { task_id }
-    }
-
-    pub fn task_id(&self) -> u64 {
-        self.task_id
-    }
-}
-
-```
-
 ### 3.5 Declaration Before Use
 
 Within one source file, module namespace, and analysis context, module-scope declarations of structs, enums, unions, type aliases, traits, constants, and statics must appear before supported path, call, and non-glob use references that resolve to them. A reference is checked only when its `cfg` condition may coexist with the declaration's condition. The rule does not require every Rust item, including functions or block-local declarations, to appear before use.
@@ -271,49 +89,11 @@ Forward type references in struct, enum, and union fields or payloads, type alia
 
 This exception does not use constant expressions, ordinary expressions, function or method bodies, top-level function signatures, `use` items, or struct expressions as dependency edges. A self-reference does not exempt any other reference from its declaration. The exception does not determine whether recursive layouts or type alias cycles are legal Rust.
 
-```rust
-// Bad: Referenced in a function/variable before being declared
-fn process_payload(payload: RequestPayload) {
-    let _timeout = DEFAULT_TIMEOUT_MS;
-    // ...
-}
+### 3.6 Path Attribute Restrictions
 
-const DEFAULT_TIMEOUT_MS: u64 = 5000;
+In external module declarations (i.e., `mod name;` ending with a semicolon), a `#[path]` string literal, decoded per Rust string literal rules, must not contain a `..` parent-directory component. Both `/` and `\` are path separators. Names such as `foo..rs` or `.../child.rs` are not parent-directory components. This constraint also applies to nested `path` attributes inside `cfg_attr`, even when their configuration is inactive, and does not apply to inline modules.
 
-struct RequestPayload {
-    data: String,
-}
-
-// Good: All types and constants are declared before being used
-const DEFAULT_TIMEOUT_MS: u64 = 5000;
-
-struct RequestPayload {
-    data: String,
-}
-
-fn process_payload(payload: RequestPayload) {
-    let _timeout = DEFAULT_TIMEOUT_MS;
-    // ...
-}
-
-```
-
-### 3.6 External Module Paths Must Not Traverse Parent Directories
-
-In external module declarations (i.e., `mod name;` ending with a semicolon), the `#[path]` string literal, once decoded per Rust string literal rules, must not contain a `..` parent-directory component. Both `/` and `\` are treated as path separators. Names such as `foo..rs` or `.../child.rs` are not considered parent-directory components. Even if a path resolves inside the base directory after canonicalization, the explicit presence of a `..` component is strictly prohibited.
-
-This constraint also applies to nested `path` attributes inside `cfg_attr`, regardless of whether the target configuration, target platform, or feature flag is active. It does not apply to inline modules (defined with braces: `mod name { ... }`).
-
-```rust
-// Bad: The path contains a parent-directory component
-#[path = "../shared.rs"]
-mod shared;
-
-// Good: The path resolves strictly within the current directory
-#[path = "shared.rs"]
-mod shared;
-
-```
+Source files anywhere under a package's `src/` directory must not contain `#[path]` attributes. This includes direct attributes, attributes injected by `cfg_attr` at any nesting depth, and attributes on inline modules. Attribute contents and whether an enclosing item is disabled by `cfg` do not change this restriction. Determine the source directory relative to the package manifest's parent and compare path components, so `src_extra/` is outside the restriction. Files under `tests/` and `benches/` are exempt from this restriction, even with `--all-targets`. The two constraints are independent; a path containing `..` in `src/` can violate both.
 
 ### 3.7 Avoid Unnecessary Crate Visibility
 
@@ -321,59 +101,11 @@ Give an item or associated item `pub(crate)` only if it is referenced from outsi
 
 This rule applies only to named declarations whose visibility is exactly `pub(crate)`: module declarations (`mod`); `extern crate` names and individual `use` aliases; structs, enums, unions, type aliases, traits, functions, constants, and statics; foreign functions and statics; and associated functions, type aliases, constants, or statics in traits and `impl` blocks. It does not report `pub`, `pub(super)`, or other `pub(in path)` visibility, struct fields, enum variants, or glob imports themselves.
 
-```rust
-// Bad: Both items are used only within their private module.
-mod parser {
-    pub(crate) struct State;
-    pub(crate) fn reset() {}
-
-    fn parse() {
-        let _ = State;
-        reset();
-    }
-}
-
-// Good: A sibling module uses State, so it needs crate visibility.
-mod parser {
-    pub(crate) struct State;
-}
-
-mod driver {
-    use crate::parser::State;
-
-    fn run(_: State) {}
-}
-```
-
 When a crate-visible API declaration must remain accessible, types and other items referenced by its signature may also need `pub(crate)`. Do not reduce visibility based on an incomplete view: unresolved syntax or macro invocations can hide references, so retain visibility when usage cannot be determined reliably.
 
 ### 3.8 Explicit Path-Restricted Visibility Is Forbidden
 
 Never use explicit `pub(in path)` visibility on items, `use` imports, foreign items, fields, or associated declarations. Choose private visibility, `pub`, `pub(crate)`, `pub(super)`, or `pub(self)` according to the intended access boundary. If these forms cannot express the required boundary, restructure the module or API.
-
-```rust
-// Bad: Explicit path-restricted visibility
-mod service {
-    pub(in crate::service) struct Request;
-
-    pub(in crate::service) use crate::model::Record;
-
-    pub struct Response {
-        pub(in crate::service) status: u16,
-    }
-}
-
-// Good: Use supported visibility forms
-mod service {
-    pub(crate) struct Request;
-
-    pub(super) use crate::model::Record;
-
-    pub struct Response {
-        pub(self) status: u16,
-    }
-}
-```
 
 ---
 
@@ -385,37 +117,6 @@ mod service {
 * **Closure Parameter Ceiling**: Closures **must not take more than 5 parameters**.
 * **Tuple Capacity Ceiling**: Tuple types and tuple expressions may contain at most 2 elements. Combinations of 3 or more related values should be packaged into a named struct with distinct, semantic field names.
 
-```rust
-// Bad: Function exceeds 5 parameters
-fn query_logs(app: &str, level: u8, start: u64, end: u64, limit: usize, offset: usize) {}
-
-// Good: Parameters consolidated into a dedicated struct
-struct LogFilter<'a> {
-    app: &'a str,
-    level: u8,
-    start: u64,
-    end: u64,
-    limit: usize,
-    offset: usize,
-}
-
-fn query_logs(filter: LogFilter) {}
-
-// Bad: Tuple with more than 2 members
-type Point3D = (f64, f64, f64);
-
-// Good: Use a named struct for multi-element data
-struct Point3D {
-    x: f64,
-    y: f64,
-    z: f64,
-}
-
-// Good: Simple 2-element tuples (e.g., key-value pairs) are permitted
-type KeyValue = (String, Vec<u8>);
-
-```
-
 ---
 
 ## 5. Import & Use Directives
@@ -424,94 +125,19 @@ type KeyValue = (String, Vec<u8>);
 
 The qualified-path check reports supported code references rooted at a crate available to the current Cargo target, or explicitly rooted at `crate::`, `self::`, or `super::`. It applies to paths in types and expressions as well as calls; `use` declarations themselves are excluded. Import the name before using it through such a qualified path. This is not a ban on every path containing `::`.
 
-```rust
-// Bad: Inline fully-qualified path call
-let file = std::fs::File::open("config.json")?;
-let duration = std::time::Duration::from_secs(5);
-
-// Good: Import first, then consume
-use std::{fs::File, time::Duration};
-
-let file = File::open("config.json")?;
-let duration = Duration::from_secs(5);
-
-```
-
 ### 5.2 Merge Imports with Shared Prefixes
 
 Merge use declarations that share a path prefix when their visibility and effective `cfg` conditions match. Module-scope imports do not have to be adjacent; block-scope imports at the start of the block are checked too. Aliased and glob leaves are not candidates for common-prefix merging.
 
-```rust
-// Bad: Repeated prefixes
-use std::fs::File;
-use std::fs::OpenOptions;
-use std::path::Path;
-use std::path::PathBuf;
-
-// Good: Consolidated prefixes
-use std::{
-    fs::{File, OpenOptions},
-    path::{Path, PathBuf},
-};
-
-```
-
 ### 5.3 Consolidate `use` Statements at the Top
 
 All `use` declarations in a file or scope must be **grouped cleanly at the top of the file**. Never interleave `use` statements between constants, structs, functions, or implementation code.
-
-```rust
-// Bad: use statements scattered throughout the file
-use std::collections::HashMap;
-
-const DEFAULT_TIMEOUT: u64 = 30;
-
-use std::sync::Arc;
-
-pub struct Client;
-
-```
-
-```rust
-// Good: All use statements placed at the top, isolated by an empty line
-use std::{
-    collections::HashMap,
-    sync::Arc,
-    time::Duration,
-};
-
-const DEFAULT_TIMEOUT: u64 = 30;
-
-pub struct Client {
-    timeout: u64,
-}
-
-```
 
 ### 5.4 Conditional Compilation (`cfg`) Import Isolation
 
 * **No Inlined `cfg` Inside Braces**: Never nest `#[cfg(...)]` attributes inside a braced `use { ... }` group. Put the attribute on the complete `use` item.
 * **Use Group Order**: In each uninterrupted use sequence, order visibility groups as public, restricted, parent-visible, then private. Each visibility category must appear in one group; within a category, keep each effective `cfg` condition contiguous. Do not repeat a completed visibility or condition group.
 * **Use Group Spacing**: Put exactly one blank line between adjacent use items when visibility or effective `cfg` changes. A non-use item or statement, disabled item, opaque node, or recovery node ends the sequence. Module and block scopes are checked independently.
-
-```rust
-// Bad: Inlined cfg inside curly braces
-use std::{
-    collections::HashMap,
-    #[cfg(unix)]
-    os::unix::fs::PermissionsExt,
-};
-
-// Good: Split into top-level statements grouped by target cfg
-use std::collections::HashMap;
-
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::{MetadataExt as UnixMetadataExt, PermissionsExt};
-
-#[cfg(target_os = "windows")]
-use std::os::windows::fs::MetadataExt as WinMetadataExt;
-
-```
 
 ### 5.5 Glob Imports
 
@@ -521,33 +147,11 @@ Glob imports are prohibited in every `use` tree, including nested glob leaves, v
 
 Module-scope declarations follow this sequence: `extern crate` statements, consecutive external module declarations (`mod name;`), `use` imports, and then other items. Inline modules (`mod name { ... }`) are general items. In block scopes, `use` imports belong before other statements. Outer attributes such as `#[cfg(...)]` and `#[path = "..."]` stay attached to their declaration. Ordering checks account for configured `cfg` conditions and do not compare branches proven mutually exclusive.
 
-```rust
-extern crate legacy_dep;
-extern crate another_dep as alias;
-
-mod alpha;
-mod beta;
-
-use crate::alpha::Alpha;
-use alias::Thing;
-
-fn run() {}
-```
-
-```rust
-mod alpha;
-extern crate legacy_dep;
-
-use crate::alpha::Alpha;
-fn run() {}
-use crate::beta::Beta;
-```
-
 ## 6. Cargo Manifest Rule Constraints
 
 ### 6.1 Workspace Member Path Dependencies
 
-The `no_member_path_dependencies` rule applies only to selected non-root workspace member manifests. Check each selected member's `Cargo.toml` once per scan, outside target and target-triple loops, so one manifest produces the same diagnostics regardless of how many Rust targets are selected. Do not inspect unselected members, and do not report the workspace root manifest or a standalone package manifest.
+The workspace member dependency-path restriction applies only to selected non-root workspace member manifests. Check each selected member's `Cargo.toml` once per scan, outside target and target-triple loops, so one manifest produces the same diagnostics regardless of how many Rust targets are selected. Do not inspect unselected members, and do not report the workspace root manifest or a standalone package manifest.
 
 Inspect `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and the matching tables under `[target.<condition>]`. Report each dependency's own `path` key, including aliases and paths outside the workspace. Use parsed manifest syntax with retained source spans; Cargo's resolved dependency graph cannot show whether a path came from the member manifest or was inherited from the workspace root.
 

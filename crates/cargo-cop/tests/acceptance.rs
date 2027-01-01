@@ -944,6 +944,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
             "item_trivia_order",
             "child_module_visibility",
             "no_parent_path_attribute",
+            "no_path_attribute_in_src",
             "no_parent_private_dependency",
             "child_module_line_count",
             "impl_locality",
@@ -1015,6 +1016,16 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         .as_str()
         .expect("祖先私有依赖说明")
         .contains("super::*"));
+    let path_attribute_rule = listed_rules
+        .iter()
+        .find(|rule| rule["rule_id"] == "no_path_attribute_in_src")
+        .expect("src 路径属性规则");
+    let path_attribute_description = path_attribute_rule["description"]
+        .as_str()
+        .expect("src 路径属性规则说明");
+    assert!(path_attribute_description.contains("src/"));
+    assert!(path_attribute_description.contains("tests/"));
+    assert!(path_attribute_description.contains("benches/"));
 
     for rule_id in [
         "impl_locality",
@@ -1022,6 +1033,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
         "no_pub_in_visibility",
         "use_group_spacing",
         "no_glob_imports",
+        "no_path_attribute_in_src",
         "private_constants",
         "private_statics",
     ] {
@@ -1149,7 +1161,7 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
 
     let human_list = fixture.run(&["--list-rules"]);
     assert_eq!(human_list.status, 0, "{}", human_list.stderr);
-    assert!(human_list.stdout.contains("Rule catalog (28 rules):"));
+    assert!(human_list.stdout.contains("Rule catalog (29 rules):"));
     assert!(human_list
         .stdout
         .contains("parameter_limit [enabled, error]"));
@@ -1171,6 +1183,9 @@ fn queries_the_localized_rule_catalog_without_project_discovery() {
     assert!(human_list
         .stdout
         .contains("private_statics [enabled, error]"));
+    assert!(human_list
+        .stdout
+        .contains("no_path_attribute_in_src [enabled, error]"));
 }
 
 #[test]
@@ -1774,7 +1789,14 @@ fn leaves_module_path_unresolved_when_cfg_attr_path_is_unknown() {
         "pub fn nested_alternate_branch() {}\n",
     );
 
-    let output = fixture.run(&["--format", "json", "--features", "selected"]);
+    let output = fixture.run(&[
+        "--format",
+        "json",
+        "--features",
+        "selected",
+        "--disable-rule",
+        "no_path_attribute_in_src",
+    ]);
 
     assert_eq!(output.status, 0, "{}", output.stdout);
     assert_eq!(
@@ -3970,12 +3992,16 @@ fn rejects_parent_traversal_in_external_module_path_attributes() {
         "json",
         "--disable-rule",
         "child_module_line_count",
+        "--disable-rule",
+        "no_path_attribute_in_src",
     ]);
     let warning = fixture.run(&[
         "--format",
         "json",
         "--disable-rule",
         "child_module_line_count",
+        "--disable-rule",
+        "no_path_attribute_in_src",
         "--severity",
         "no_parent_path_attribute=warning",
     ]);
@@ -3986,12 +4012,16 @@ fn rejects_parent_traversal_in_external_module_path_attributes() {
         "child_module_line_count",
         "--disable-rule",
         "no_parent_path_attribute",
+        "--disable-rule",
+        "no_path_attribute_in_src",
     ]);
     let chinese = fixture.run(&[
         "--format",
         "json",
         "--disable-rule",
         "child_module_line_count",
+        "--disable-rule",
+        "no_path_attribute_in_src",
         "--locale",
         "zh-CN",
     ]);
@@ -4026,6 +4056,130 @@ fn rejects_parent_traversal_in_external_module_path_attributes() {
     assert!(chinese_diagnostics[0]["message"]
         .as_str()
         .is_some_and(|message| message.contains("访问父目录")));
+}
+
+#[test]
+fn rejects_path_attributes_only_in_package_src_files() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{}\n[[bin]]\nname = \"src-extra\"\npath = \"src_extra/main.rs\"\n\n[[bench]]\nname = \"path-bench\"\nharness = false\n",
+            package_manifest("path_scope")
+        ),
+    );
+    let root_source = "#[path = \"root.rs\"] mod direct;\n#[cfg_attr(any(), path = \"../unused.rs\")] mod conditional;\n#[cfg_attr(all(), cfg_attr(any(), path = \"deep.rs\"))] mod nested;\n#[cfg(any())]\n#[path = \"disabled.rs\"] mod disabled;\nmod parent;\n";
+    let parent_source = "#[path = \"child.rs\"] mod child;\n";
+    fixture.write("src/lib.rs", root_source);
+    fixture.write("src/root.rs", "fn root_module() {}\n");
+    fixture.write("src/conditional.rs", "fn conditional_module() {}\n");
+    fixture.write("src/nested.rs", "fn nested_module() {}\n");
+    fixture.write("src/parent.rs", parent_source);
+    fixture.write("src/child.rs", "fn parent_child_module() {}\n");
+    fixture.write(
+        "src_extra/main.rs",
+        "#[path = \"helper.rs\"] mod helper;\nfn main() {}\n",
+    );
+    fixture.write("src_extra/helper.rs", "fn helper() {}\n");
+    fixture.write("shared.rs", "fn support() {}\n");
+    fixture.write(
+        "tests/paths.rs",
+        "#[path = \"../shared.rs\"] mod support;\n",
+    );
+    fixture.write(
+        "benches/paths.rs",
+        "#[path = \"../shared.rs\"] mod support;\n",
+    );
+
+    let default = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "child_module_line_count",
+    ]);
+    let warning = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "child_module_line_count",
+        "--severity",
+        "no_path_attribute_in_src=warning",
+        "--severity",
+        "no_parent_path_attribute=warning",
+    ]);
+    let disabled = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "child_module_line_count",
+        "--disable-rule",
+        "no_path_attribute_in_src",
+        "--disable-rule",
+        "no_parent_path_attribute",
+    ]);
+    let chinese = fixture.run(&[
+        "--format",
+        "json",
+        "--all-targets",
+        "--disable-rule",
+        "child_module_line_count",
+        "--locale",
+        "zh-CN",
+    ]);
+    let human = fixture.run(&[
+        "--format",
+        "human",
+        "--all-targets",
+        "--disable-rule",
+        "child_module_line_count",
+    ]);
+    let diagnostics = rule_diagnostics(&default, "no_path_attribute_in_src");
+    let warning_diagnostics = rule_diagnostics(&warning, "no_path_attribute_in_src");
+    let chinese_diagnostics = rule_diagnostics(&chinese, "no_path_attribute_in_src");
+
+    assert_eq!(default.status, 1, "{}", default.stdout);
+    assert_eq!(diagnostics.len(), 5, "{}", default.stdout);
+    let parent_diagnostics = rule_diagnostics(&default, "no_parent_path_attribute");
+    assert_eq!(parent_diagnostics.len(), 3, "{}", default.stdout);
+    assert!(parent_diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["path"] == "tests/paths.rs"));
+    assert!(parent_diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["path"] == "benches/paths.rs"));
+    assert!(diagnostics.iter().all(|diagnostic| diagnostic["path"]
+        .as_str()
+        .is_some_and(|path| path.starts_with("src/"))));
+    assert!(diagnostics.iter().all(|diagnostic| {
+        let source = match diagnostic["path"].as_str() {
+            Some("src/lib.rs") => root_source,
+            Some("src/parent.rs") => parent_source,
+            _ => return false,
+        };
+        diagnostic_excerpt(source, diagnostic).contains("path")
+    }));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["cfg_condition"].as_str().is_some()));
+    assert_eq!(warning.status, 0, "{}", warning.stdout);
+    assert_eq!(warning_diagnostics.len(), 5);
+    assert_eq!(
+        rule_diagnostics(&warning, "no_parent_path_attribute").len(),
+        3
+    );
+    assert!(warning_diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic["severity"] == "warning"));
+    assert_eq!(disabled.status, 0, "{}", disabled.stdout);
+    assert!(!disabled.has_rule("no_path_attribute_in_src"));
+    assert_eq!(chinese.status, 1, "{}", chinese.stdout);
+    assert_eq!(chinese_diagnostics.len(), 5);
+    assert!(diagnostic_message(&chinese_diagnostics[0]).contains("禁止"));
+    assert_eq!(human.status, 1, "{}", human.stderr);
+    assert!(human.has_rule("no_path_attribute_in_src"));
 }
 
 #[test]
@@ -8391,6 +8545,8 @@ fn accepts_extern_crates_modules_and_imports_in_module_scope_order() {
         "beta",
         "--disable-rule",
         "child_module_line_count",
+        "--disable-rule",
+        "no_path_attribute_in_src",
     ]);
 
     assert_eq!(output.status, 0, "{}", output.stdout);

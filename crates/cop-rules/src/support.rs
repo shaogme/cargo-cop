@@ -159,6 +159,25 @@ impl RuleDiagnosticAdapter<'_> {
         diagnostics: &mut Vec<Diagnostic>,
         report: RuleReport,
     ) {
+        self.push_with_cfg_filter(module, diagnostics, report, true);
+    }
+
+    pub(super) fn push_even_if_cfg_disabled(
+        &self,
+        module: &ModuleNode,
+        diagnostics: &mut Vec<Diagnostic>,
+        report: RuleReport,
+    ) {
+        self.push_with_cfg_filter(module, diagnostics, report, false);
+    }
+
+    fn push_with_cfg_filter(
+        &self,
+        module: &ModuleNode,
+        diagnostics: &mut Vec<Diagnostic>,
+        report: RuleReport,
+        filter_cfg_disabled: bool,
+    ) {
         let setting = self.configuration.rule(report.rule_id);
         if !setting.enabled() {
             return;
@@ -168,12 +187,14 @@ impl RuleDiagnosticAdapter<'_> {
             .bounds
             .clone()
             .or_else(|| report.span.as_ref().map(|span| span.byte_range()));
-        if cfg_bounds.as_ref().is_some_and(|bounds| {
-            module
-                .configured_ast()
-                .node_for_range(bounds.start, bounds.end)
-                .is_some_and(|node| node.availability_decision() == CfgDecision::False)
-        }) {
+        if filter_cfg_disabled
+            && cfg_bounds.as_ref().is_some_and(|bounds| {
+                module
+                    .configured_ast()
+                    .node_for_range(bounds.start, bounds.end)
+                    .is_some_and(|node| node.availability_decision() == CfgDecision::False)
+            })
+        {
             return;
         }
         let mut diagnostic = Diagnostic::rule(report.rule_id, setting.severity(), report.message)

@@ -95,6 +95,10 @@ impl RuleCatalog {
                 name: "rule_catalog.no_parent_path_attribute.summary",
                 locale: locale.as_tag().as_locale(),
             ),
+            RuleId::NoPathAttributeInSrc => t!(
+                name: "rule_catalog.no_path_attribute_in_src.summary",
+                locale: locale.as_tag().as_locale(),
+            ),
             RuleId::NoParentPrivateDependency => t!(
                 name: "rule_catalog.no_parent_private_dependency.summary",
                 locale: locale.as_tag().as_locale(),
@@ -210,6 +214,10 @@ impl RuleCatalog {
             ),
             RuleId::NoParentPathAttribute => t!(
                 name: "rule_catalog.no_parent_path_attribute.description",
+                locale: locale.as_tag().as_locale(),
+            ),
+            RuleId::NoPathAttributeInSrc => t!(
+                name: "rule_catalog.no_path_attribute_in_src.description",
                 locale: locale.as_tag().as_locale(),
             ),
             RuleId::NoParentPrivateDependency => t!(

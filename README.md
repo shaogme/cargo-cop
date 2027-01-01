@@ -6,7 +6,7 @@
 
 `cargo-cop` is a static checker for Rust source code. It checks selected Cargo packages and targets against repository conventions, including module layout, visibility, declaration order, imports, and source structure.
 
-The project provides 28 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
+The project provides 29 configurable rules, human-readable and JSON reports, and English and Simplified Chinese rule descriptions and diagnostic messages. It can run as the `cargo-cop` executable or as the `cargo cop` Cargo subcommand.
 
 ## What it checks
 
@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.36
+      version: 0.3.37
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.36
+      version: 0.3.37
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -180,6 +180,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `item_trivia_order` | At the start of a source scope and between adjacent direct items, order separator content as blank lines, comments, then the item's outer attributes. Scope inner attributes and inner doc comments are not separator events; outer doc comments remain comments. |
 | `child_module_visibility` | Child modules are private by default. `pub` and `pub(crate)` are allowed only for modules containing nested modules, `use` items with private, `pub`, or `pub(crate)` visibility, `macro_rules!` definitions, type aliases, structs, enums, traits, unions, constants, or statics. |
 | `no_parent_path_attribute` | An external module's `#[path]` attribute must not contain a `..` path component, including paths nested in `cfg_attr`. |
+| `no_path_attribute_in_src` | Source files under a package's `src/` directory must not use `#[path]`; source under `tests/` and `benches/` is exempt, including with `--all-targets`. |
 | `no_parent_private_dependency` | A child module must not resolve an explicit `super::`/`crate::` path to a private ancestor item. |
 | `child_module_line_count` | Each out-of-line child-module file may contain at most 800 effective code lines. Files without direct out-of-line child modules must also contain at least 70. Blank lines, comments, and `#[cfg(test)]` code are excluded. |
 | `impl_locality` | An inherent impl may target only a repository type defined in the same source file. This includes local structs, enums, and unions declared inside functions, closures, or nested blocks, plus aliases that resolve to those types. Targets defined in another file, external types, and primitive types are reported. |
@@ -250,7 +251,7 @@ The workspace separates the command-line application from the analysis pipeline:
 | `cop-cfg` | Shared `cfg` expression parsing, normalization, and three-valued evaluation. |
 | `cop-syntax` | Project-owned Rust lexer, syntax tree, parser, and parser coverage status. |
 | `cop-analysis` | `cfg` evaluation, module graph discovery, immutable definition/reference facts, path resolution, API dependency and impl-owner indexes, analysis status. |
-| `cop-rules` | The 27 source convention rules and one Cargo manifest rule. |
+| `cop-rules` | The 28 source convention rules and one Cargo manifest rule. |
 | `cop-model` | Shared rule IDs, diagnostics, source locations, and scan-status types. |
 | `cop-report` | Stable diagnostic ordering and human/JSON rendering. |
 | `cop-i18n` | English and Simplified Chinese messages. |
