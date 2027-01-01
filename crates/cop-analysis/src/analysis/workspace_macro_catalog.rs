@@ -446,6 +446,12 @@ impl WorkspaceMacroCatalog {
     fn module_coverage_complete(module: &ModuleNode) -> bool {
         let output = module.parse_output();
         output.syntax_nodes().iter().all(|node| {
+            let Some(configured) = module.configured_ast().node(node.id()) else {
+                return false;
+            };
+            if configured.availability_decision() == CfgDecision::False {
+                return true;
+            }
             if node.coverage() == CoverageStatus::Incomplete {
                 return false;
             }

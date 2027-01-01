@@ -11,8 +11,8 @@ use cop_cargo::{
     TargetSelector,
 };
 use cop_cfg::{CfgDecision, CfgValue, ScopedCfgValue};
-use cop_model::{AnalysisIssueKind, DiagnosticKind};
-use cop_syntax::{MacroInputParseResult, MacroMatcherOutcome};
+use cop_model::{AnalysisIssueKind, DiagnosticKind, ScanStatus};
+use cop_syntax::{CoverageStatus, MacroInputParseResult, MacroMatcherOutcome};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -177,6 +177,105 @@ fn binary_targets_resolve_macros_through_the_implicit_library_edge() {
         "{:?}",
         invocation.input().status()
     );
+}
+
+#[test]
+fn inactive_provider_nodes_do_not_invalidate_workspace_macro_coverage() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "#[macro_export]\nmacro_rules! check { ($item:item) => { $item }; }\n\
+         #[cfg(test)]\nfn test_only() { opaque!({ #[cfg(hidden_macro_cfg)] let value = 0; }); }\n",
+    );
+    fixture.write(
+        "tests/macro_consumer.rs",
+        "app::check!(fn captured() {});\n",
+    );
+
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("Cargo metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, false))
+            .with_all_targets(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select package targets");
+    let plan = project.compilation_plan();
+    let package = project.packages().first().expect("app package");
+    let library = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == package.id()
+                && unit.target_kind().iter().any(|kind| kind == "lib")
+                && !unit.cfg_test()
+        })
+        .expect("non-test library provider");
+    let consumer_unit = plan
+        .units()
+        .iter()
+        .find(|unit| {
+            unit.package_id() == package.id()
+                && unit.target_name() == "macro_consumer"
+                && unit.target_kind().iter().any(|kind| kind == "test")
+        })
+        .expect("integration test consumer");
+    assert!(library.is_provider_required());
+    assert!(consumer_unit.cfg_test());
+    assert!(plan.dependency_edges().iter().any(|edge| {
+        edge.from() == consumer_unit.id()
+            && edge.declaration_id().starts_with("implicit-library:")
+            && edge.to() == Some(library.id())
+    }));
+
+    let provider = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(package)
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(library.id().as_str()),
+    )
+    .expect("analyze library provider");
+    assert_eq!(provider.status(), ScanStatus::Complete);
+    let has_inactive_incomplete_node = provider.modules().iter().any(|module| {
+        module.parse_output().syntax_nodes().iter().any(|node| {
+            node.coverage() != CoverageStatus::Complete
+                && module
+                    .configured_ast()
+                    .node(node.id())
+                    .is_some_and(|configured| {
+                        configured.availability_decision() == CfgDecision::False
+                    })
+        })
+    });
+    assert!(
+        has_inactive_incomplete_node,
+        "fixture must contain incomplete raw coverage under a definitely inactive node"
+    );
+
+    let consumer = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(package)
+            .with_workspace_macro_catalog(provider.workspace_macro_catalog())
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(consumer_unit.id().as_str()),
+    )
+    .expect("analyze integration test consumer");
+    let invocation = consumer
+        .modules()
+        .iter()
+        .filter(|module| module.is_crate_root())
+        .flat_map(|module| module.parse_output().syntax_nodes())
+        .find_map(|node| node.macro_invocation())
+        .expect("integration test macro invocation");
+
+    assert!(matches!(
+        invocation.input().status(),
+        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
+    ));
 }
 
 #[test]
