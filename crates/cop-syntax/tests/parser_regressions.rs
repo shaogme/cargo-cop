@@ -156,6 +156,102 @@ fn local_macro_matcher_keeps_arms_captures_and_trailing_separator_semantics() {
 }
 
 #[test]
+fn local_macro_matcher_accepts_expression_lists_with_optional_trailing_separators() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! try_vec { (in $allocator:expr; $($item:expr),+ $(,)?) => {}; }\n\
+         try_vec![in &a; item(2), item(3)];\n\
+         try_vec![in &a; item(2), item(3),];\n",
+        "2021",
+        RustEdition::E2021,
+        "try_vec",
+    );
+    let statuses = parsed
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status())
+        .collect::<Vec<_>>();
+
+    assert_eq!(statuses.len(), 2);
+    assert!(
+        statuses.iter().all(|status| matches!(
+            status,
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
+                arm_index: 0,
+                captures,
+                ..
+            }) if captures.iter().find(|capture| capture.name() == "item")
+                .is_some_and(|capture| capture.occurrences().len() == 2)
+        )),
+        "{statuses:?}"
+    );
+    let MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { captures, .. }) =
+        &statuses[1]
+    else {
+        panic!(
+            "trailing separator invocation should match: {:?}",
+            statuses[1]
+        );
+    };
+    let items = captures
+        .iter()
+        .find(|capture| capture.name() == "item")
+        .expect("repeated item capture");
+    assert_eq!(
+        items
+            .occurrences()
+            .iter()
+            .map(|occurrence| occurrence.repetition_path().to_vec())
+            .collect::<Vec<_>>(),
+        vec![vec![0], vec![1]]
+    );
+}
+
+#[test]
+fn local_macro_matcher_rejects_a_separator_without_an_optional_suffix() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! no_trailing { ($($item:expr),+) => {}; }\n\
+         no_trailing!(item(2), item(3),);\n",
+        "2021",
+        RustEdition::E2021,
+        "no_trailing",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert_eq!(
+        status,
+        Some(&MacroInputParseResult::Matcher(MacroMatcherOutcome::NoArm))
+    );
+}
+
+#[test]
+fn local_macro_matcher_keeps_real_separator_and_suffix_ambiguity() {
+    let parsed = parse_with_local_binding(
+        "macro_rules! ambiguous { ($($item:ident),+ , $tail:ident; done) => {}; }\n\
+         ambiguous!(one, two, three);\n",
+        "2021",
+        RustEdition::E2021,
+        "ambiguous",
+    );
+    let status = parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| node.macro_invocation())
+        .map(|invocation| invocation.input().status());
+
+    assert_eq!(
+        status,
+        Some(&MacroInputParseResult::Matcher(
+            MacroMatcherOutcome::Ambiguous
+        ))
+    );
+}
+
+#[test]
 fn failed_tail_fragment_allows_later_matcher_arms() {
     let parsed = parse_with_local_binding(
         "macro_rules! fallback { ($value:expr) => {}; ($token:tt) => {}; }\nfallback!(=>);\n",

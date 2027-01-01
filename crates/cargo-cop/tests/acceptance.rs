@@ -14085,6 +14085,95 @@ fn generated_nested_macro_definitions_limit_the_outer_expansion_scope() {
 }
 
 #[test]
+fn exported_expression_repetition_matches_before_definition_crate_expansion() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        &package_manifest("exported_expression_repetition"),
+    );
+    fixture.write(
+        "src/lib.rs",
+        "#[macro_export]\n\
+         macro_rules! try_vec {\n\
+             (in $allocator:expr; $($item:expr),+ $(,)?) => {\n\
+                 $crate::try_vec!(@unit $allocator; $($item),+)\n\
+             };\n\
+             (@unit $allocator:expr; $($item:expr),+ $(,)?) => { const _: () = (); };\n\
+         }\n\
+         try_vec![in &(); item(2), item(3)];\n\
+         try_vec![in &(); item(2), item(3),];\n\
+         crate::try_vec!(@unit &(); item(2), item(3),);\n",
+    );
+
+    let snapshot = analyze_fixture(&fixture);
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root module");
+    let calls = root
+        .parse_output()
+        .syntax_nodes()
+        .iter()
+        .filter_map(|node| node.macro_invocation())
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 3);
+    let call_statuses = calls
+        .iter()
+        .map(|invocation| {
+            (
+                root.parse_output()
+                    .source()
+                    .slice(invocation.start(), invocation.end())
+                    .expect("macro invocation source"),
+                invocation.input().status(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for call in [
+        "try_vec![in &(); item(2), item(3)];",
+        "try_vec![in &(); item(2), item(3),];",
+    ] {
+        assert!(
+            call_statuses.iter().any(|(source, status)| {
+                *source == call
+                    && matches!(
+                        status,
+                        MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched {
+                            arm_index: 0,
+                            ..
+                        })
+                    )
+            }),
+            "{call_statuses:?}"
+        );
+    }
+    assert!(call_statuses.iter().any(|(source, status)| {
+        *source == "crate::try_vec!(@unit &(); item(2), item(3),);"
+            && matches!(
+                status,
+                MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { arm_index: 1, .. })
+            )
+    }));
+    assert!(!snapshot.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherNoArm)
+            || diagnostic.kind()
+                == DiagnosticKind::Analysis(AnalysisIssueKind::MacroMatcherAmbiguous)
+    }));
+    assert_eq!(
+        snapshot
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind()
+                    == DiagnosticKind::Analysis(AnalysisIssueKind::MacroExpansionLimited)
+            })
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn generated_macro_definition_without_proven_source_scope_limits_the_expansion() {
     let fixture = Fixture::new();
     fixture.write("Cargo.toml", &package_manifest("unscoped_generated_macro"));

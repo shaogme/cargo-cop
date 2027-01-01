@@ -57,6 +57,22 @@ struct MatchState<'a> {
     depth: usize,
 }
 
+struct SequenceMatch<'a> {
+    matcher: &'a [MacroMatcherElement],
+    trees: &'a [MacroTokenTree],
+    input_index: usize,
+    complete_sequence: bool,
+    minimum_end: Option<usize>,
+}
+
+struct SeparatorProbe<'a> {
+    elements: &'a [MacroMatcherElement],
+    suffix: &'a [MacroMatcherElement],
+    separator: &'a MacroMatcherElement,
+    trees: &'a [MacroTokenTree],
+    separator_index: usize,
+}
+
 pub(super) struct MatcherInvocation<'a> {
     pub(super) arms: &'a [MacroDefinitionArm],
     pub(super) trees: &'a [MacroTokenTree],
@@ -164,14 +180,40 @@ impl LocalMatcher {
     fn match_sequence(
         matcher: &[MacroMatcherElement],
         trees: &[MacroTokenTree],
-        mut input_index: usize,
+        input_index: usize,
         complete_sequence: bool,
         state: &mut MatchState<'_>,
     ) -> SequenceResult {
+        Self::match_sequence_until(
+            SequenceMatch {
+                matcher,
+                trees,
+                input_index,
+                complete_sequence,
+                minimum_end: None,
+            },
+            state,
+        )
+    }
+
+    fn match_sequence_until(
+        sequence: SequenceMatch<'_>,
+        state: &mut MatchState<'_>,
+    ) -> SequenceResult {
+        let SequenceMatch {
+            matcher,
+            trees,
+            mut input_index,
+            complete_sequence,
+            minimum_end,
+        } = sequence;
         if state.depth > MATCH_NESTING_LIMIT {
             return SequenceResult::BudgetExceeded;
         }
         for (matcher_index, element) in matcher.iter().enumerate() {
+            if minimum_end.is_some_and(|end| input_index >= end) {
+                return SequenceResult::Matched(input_index);
+            }
             if state.budget.remaining == 0 {
                 return SequenceResult::BudgetExceeded;
             }
@@ -373,11 +415,14 @@ impl LocalMatcher {
                             scope_bounds: state.scope_bounds.clone(),
                             depth: state.depth + 1,
                         };
-                        match Self::match_sequence(
-                            elements,
-                            trees,
-                            input_index,
-                            false,
+                        match Self::match_sequence_until(
+                            SequenceMatch {
+                                matcher: elements,
+                                trees,
+                                input_index,
+                                complete_sequence: false,
+                                minimum_end,
+                            },
                             &mut repeat_state,
                         ) {
                             SequenceResult::Matched(end) if end > input_index => {
@@ -398,7 +443,7 @@ impl LocalMatcher {
                         continue;
                     }
                     let mut count = 0;
-                    let mut separator_pending = false;
+                    let mut pending_separator_start = None;
                     loop {
                         if !suffix.is_empty()
                             && Self::first_sequence_matches(
@@ -432,32 +477,37 @@ impl LocalMatcher {
                             scope_bounds: state.scope_bounds.clone(),
                             depth: state.depth + 1,
                         };
-                        match Self::match_sequence(
-                            elements,
-                            trees,
-                            input_index,
-                            false,
+                        match Self::match_sequence_until(
+                            SequenceMatch {
+                                matcher: elements,
+                                trees,
+                                input_index,
+                                complete_sequence: false,
+                                minimum_end,
+                            },
                             &mut repeat_state,
                         ) {
                             SequenceResult::Matched(end) if end > input_index => {
-                                separator_pending = false;
+                                pending_separator_start = None;
                                 input_index = end;
                                 count += 1;
+                                if minimum_end.is_some_and(|minimum| input_index >= minimum) {
+                                    return SequenceResult::Matched(input_index);
+                                }
                                 if let Some(separator) = separator {
-                                    if !suffix.is_empty()
-                                        && Self::first_sequence_matches(
+                                    match Self::separator_suffix_ambiguity(
+                                        SeparatorProbe {
+                                            elements,
                                             suffix,
-                                            trees,
-                                            input_index,
-                                            state.input.source(),
-                                        )
-                                        && MacroFragmentParser::tree_matches_element(
-                                            trees.get(input_index),
                                             separator,
-                                            state.input.source(),
-                                        )
-                                    {
-                                        return SequenceResult::Ambiguous;
+                                            trees,
+                                            separator_index: input_index,
+                                        },
+                                        state,
+                                    ) {
+                                        Ok(true) => return SequenceResult::Ambiguous,
+                                        Ok(false) => {}
+                                        Err(result) => return result,
                                     }
                                     if !MacroFragmentParser::tree_matches_element(
                                         trees.get(input_index),
@@ -466,8 +516,8 @@ impl LocalMatcher {
                                     ) {
                                         break;
                                     }
+                                    pending_separator_start = Some(input_index);
                                     input_index += 1;
-                                    separator_pending = true;
                                 }
                             }
                             SequenceResult::Matched(_) | SequenceResult::Mismatch => {
@@ -476,8 +526,8 @@ impl LocalMatcher {
                                     state.capture_log,
                                     checkpoint,
                                 );
-                                if separator_pending {
-                                    return SequenceResult::Mismatch;
+                                if let Some(separator_start) = pending_separator_start.take() {
+                                    input_index = separator_start;
                                 }
                                 break;
                             }
@@ -512,6 +562,74 @@ impl LocalMatcher {
             } else {
                 captures.remove(&undo.name);
             }
+        }
+    }
+
+    fn separator_suffix_ambiguity(
+        probe: SeparatorProbe<'_>,
+        state: &mut MatchState<'_>,
+    ) -> Result<bool, SequenceResult> {
+        let SeparatorProbe {
+            elements,
+            suffix,
+            separator,
+            trees,
+            separator_index,
+        } = probe;
+        if suffix.is_empty()
+            || !MacroFragmentParser::tree_matches_element(
+                trees.get(separator_index),
+                separator,
+                state.input.source(),
+            )
+        {
+            return Ok(false);
+        }
+        let next_index = separator_index.saturating_add(1);
+        if trees.get(next_index).is_none() {
+            return Ok(false);
+        }
+        let minimum_end = next_index.saturating_add(1);
+        let next_repetition_item =
+            Self::probe_sequence_until(elements, trees, next_index, minimum_end, state)?;
+        if !next_repetition_item {
+            return Ok(false);
+        }
+        Self::probe_sequence_until(suffix, trees, separator_index, minimum_end, state)
+    }
+
+    fn probe_sequence_until(
+        matcher: &[MacroMatcherElement],
+        trees: &[MacroTokenTree],
+        input_index: usize,
+        minimum_end: usize,
+        state: &mut MatchState<'_>,
+    ) -> Result<bool, SequenceResult> {
+        let mut captures = BTreeMap::new();
+        let mut capture_log = Vec::new();
+        let mut probe_state = MatchState {
+            captures: &mut captures,
+            capture_log: &mut capture_log,
+            repetition_path: state.repetition_path,
+            budget: &mut *state.budget,
+            input: state.input,
+            scope_bounds: state.scope_bounds.clone(),
+            depth: state.depth,
+        };
+        match Self::match_sequence_until(
+            SequenceMatch {
+                matcher,
+                trees,
+                input_index,
+                complete_sequence: false,
+                minimum_end: Some(minimum_end),
+            },
+            &mut probe_state,
+        ) {
+            SequenceResult::Matched(end) => Ok(end >= minimum_end),
+            SequenceResult::Ambiguous => Err(SequenceResult::Ambiguous),
+            SequenceResult::BudgetExceeded => Err(SequenceResult::BudgetExceeded),
+            SequenceResult::Mismatch | SequenceResult::Unsupported { .. } => Ok(false),
         }
     }
 
