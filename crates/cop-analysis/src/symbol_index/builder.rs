@@ -1,8 +1,10 @@
+mod expansion;
 mod support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem,
+    ops::Range,
 };
 
 use cop_cargo::SelectedPackage;
@@ -10,24 +12,46 @@ use cop_syntax::{AstNodeId, ForeignItemSyntaxKind, ItemSyntaxKind, SyntaxNode, S
 
 use crate::{
     cfg_eval::CfgDecision,
-    module_graph::{ExpansionRecord, ModuleNode},
+    module_graph::{ExpansionLexicalScopeKind, ExpansionRecord, ModuleNode},
     use_leaf::UseLeaf,
 };
 
-use self::support::{
-    ExpansionSymbolInput, NodeSymbolRecord, PendingAssociatedSymbol, PreludeConfigurationBuilder,
-    ProviderRootKey, SymbolIndexBuilderSupport,
+use self::{
+    expansion::ExpansionSymbolCollector,
+    support::{
+        NodeSymbolRecord, PendingAssociatedSymbol, PreludeConfigurationBuilder, ProviderRootKey,
+        SymbolIndexBuilderSupport,
+    },
 };
 use super::{
-    definition::LexicalDefinitionData, LexicalDefinitionRecord, PathNamespace,
-    ProviderExpansionRebase, ResolutionTarget, SymbolIndex, SymbolIndexSupport, SymbolKind,
-    SymbolRecord, SymbolRecordData, SymbolVisibility,
+    definition::LexicalDefinitionData, local_bindings::LocalBindingData, LexicalDefinitionRecord,
+    PathNamespace, ProviderExpansionRebase, ResolutionTarget, SymbolIndex, SymbolIndexSupport,
+    SymbolKind, SymbolRecord, SymbolRecordData, SymbolVisibility,
 };
 
 pub(crate) struct SymbolIndexBuilder {
     index: SymbolIndex,
     module_conditions: BTreeMap<(usize, Vec<String>), Option<String>>,
     pending_associated: Vec<PendingAssociatedSymbol>,
+}
+
+struct LocalExpansionScope {
+    root_scope: AstNodeId,
+    bounds: Range<usize>,
+    visible_from: usize,
+    virtual_scope: bool,
+}
+
+struct LocalExpansionDefinition {
+    name: String,
+    kind: SymbolKind,
+    target_path: Option<Vec<String>>,
+    target_namespace: Option<Vec<String>>,
+    declaration: Range<usize>,
+    scope: Range<usize>,
+    visible_from: usize,
+    virtual_scope: bool,
+    cfg_condition: Option<String>,
 }
 
 impl SymbolIndexBuilder {
@@ -158,33 +182,41 @@ impl SymbolIndexBuilder {
         }
         self.index.sort_and_assign_definition_ids();
         let mut ordered = expansions.iter().collect::<Vec<_>>();
-        ordered.sort_by(|left, right| left.id.cmp(&right.id));
+        ordered.sort_by(|left, right| left.id().cmp(right.id()));
         let mut added_provider_roots = BTreeSet::new();
         for expansion in ordered {
-            if !expansion.lexical_scope_is_module {
-                self.collect_local_expansion_definitions(expansion);
-                continue;
+            self.collect_nested_expansion_definitions(expansion);
+            match expansion.lexical_scope_kind() {
+                ExpansionLexicalScopeKind::Block => {
+                    self.collect_local_expansion_definitions(expansion);
+                    continue;
+                }
+                ExpansionLexicalScopeKind::Associated => {
+                    for symbol in ExpansionSymbolCollector::collect_associated(expansion) {
+                        self.index.push_resolution_symbol(symbol);
+                    }
+                    continue;
+                }
+                ExpansionLexicalScopeKind::Module | ExpansionLexicalScopeKind::Foreign => {}
             }
-            if expansion
-                .provider_resolution_root
-                .as_ref()
-                .is_some_and(|root| {
-                    added_provider_roots.insert(ProviderRootKey {
-                        context_index: expansion.context_index,
-                        namespace: expansion.module_namespace.clone(),
-                        root: root.clone(),
-                    })
+            if expansion.provider_resolution_root().is_some_and(|root| {
+                added_provider_roots.insert(ProviderRootKey {
+                    context_index: expansion.context_index(),
+                    namespace: expansion.module_namespace().to_vec(),
+                    root: root.to_owned(),
                 })
-            {
+            }) {
                 self.add_provider_resolution_symbols(expansion);
             }
-            self.collect_expansion_scope(expansion);
+            for symbol in ExpansionSymbolCollector::collect(expansion) {
+                self.index.push_resolution_symbol(symbol);
+            }
         }
         self.index
     }
 
     fn collect_local_expansion_definitions(&mut self, expansion: &ExpansionRecord) {
-        let output = &expansion.virtual_source;
+        let output = &expansion.virtual_source();
         let Some(root_scope) = output
             .syntax_nodes()
             .iter()
@@ -194,9 +226,44 @@ impl SymbolIndexBuilder {
             return;
         };
         let declaration =
-            expansion.callsite.start().byte_offset()..expansion.callsite.end().byte_offset();
+            expansion.callsite().start().byte_offset()..expansion.callsite().end().byte_offset();
+        let scope = LocalExpansionScope {
+            root_scope,
+            bounds: expansion.lexical_scope_bounds(),
+            visible_from: declaration.start,
+            virtual_scope: false,
+        };
+        self.collect_local_expansion_scope(expansion, root_scope, &scope);
+    }
+
+    fn collect_nested_expansion_definitions(&mut self, expansion: &ExpansionRecord) {
+        let output = &expansion.virtual_source();
+        for block in output
+            .syntax_nodes()
+            .iter()
+            .filter(|node| node.kind() == SyntaxNodeKind::Block)
+        {
+            let scope = LocalExpansionScope {
+                root_scope: block.id(),
+                bounds: block.start()..block.end(),
+                visible_from: block.start(),
+                virtual_scope: true,
+            };
+            self.collect_local_expansion_scope(expansion, block.id(), &scope);
+        }
+    }
+
+    fn collect_local_expansion_scope(
+        &mut self,
+        expansion: &ExpansionRecord,
+        root_scope: AstNodeId,
+        scope: &LocalExpansionScope,
+    ) {
+        let output = expansion.virtual_source();
+        let callsite_declaration =
+            expansion.callsite().start().byte_offset()..expansion.callsite().end().byte_offset();
         for item in output.projected_scope_children(root_scope) {
-            let Some(configured) = expansion.virtual_configured.node(item.id()) else {
+            let Some(configured) = expansion.virtual_configured().node(item.id()) else {
                 continue;
             };
             if configured.availability_decision() != CfgDecision::True {
@@ -206,249 +273,248 @@ impl SymbolIndexBuilder {
                 continue;
             };
             let kind = item_syntax.kind();
+            let cfg_condition = configured
+                .availability_condition()
+                .map(str::to_owned)
+                .or_else(|| expansion.effective_cfg().map(str::to_owned));
+            match kind {
+                ItemSyntaxKind::Use => {
+                    self.collect_local_expansion_use_definitions(
+                        expansion,
+                        item,
+                        scope,
+                        cfg_condition,
+                    );
+                    continue;
+                }
+                ItemSyntaxKind::ExternCrate {
+                    name: Some(crate_name),
+                    alias,
+                } => {
+                    let name = alias.as_deref().unwrap_or(crate_name).to_owned();
+                    self.push_local_expansion_definition(
+                        expansion,
+                        item,
+                        LocalExpansionDefinition {
+                            name,
+                            kind: SymbolKind::ExternalCrate,
+                            target_path: Some(vec![crate_name.clone()]),
+                            target_namespace: None,
+                            declaration: callsite_declaration.clone(),
+                            scope: scope.bounds.clone(),
+                            visible_from: scope.visible_from,
+                            virtual_scope: scope.virtual_scope,
+                            cfg_condition,
+                        },
+                    );
+                    continue;
+                }
+                ItemSyntaxKind::Module { name, .. } => {
+                    let Some(target_namespace) = expansion.local_module_namespace(item.id()) else {
+                        continue;
+                    };
+                    self.push_local_expansion_definition(
+                        expansion,
+                        item,
+                        LocalExpansionDefinition {
+                            name: name.clone(),
+                            kind: SymbolKind::Module,
+                            target_path: None,
+                            target_namespace: Some(target_namespace.clone()),
+                            declaration: callsite_declaration.clone(),
+                            scope: scope.bounds.clone(),
+                            visible_from: scope.visible_from,
+                            virtual_scope: scope.virtual_scope,
+                            cfg_condition,
+                        },
+                    );
+                    if let Some(module_scope) = item
+                        .children()
+                        .iter()
+                        .filter_map(|id| output.node(*id))
+                        .find(|node| node.kind() == SyntaxNodeKind::Scope)
+                    {
+                        for symbol in ExpansionSymbolCollector::collect_scope(
+                            expansion,
+                            module_scope.id(),
+                            &target_namespace,
+                        ) {
+                            self.index.push_resolution_symbol(symbol);
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let Some((name, symbol_kind)) = SymbolIndexSupport::named_item(kind) else {
                 continue;
             };
-            if !matches!(
-                symbol_kind,
-                SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Union | SymbolKind::Trait
-            ) {
-                continue;
-            }
-            let definition = LexicalDefinitionRecord::new(LexicalDefinitionData {
-                context_index: expansion.context_index,
-                module_namespace: expansion.module_namespace.clone(),
-                target_name: expansion.target_name.clone(),
-                file_path: expansion.callsite.start().path().to_path_buf(),
-                node_id: expansion.callsite_node_id,
-                name,
-                kind: symbol_kind,
-                declaration: declaration.clone(),
-                scope: expansion.lexical_scope_bounds.clone(),
-                visible_from: declaration.end,
-                cfg_condition: configured
-                    .availability_condition()
-                    .map(str::to_owned)
-                    .or_else(|| expansion.effective_cfg.clone()),
-                target_path: None,
-                resolution_overlay_id: Some(expansion.id.clone()),
-            });
-            self.index.push_resolution_lexical(definition);
+            let target_path = if matches!(kind, ItemSyntaxKind::TypeAlias(_)) {
+                item.children()
+                    .iter()
+                    .filter_map(|child| output.node(*child))
+                    .filter_map(SyntaxNode::type_syntax)
+                    .find_map(SymbolIndexSupport::type_path)
+            } else {
+                None
+            };
+            self.push_local_expansion_definition(
+                expansion,
+                item,
+                LocalExpansionDefinition {
+                    name,
+                    kind: symbol_kind,
+                    target_path,
+                    target_namespace: None,
+                    declaration: callsite_declaration.clone(),
+                    scope: scope.bounds.clone(),
+                    visible_from: scope.visible_from,
+                    virtual_scope: scope.virtual_scope,
+                    cfg_condition,
+                },
+            );
         }
     }
 
+    fn collect_local_expansion_use_definitions(
+        &mut self,
+        expansion: &ExpansionRecord,
+        item: &SyntaxNode,
+        scope: &LocalExpansionScope,
+        condition: Option<String>,
+    ) {
+        let output = expansion.virtual_source();
+        let callsite_declaration =
+            expansion.callsite().start().byte_offset()..expansion.callsite().end().byte_offset();
+        let mut pending = item.children().to_vec();
+        while let Some(id) = pending.pop() {
+            let Some(node) = output.node(id) else {
+                continue;
+            };
+            pending.extend(node.children().iter().copied());
+            let Some(leaf) = UseLeaf::project(output, node) else {
+                continue;
+            };
+            if leaf.root_item_in_scope(output, scope.root_scope).is_none() {
+                continue;
+            }
+            let Some((name, target_path)) = leaf.into_binding() else {
+                continue;
+            };
+            let leaf_condition = expansion
+                .virtual_configured()
+                .node(node.id())
+                .and_then(|configured| configured.availability_condition())
+                .map(str::to_owned)
+                .or_else(|| condition.clone());
+            self.index
+                .local_bindings_mut()
+                .push_resolution_binding(LocalBindingData {
+                    context_index: expansion.context_index(),
+                    namespace: expansion.module_namespace_for_node(node.id()),
+                    name: name.clone(),
+                    target_path: Some(target_path.clone()),
+                    scope: scope.bounds.clone(),
+                    visible_from: scope.visible_from,
+                    condition: leaf_condition.clone(),
+                });
+            self.push_local_expansion_definition(
+                expansion,
+                node,
+                LocalExpansionDefinition {
+                    name,
+                    kind: SymbolKind::UseAlias,
+                    target_path: Some(target_path),
+                    target_namespace: None,
+                    declaration: callsite_declaration.clone(),
+                    scope: scope.bounds.clone(),
+                    visible_from: scope.visible_from,
+                    virtual_scope: scope.virtual_scope,
+                    cfg_condition: leaf_condition,
+                },
+            );
+        }
+    }
+
+    fn push_local_expansion_definition(
+        &mut self,
+        expansion: &ExpansionRecord,
+        node: &SyntaxNode,
+        definition: LocalExpansionDefinition,
+    ) {
+        let LocalExpansionDefinition {
+            name,
+            kind,
+            target_path,
+            target_namespace,
+            declaration,
+            scope,
+            visible_from,
+            virtual_scope,
+            cfg_condition,
+        } = definition;
+        let definition = LexicalDefinitionRecord::new(LexicalDefinitionData {
+            context_index: expansion.context_index(),
+            module_namespace: expansion.module_namespace_for_node(node.id()),
+            target_name: expansion.target_name().to_owned(),
+            file_path: expansion.callsite().start().path().to_path_buf(),
+            node_id: node.id(),
+            name,
+            kind,
+            declaration: declaration.clone(),
+            resolution_anchor: if virtual_scope {
+                node.start()
+            } else {
+                visible_from
+            },
+            scope,
+            visible_from,
+            cfg_condition,
+            target_path,
+            target_namespace,
+            resolution_overlay_id: Some(expansion.id().to_owned()),
+            virtual_scope,
+        });
+        self.index.push_resolution_lexical(definition);
+    }
+
     fn add_provider_resolution_symbols(&mut self, expansion: &ExpansionRecord) {
-        let Some(resolution_root) = expansion.provider_resolution_root.as_deref() else {
+        let Some(resolution_root) = expansion.provider_resolution_root() else {
             return;
         };
-        let callsite_path = expansion.callsite.start().path().to_path_buf();
-        let resolution_offset = expansion.callsite.start().byte_offset();
-        let mut provider_namespace = expansion.module_namespace.clone();
+        let callsite_path = expansion.callsite().start().path().to_path_buf();
+        let resolution_offset = expansion.callsite().start().byte_offset();
+        let mut provider_namespace = expansion.module_namespace().to_vec();
         provider_namespace.push(resolution_root.to_owned());
-        let mut target_namespace = expansion.module_namespace.clone();
+        let mut target_namespace = expansion.module_namespace().to_vec();
         target_namespace.push(resolution_root.to_owned());
         let root = SymbolRecord::new(SymbolRecordData {
             name: resolution_root.to_owned(),
             kind: SymbolKind::Module,
             visibility: SymbolVisibility::Public,
-            context_index: expansion.context_index,
-            target_name: expansion.target_name.clone(),
-            namespace: expansion.module_namespace.clone(),
+            context_index: expansion.context_index(),
+            target_name: expansion.target_name().to_owned(),
+            namespace: expansion.module_namespace().to_vec(),
             target_namespace: Some(target_namespace),
             target_path: None,
             external_crate: None,
             file_path: callsite_path,
             span: None,
-            cfg_condition: expansion.effective_cfg.clone(),
+            cfg_condition: expansion.effective_cfg().map(str::to_owned),
         })
-        .into_resolution_overlay(expansion.id.clone(), resolution_offset);
+        .into_resolution_overlay(expansion.id().to_owned(), resolution_offset);
         self.index.push_resolution_symbol(root);
-        for provider_symbol in &expansion.provider_resolution_symbols {
+        for provider_symbol in expansion.provider_resolution_symbols() {
             let symbol = provider_symbol.rebase_provider_for_expansion(ProviderExpansionRebase {
-                context_index: expansion.context_index,
-                target_name: &expansion.target_name,
+                context_index: expansion.context_index(),
+                target_name: expansion.target_name(),
                 provider_namespace: &provider_namespace,
                 resolution_root,
-                expansion_id: &expansion.id,
+                expansion_id: expansion.id(),
                 resolution_offset,
             });
             self.index.push_resolution_symbol(symbol);
         }
-    }
-
-    fn collect_expansion_scope(&mut self, expansion: &ExpansionRecord) {
-        let output = &expansion.virtual_source;
-        let Some(root_scope) = output
-            .syntax_nodes()
-            .iter()
-            .find(|node| node.kind() == SyntaxNodeKind::Crate)
-            .map(SyntaxNode::id)
-        else {
-            return;
-        };
-        self.collect_expansion_items(expansion, root_scope, &expansion.module_namespace);
-    }
-
-    fn collect_expansion_items(
-        &mut self,
-        expansion: &ExpansionRecord,
-        scope_id: AstNodeId,
-        namespace: &[String],
-    ) {
-        let output = &expansion.virtual_source;
-        for item in output.projected_scope_children(scope_id) {
-            let Some(configured) = expansion.virtual_configured.node(item.id()) else {
-                continue;
-            };
-            if configured.availability_decision() != CfgDecision::True {
-                continue;
-            }
-            let Some(item_syntax) = item.item_syntax() else {
-                continue;
-            };
-            let condition = configured
-                .availability_condition()
-                .map(str::to_owned)
-                .or_else(|| expansion.effective_cfg.clone());
-            match item_syntax.kind() {
-                ItemSyntaxKind::Module { name, inline } => {
-                    let mut child_namespace = namespace.to_vec();
-                    child_namespace.push(name.clone());
-                    self.push_expansion_symbol(ExpansionSymbolInput {
-                        name: name.clone(),
-                        kind: SymbolKind::Module,
-                        visibility: SymbolIndexSupport::visibility(item_syntax.visibility().kind()),
-                        context_index: expansion.context_index,
-                        target_name: expansion.target_name.clone(),
-                        namespace: namespace.to_vec(),
-                        target_namespace: Some(child_namespace.clone()),
-                        target_path: None,
-                        external_crate: None,
-                        file_path: expansion.callsite.start().path().to_path_buf(),
-                        cfg_condition: condition,
-                        expansion_id: expansion.id.clone(),
-                        resolution_offset: expansion.callsite.start().byte_offset(),
-                    });
-                    if *inline {
-                        if let Some(child_scope) = item
-                            .children()
-                            .iter()
-                            .filter_map(|id| output.node(*id))
-                            .find(|node| node.kind() == SyntaxNodeKind::Scope)
-                        {
-                            self.collect_expansion_items(
-                                expansion,
-                                child_scope.id(),
-                                &child_namespace,
-                            );
-                        }
-                    }
-                }
-                ItemSyntaxKind::Use => {
-                    self.collect_expansion_use_symbols(expansion, item, scope_id, namespace);
-                }
-                kind => {
-                    let Some((name, symbol_kind)) = SymbolIndexSupport::named_item(kind) else {
-                        continue;
-                    };
-                    let target_path = if matches!(kind, ItemSyntaxKind::TypeAlias(_)) {
-                        item.children()
-                            .iter()
-                            .filter_map(|child| output.node(*child))
-                            .filter_map(SyntaxNode::type_syntax)
-                            .find_map(SymbolIndexSupport::type_path)
-                    } else {
-                        None
-                    };
-                    let target_namespace =
-                        SymbolIndexSupport::associated_namespace(kind, namespace, &name);
-                    self.push_expansion_symbol(ExpansionSymbolInput {
-                        name,
-                        kind: symbol_kind,
-                        visibility: SymbolIndexSupport::visibility(item_syntax.visibility().kind()),
-                        context_index: expansion.context_index,
-                        target_name: expansion.target_name.clone(),
-                        namespace: namespace.to_vec(),
-                        target_namespace,
-                        target_path,
-                        external_crate: None,
-                        file_path: expansion.callsite.start().path().to_path_buf(),
-                        cfg_condition: condition,
-                        expansion_id: expansion.id.clone(),
-                        resolution_offset: expansion.callsite.start().byte_offset(),
-                    });
-                }
-            }
-        }
-    }
-
-    fn collect_expansion_use_symbols(
-        &mut self,
-        expansion: &ExpansionRecord,
-        item: &SyntaxNode,
-        scope_id: AstNodeId,
-        namespace: &[String],
-    ) {
-        let mut pending = item.children().to_vec();
-        while let Some(id) = pending.pop() {
-            let Some(node) = expansion.virtual_source.node(id) else {
-                continue;
-            };
-            pending.extend(node.children().iter().copied());
-            let Some(leaf) = UseLeaf::project(&expansion.virtual_source, node) else {
-                continue;
-            };
-            let Some(root_item) = leaf.root_item_in_scope(&expansion.virtual_source, scope_id)
-            else {
-                continue;
-            };
-            let Some((name, path)) = leaf.into_binding() else {
-                continue;
-            };
-            let root_syntax = root_item.item_syntax();
-            let cfg_condition = expansion
-                .virtual_configured
-                .node(node.id())
-                .and_then(|configured| configured.availability_condition())
-                .map(str::to_owned)
-                .or_else(|| expansion.effective_cfg.clone());
-            self.push_expansion_symbol(ExpansionSymbolInput {
-                name,
-                kind: SymbolKind::UseAlias,
-                visibility: root_syntax.map_or(SymbolVisibility::Private, |syntax| {
-                    SymbolIndexSupport::visibility(syntax.visibility().kind())
-                }),
-                context_index: expansion.context_index,
-                target_name: expansion.target_name.clone(),
-                namespace: namespace.to_vec(),
-                target_namespace: None,
-                target_path: Some(path),
-                external_crate: None,
-                file_path: expansion.callsite.start().path().to_path_buf(),
-                cfg_condition,
-                expansion_id: expansion.id.clone(),
-                resolution_offset: expansion.callsite.start().byte_offset(),
-            });
-        }
-    }
-
-    fn push_expansion_symbol(&mut self, input: ExpansionSymbolInput) {
-        let symbol = SymbolRecord::new(SymbolRecordData {
-            name: input.name,
-            kind: input.kind,
-            visibility: input.visibility,
-            context_index: input.context_index,
-            target_name: input.target_name,
-            namespace: input.namespace,
-            target_namespace: input.target_namespace,
-            target_path: input.target_path,
-            external_crate: input.external_crate,
-            file_path: input.file_path,
-            span: None,
-            cfg_condition: input.cfg_condition,
-        })
-        .into_resolution_overlay(input.expansion_id, input.resolution_offset);
-        self.index.push_resolution_symbol(symbol);
     }
 
     fn collect_root_item(&mut self, module: &ModuleNode, node: &SyntaxNode) {

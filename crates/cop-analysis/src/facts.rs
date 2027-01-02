@@ -2,6 +2,7 @@ mod alias_owner;
 mod api_dependencies;
 mod api_surface;
 mod collector;
+mod expansion;
 mod impl_owner;
 mod records;
 mod recursive_types;
@@ -11,6 +12,8 @@ pub use records::{
     AnalysisReference, ApiDependency, CfgMacroFact, CoverageRegion, CoverageRegionKind,
     DeclarationFact, ImplOwnerCandidate, ImplOwnerRecord, TypeAliasFact,
 };
+
+pub(super) use records::{AnalysisReferenceData, ImplOwnerRecordData};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,6 +41,7 @@ use crate::{
         SymbolIndexSupport, SymbolKind, SymbolRecord,
     },
     syntax_facts::{ModuleSyntaxFacts, SyntaxFactsCollector},
+    CfgDecision,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -198,6 +202,7 @@ impl AnalysisFacts {
                     declaration_dependency_owner: raw.declaration_dependency_owner,
                     segments: raw.segments,
                     bounds: raw.bounds,
+                    expansion_id: None,
                     condition: raw.condition,
                     supported: raw.supported,
                     alias: raw.alias,
@@ -210,7 +215,8 @@ impl AnalysisFacts {
                 facts.references.push(reference);
             }
         }
-        facts.collect_type_alias_facts(modules);
+        expansion::ExpansionFactCollector::collect(&mut facts, modules, expansions);
+        facts.collect_type_alias_facts(modules, expansions);
         for (index, module) in modules.iter().enumerate() {
             facts.resolve_impl_owners(module, ModuleId(index), modules);
         }
@@ -315,6 +321,19 @@ impl AnalysisFacts {
     ) -> Option<&AnalysisReference> {
         self.references_for_module(module).find(|reference| {
             reference.bounds() == bounds && reference.kind() != ReferenceKind::Use
+        })
+    }
+
+    pub fn reference_at_in_expansion(
+        &self,
+        module: &ModuleNode,
+        bounds: Range<usize>,
+        expansion_id: &str,
+    ) -> Option<&AnalysisReference> {
+        self.references_for_module(module).find(|reference| {
+            reference.bounds() == bounds
+                && reference.kind() != ReferenceKind::Use
+                && reference.expansion_id() == Some(expansion_id)
         })
     }
 
@@ -443,7 +462,7 @@ impl AnalysisFacts {
             })
     }
 
-    fn record_reference_relations(&mut self, reference: &AnalysisReference) {
+    pub(super) fn record_reference_relations(&mut self, reference: &AnalysisReference) {
         let mut definitions = BTreeMap::new();
         for resolution in reference.prefix_resolutions() {
             if let ResolutionTarget::Definition(definition) = resolution.target() {
@@ -538,6 +557,9 @@ impl AnalysisFacts {
             .push(ImplOwnerRecord::new(records::ImplOwnerRecordData {
                 module_id,
                 bounds: item.start()..item.end(),
+                expansion_callsite: None,
+                expansion_id: None,
+                resolution_anchor: None,
                 condition: module
                     .configured_ast()
                     .condition_for_span(item.start(), item.end())
@@ -585,7 +607,7 @@ impl AnalysisFacts {
             }));
     }
 
-    fn collect_type_alias_facts(&mut self, modules: &[ModuleNode]) {
+    fn collect_type_alias_facts(&mut self, modules: &[ModuleNode], expansions: &[ExpansionRecord]) {
         let aliases = self
             .symbols
             .definitions()
@@ -663,14 +685,109 @@ impl AnalysisFacts {
             };
             self.type_aliases.insert(
                 alias.definition_id(),
-                TypeAliasFact::new(
-                    alias.definition_id(),
+                TypeAliasFact::new(records::TypeAliasFactData {
+                    definition: alias.definition_id(),
                     module_id,
-                    alias.cfg_condition().map(str::to_owned),
+                    expansion_id: None,
+                    condition: alias.cfg_condition().map(str::to_owned),
                     parameters,
                     right_hand_side,
-                ),
+                }),
             );
+        }
+        self.collect_expansion_type_alias_facts(modules, expansions);
+    }
+
+    fn collect_expansion_type_alias_facts(
+        &mut self,
+        modules: &[ModuleNode],
+        expansions: &[ExpansionRecord],
+    ) {
+        for expansion in expansions {
+            let Some(module_index) = modules.iter().position(|module| {
+                module.context_index() == expansion.context_index()
+                    && module.target_name() == expansion.target_name()
+                    && module.namespace() == expansion.module_namespace()
+                    && module.file_path() == expansion.callsite().start().path()
+            }) else {
+                continue;
+            };
+            let module_id = ModuleId(module_index);
+            let output = expansion.virtual_source();
+            for node in output.syntax_nodes() {
+                let Some(item) = node.item_syntax() else {
+                    continue;
+                };
+                let ItemSyntaxKind::TypeAlias(Some(name)) = item.kind() else {
+                    continue;
+                };
+                let Some(configured) = expansion.virtual_configured().node(node.id()) else {
+                    continue;
+                };
+                if configured.availability_decision() != CfgDecision::True {
+                    continue;
+                }
+                let namespace = expansion.module_namespace_for_node(node.id());
+                let definition = self
+                    .symbols
+                    .expansion_definitions()
+                    .iter()
+                    .find(|definition| {
+                        definition.kind() == SymbolKind::TypeAlias
+                            && definition.resolution_overlay_id() == Some(expansion.id())
+                            && definition.name() == name
+                            && definition
+                                .lexical_record()
+                                .is_some_and(|record| record.node_id() == node.id())
+                    })
+                    .or_else(|| {
+                        self.symbols
+                            .expansion_definitions()
+                            .iter()
+                            .find(|definition| {
+                                definition.kind() == SymbolKind::TypeAlias
+                                    && definition.resolution_overlay_id() == Some(expansion.id())
+                                    && definition.name() == name
+                                    && definition
+                                        .module_symbol()
+                                        .is_some_and(|symbol| symbol.namespace() == namespace)
+                            })
+                    });
+                let Some(definition) = definition else {
+                    continue;
+                };
+                let parameters = node
+                    .children()
+                    .iter()
+                    .filter_map(|child| output.node(*child))
+                    .filter_map(SyntaxNode::generic_parameter_syntax)
+                    .cloned()
+                    .collect();
+                let Some(right_hand_side) = node
+                    .children()
+                    .iter()
+                    .filter_map(|child| output.node(*child))
+                    .filter_map(SyntaxNode::type_syntax)
+                    .find(|ty| ty.bounds().start >= node.start())
+                    .cloned()
+                else {
+                    continue;
+                };
+                self.type_aliases.insert(
+                    definition.definition_id(),
+                    TypeAliasFact::new(records::TypeAliasFactData {
+                        definition: definition.definition_id(),
+                        module_id,
+                        expansion_id: Some(expansion.id().to_owned()),
+                        condition: configured
+                            .availability_condition()
+                            .map(str::to_owned)
+                            .or_else(|| expansion.effective_cfg().map(str::to_owned)),
+                        parameters,
+                        right_hand_side,
+                    }),
+                );
+            }
         }
     }
 

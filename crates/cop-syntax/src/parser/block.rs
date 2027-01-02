@@ -49,6 +49,7 @@ pub(super) struct BlockInput<'a> {
     pub(super) parent: AstNodeId,
     pub(super) macro_profiles: &'a [MacroProfileBinding],
     pub(super) defer_opaque_macro_diagnostics: bool,
+    pub(super) recognize_bound_macro_items: bool,
 }
 
 struct BlockParseContext<'a> {
@@ -59,6 +60,7 @@ struct BlockParseContext<'a> {
     ast_nodes: &'a mut Vec<SyntaxNode>,
     macro_profiles: &'a [MacroProfileBinding],
     defer_opaque_macro_diagnostics: bool,
+    recognize_bound_macro_items: bool,
 }
 
 impl BlockParser {
@@ -109,6 +111,7 @@ impl BlockParser {
             parent,
             macro_profiles,
             defer_opaque_macro_diagnostics,
+            recognize_bound_macro_items,
         } = input;
         let mut context = BlockParseContext {
             source,
@@ -118,6 +121,7 @@ impl BlockParser {
             ast_nodes,
             macro_profiles,
             defer_opaque_macro_diagnostics,
+            recognize_bound_macro_items,
         };
         Self::parse_scope(&mut context, start..end, parent);
     }
@@ -226,7 +230,12 @@ impl BlockParser {
                 break;
             }
             let start_index = attribute_cursor;
-            let kind = Self::statement_kind(context.tokens, start_index, context.macro_profiles);
+            let kind = Self::statement_kind(
+                context.tokens,
+                start_index,
+                context.macro_profiles,
+                context.recognize_bound_macro_items,
+            );
             if kind == SyntaxNodeKind::LocalItem {
                 let statement_end = Parser::parse_local_item(LocalItemInput {
                     source: context.source,
@@ -465,9 +474,11 @@ impl BlockParser {
         tokens: &[Token],
         start: usize,
         macro_profiles: &[MacroProfileBinding],
+        recognize_bound_macro_items: bool,
     ) -> SyntaxNodeKind {
         if Self::local_item_keyword(tokens, start).is_some()
-            || Self::bound_brace_macro_item(tokens, start, macro_profiles)
+            || (recognize_bound_macro_items
+                && Self::bound_macro_item(tokens, start, macro_profiles))
         {
             SyntaxNodeKind::LocalItem
         } else {
@@ -475,7 +486,7 @@ impl BlockParser {
         }
     }
 
-    fn bound_brace_macro_item(
+    fn bound_macro_item(
         tokens: &[Token],
         start: usize,
         macro_profiles: &[MacroProfileBinding],
@@ -483,28 +494,20 @@ impl BlockParser {
         let Some(end) = SyntaxCollector::macro_item_end(tokens, start) else {
             return false;
         };
-        let Some(bang) = (start..end).find(|index| Recovery::is_punctuation(&tokens[*index], "!"))
-        else {
-            return false;
-        };
-        if !tokens
-            .get(bang + 1)
-            .is_some_and(|token| matches!(token.kind(), TokenKind::OpenDelimiter(Delimiter::Brace)))
-            || tokens
-                .get(end + 1)
-                .is_some_and(|token| Recovery::is_punctuation(token, ";"))
-        {
-            return false;
-        }
         let Some(first) = tokens.get(start) else {
             return false;
         };
         let Some(last) = tokens.get(end) else {
             return false;
         };
-        let bounds = first.start()..last.end();
+        let core_bounds = first.start()..last.end();
+        let item_end = tokens
+            .get(end + 1)
+            .filter(|token| Recovery::is_punctuation(token, ";"))
+            .map_or(last.end(), Token::end);
+        let item_bounds = first.start()..item_end;
         macro_profiles.iter().any(|binding| {
-            binding.call_bounds() == bounds
+            (binding.call_bounds() == core_bounds || binding.call_bounds() == item_bounds)
                 && (binding.local_definition().is_some() || binding.matcher_definition().is_some())
         })
     }

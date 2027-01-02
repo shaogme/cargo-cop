@@ -1,4 +1,5 @@
 use cop_cfg::CfgCondition;
+use cop_syntax::{AstNodeId, ParseOutput, SyntaxNodeKind};
 
 use crate::{cfg_eval::CfgDecision, ConfiguredAst};
 
@@ -45,10 +46,14 @@ impl ConfiguredAttribute {
 }
 
 impl LintAttributeCollector {
-    pub(super) fn collect(configured_ast: &ConfiguredAst) -> Vec<ConfiguredAttribute> {
+    pub(super) fn collect(
+        configured_ast: &ConfiguredAst,
+        output: &ParseOutput,
+    ) -> Vec<ConfiguredAttribute> {
         let mut relaxations = configured_ast
             .nodes()
             .iter()
+            .filter(|node| !Self::inside_macro_syntax(output, node.ast_node_id()))
             .filter(|node| node.availability_decision() != CfgDecision::False)
             .flat_map(|node| {
                 node.attribute_evaluation()
@@ -77,6 +82,26 @@ impl LintAttributeCollector {
         relaxations.sort_unstable_by_key(|attribute| (attribute.start(), attribute.end()));
         relaxations.dedup();
         relaxations
+    }
+
+    fn inside_macro_syntax(output: &ParseOutput, node_id: AstNodeId) -> bool {
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let Some(node) = output.node(id) else {
+                return true;
+            };
+            if matches!(
+                node.kind(),
+                SyntaxNodeKind::MacroInput
+                    | SyntaxNodeKind::MacroCapture
+                    | SyntaxNodeKind::MacroLiteral
+            ) || id != node_id && node.kind() == SyntaxNodeKind::MacroDefinition
+            {
+                return true;
+            }
+            current = node.parent();
+        }
+        false
     }
 }
 

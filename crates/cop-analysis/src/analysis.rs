@@ -143,8 +143,8 @@ impl ProjectAnalyzer {
 }
 
 fn sort_expansions(expansions: &mut Vec<ExpansionRecord>) {
-    expansions.sort_by(|left, right| left.id.cmp(&right.id));
-    expansions.dedup_by(|left, right| left.id == right.id);
+    expansions.sort_by(|left, right| left.id().cmp(right.id()));
+    expansions.dedup_by(|left, right| left.id() == right.id());
 }
 
 fn sort_modules(modules: &mut [ModuleNode]) {
@@ -187,6 +187,10 @@ fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
 impl AnalysisSnapshot {
     pub fn modules(&self) -> &[ModuleNode] {
         &self.modules
+    }
+
+    pub fn expansions(&self) -> &[ExpansionRecord] {
+        &self.expansions
     }
 
     pub fn child_module(&self, parent: &ModuleNode, name: &str) -> Option<&ModuleNode> {

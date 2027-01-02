@@ -1,11 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use cop_cargo::{SelectedPackage, TargetContext, WorkspaceDependencyProvider};
 use cop_model::ScanStatus;
 use cop_syntax::{
     AstNodeId, CoverageStatus, ItemSyntaxKind, MacroDefinition, MacroMatcherBinding,
-    MacroProviderContext, MacroProviderContextData, ParseOutput, RustEdition, SyntaxNode,
-    VisibilityKind,
+    MacroProviderContext, MacroProviderContextData, ParseOutput, RustEdition, SourceFile,
+    SyntaxNode, VisibilityKind,
 };
 
 use crate::{
@@ -34,6 +37,7 @@ struct WorkspaceMacroContext {
 struct WorkspaceMacroDefinition {
     binding: MacroMatcherBinding,
     stable_id: String,
+    source: Arc<SourceFile>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,7 +142,7 @@ impl WorkspaceMacroCatalog {
                     .collect::<Vec<_>>();
                 let target_expansions = expansions
                     .iter()
-                    .filter(|expansion| expansion.context_index == context_index)
+                    .filter(|expansion| expansion.context_index() == context_index)
                     .cloned()
                     .collect::<Vec<_>>();
                 provider.resolution_symbols =
@@ -216,6 +220,17 @@ impl WorkspaceMacroCatalog {
             .any(|definition| definition.stable_id == macro_context.stable_identity());
         (known_macro && provider.coverage_complete)
             .then_some(provider.resolution_symbols.as_slice())
+    }
+
+    pub(crate) fn provider_definition_source(
+        &self,
+        stable_identity: &str,
+    ) -> Option<Arc<SourceFile>> {
+        self.providers
+            .values()
+            .flat_map(|provider| provider.definitions.values())
+            .find(|definition| definition.stable_id == stable_identity)
+            .map(|definition| Arc::clone(&definition.source))
     }
 
     pub(crate) fn lookup(&self, request: WorkspaceMacroLookupRequest<'_>) -> WorkspaceMacroLookup {
@@ -435,9 +450,14 @@ impl WorkspaceMacroCatalog {
             }
             Some(_) => {}
             None if !provider.unknown_definitions.contains(&macro_name) => {
-                provider
-                    .definitions
-                    .insert(macro_name, WorkspaceMacroDefinition { binding, stable_id });
+                provider.definitions.insert(
+                    macro_name,
+                    WorkspaceMacroDefinition {
+                        binding,
+                        stable_id,
+                        source: Arc::new(module.parse_output().source().clone()),
+                    },
+                );
             }
             None => {}
         }
@@ -701,6 +721,7 @@ fn provider(symbol_name: &str) -> WorkspaceMacroProvider {
                     Vec::new(),
                 ),
                 stable_id: "macro:base:check".to_owned(),
+                source: Arc::new(SourceFile::new("src/lib.rs", "")),
             },
         )]
         .into(),

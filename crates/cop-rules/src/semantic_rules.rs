@@ -69,7 +69,7 @@ impl SemanticRuleSet {
             return Ok(());
         }
         for reference in snapshot.facts().references_for_module(module) {
-            if reference.is_glob() {
+            if reference.expansion_id().is_some() || reference.is_glob() {
                 continue;
             }
             check_parent_path(reference, module, snapshot, diagnostics, adapter)?;
@@ -142,12 +142,14 @@ impl SemanticRuleSet {
             push_impl_analysis_issue(
                 module,
                 diagnostics,
+                implementation,
                 trait_bounds,
                 t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
             );
             return Ok(());
         }
-        let Some(trait_reference) = snapshot.facts().reference_at(module, trait_bounds.clone())
+        let Some(trait_reference) =
+            reference_for_implementation(snapshot, module, implementation, trait_bounds.clone())
         else {
             if DeclarationScope::cfg_exclusive_declaration_exists(
                 snapshot,
@@ -162,6 +164,7 @@ impl SemanticRuleSet {
             push_impl_analysis_issue(
                 module,
                 diagnostics,
+                implementation,
                 trait_bounds,
                 t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
             );
@@ -178,6 +181,7 @@ impl SemanticRuleSet {
                 push_impl_analysis_issue(
                     module,
                     diagnostics,
+                    implementation,
                     trait_bounds,
                     t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
                 );
@@ -204,6 +208,7 @@ impl SemanticRuleSet {
                 push_impl_analysis_issue(
                     module,
                     diagnostics,
+                    implementation,
                     trait_bounds,
                     t!(name: "rule.impl_trait_unresolved", args: { trait_path: path.as_str() })?,
                 );
@@ -238,7 +243,9 @@ impl SemanticRuleSet {
         }
         if implementation
             .target_bounds()
-            .and_then(|bounds| snapshot.facts().reference_at(module, bounds))
+            .and_then(|bounds| {
+                reference_for_implementation(snapshot, module, implementation, bounds)
+            })
             .is_some_and(|reference| TypeOriginResolver::is_non_type_target(reference.resolution()))
         {
             return Ok(());
@@ -269,6 +276,11 @@ impl SemanticRuleSet {
                     RuleId::ImplLocality,
                     t!("rule.impl_inherent_target")?,
                     Some(bounds),
+                )
+                .with_expansion_id(
+                    implementation.expansion_id(),
+                    implementation.bounds().start,
+                    implementation.condition().map(str::to_owned),
                 ),
             );
             return Ok(());
@@ -283,11 +295,18 @@ impl SemanticRuleSet {
                     RuleId::ImplLocality,
                     t!(name: "rule.impl_cross_file", args: { target: definition.name() })?,
                     Some(bounds),
+                )
+                .with_expansion_id(
+                    implementation.expansion_id(),
+                    implementation.bounds().start,
+                    implementation.condition().map(str::to_owned),
                 ),
             );
             return Ok(());
         }
-        let Some(reference) = snapshot.facts().reference_at(module, bounds.clone()) else {
+        let Some(reference) =
+            reference_for_implementation(snapshot, module, implementation, bounds.clone())
+        else {
             if DeclarationScope::cfg_exclusive_declaration_exists(
                 snapshot,
                 module,
@@ -338,6 +357,11 @@ impl SemanticRuleSet {
                             RuleId::ImplLocality,
                             t!(name: "rule.impl_cross_file", args: { target: anchor.definition().name() })?,
                             Some(bounds),
+                        )
+                        .with_expansion_id(
+                            implementation.expansion_id(),
+                            implementation.bounds().start,
+                            implementation.condition().map(str::to_owned),
                         ),
                     );
                 }
@@ -359,6 +383,11 @@ impl SemanticRuleSet {
                         RuleId::ImplLocality,
                         t!("rule.impl_inherent_target")?,
                         Some(bounds),
+                    )
+                    .with_expansion_id(
+                        implementation.expansion_id(),
+                        implementation.bounds().start,
+                        implementation.condition().map(str::to_owned),
                     ),
                 );
             }
@@ -535,6 +564,21 @@ impl SemanticRuleSet {
     }
 }
 
+fn reference_for_implementation<'a>(
+    snapshot: &'a AnalysisSnapshot,
+    module: &ModuleNode,
+    implementation: &ImplOwnerRecord,
+    bounds: Range<usize>,
+) -> Option<&'a AnalysisReference> {
+    if let Some(expansion_id) = implementation.expansion_id() {
+        snapshot
+            .facts()
+            .reference_at_in_expansion(module, bounds, expansion_id)
+    } else {
+        snapshot.facts().reference_at(module, bounds)
+    }
+}
+
 fn check_parent_path(
     reference: &AnalysisReference,
     module: &ModuleNode,
@@ -611,7 +655,7 @@ fn push_unknown_type_issue(
             TypeOriginResolver::implementation_target_name(module, implementation, &bounds)
         });
     let message = t!(name: "rule.impl_target_unresolved", args: { target: target.as_str() })?;
-    push_impl_analysis_issue(module, diagnostics, bounds, message);
+    push_impl_analysis_issue(module, diagnostics, implementation, bounds, message);
     Ok(())
 }
 
@@ -627,13 +671,14 @@ fn push_unresolved_target_issue(
         .map(|path| path.join("::"))
         .unwrap_or_else(|| "<unknown>".to_owned());
     let message = t!(name: "rule.impl_target_unresolved", args: { target: target.as_str() })?;
-    push_impl_analysis_issue(module, diagnostics, bounds, message);
+    push_impl_analysis_issue(module, diagnostics, implementation, bounds, message);
     Ok(())
 }
 
 fn push_impl_analysis_issue(
     module: &ModuleNode,
     diagnostics: &mut Vec<Diagnostic>,
+    implementation: &ImplOwnerRecord,
     bounds: Range<usize>,
     message: Cow<'static, str>,
 ) {
@@ -648,12 +693,20 @@ fn push_impl_analysis_issue(
     .with_target_kind(module.target_kind().to_vec())
     .with_target_triple(module.target_triple())
     .with_namespace(format!("crate::{}", module.namespace().join("::")));
-    if let Ok(span) = module
-        .parse_output()
-        .source()
-        .span(bounds.start, bounds.end)
-    {
+    if let Some(span) = implementation.expansion_callsite().cloned().or_else(|| {
+        module
+            .parse_output()
+            .source()
+            .span(bounds.start, bounds.end)
+            .ok()
+    }) {
         issue = issue.with_span(span);
+    }
+    if let Some(expansion_id) = implementation.expansion_id() {
+        issue = issue.with_detail(format!(
+            "cop-expansion:{expansion_id}:{}",
+            implementation.bounds().start
+        ));
     }
     diagnostics.push(issue);
 }

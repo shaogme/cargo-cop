@@ -57,6 +57,13 @@ impl ModuleNode {
         Self { data }
     }
 
+    pub fn with_resolution_namespace(&self, namespace: &[String]) -> Self {
+        let mut module = self.clone();
+        module.data.parent_namespace = namespace[..namespace.len().saturating_sub(1)].to_vec();
+        module.data.namespace = namespace.to_vec();
+        module
+    }
+
     pub(super) fn module_dir(&self) -> Option<&Path> {
         self.data.module_dir.as_deref()
     }

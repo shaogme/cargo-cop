@@ -50,11 +50,14 @@ pub(super) struct LexicalDefinitionData {
     pub(super) name: String,
     pub(super) kind: SymbolKind,
     pub(super) declaration: Range<usize>,
+    pub(super) resolution_anchor: usize,
     pub(super) scope: Range<usize>,
     pub(super) visible_from: usize,
     pub(super) cfg_condition: Option<String>,
     pub(super) target_path: Option<Vec<String>>,
+    pub(super) target_namespace: Option<Vec<String>>,
     pub(super) resolution_overlay_id: Option<String>,
+    pub(super) virtual_scope: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,11 +71,14 @@ pub struct LexicalDefinitionRecord {
     name: String,
     kind: SymbolKind,
     declaration: Range<usize>,
+    resolution_anchor: usize,
     scope: Range<usize>,
     visible_from: usize,
     cfg_condition: Option<String>,
     target_path: Option<Vec<String>>,
+    target_namespace: Option<Vec<String>>,
     resolution_overlay_id: Option<String>,
+    virtual_scope: bool,
 }
 
 impl LexicalDefinitionRecord {
@@ -87,11 +93,14 @@ impl LexicalDefinitionRecord {
             name: data.name,
             kind: data.kind,
             declaration: data.declaration,
+            resolution_anchor: data.resolution_anchor,
             scope: data.scope,
             visible_from: data.visible_from,
             cfg_condition: data.cfg_condition,
             target_path: data.target_path,
+            target_namespace: data.target_namespace,
             resolution_overlay_id: data.resolution_overlay_id,
+            virtual_scope: data.virtual_scope,
         }
     }
 
@@ -135,6 +144,10 @@ impl LexicalDefinitionRecord {
         self.declaration.clone()
     }
 
+    pub(crate) const fn resolution_anchor(&self) -> usize {
+        self.resolution_anchor
+    }
+
     pub fn scope(&self) -> Range<usize> {
         self.scope.clone()
     }
@@ -151,8 +164,20 @@ impl LexicalDefinitionRecord {
         self.target_path.as_deref()
     }
 
+    pub(crate) fn target_namespace(&self) -> Option<&[String]> {
+        self.target_namespace.as_deref()
+    }
+
     pub fn is_resolution_overlay(&self) -> bool {
         self.resolution_overlay_id.is_some()
+    }
+
+    pub(crate) const fn is_virtual_scope(&self) -> bool {
+        self.virtual_scope
+    }
+
+    pub(crate) fn resolution_overlay_id(&self) -> Option<&str> {
+        self.resolution_overlay_id.as_deref()
     }
 }
 
@@ -228,6 +253,15 @@ impl DefinitionRecord {
             || self
                 .lexical_record()
                 .is_some_and(LexicalDefinitionRecord::is_resolution_overlay)
+    }
+
+    pub(crate) fn resolution_overlay_id(&self) -> Option<&str> {
+        self.module_symbol()
+            .and_then(SymbolRecord::resolution_overlay_id)
+            .or_else(|| {
+                self.lexical_record()
+                    .and_then(LexicalDefinitionRecord::resolution_overlay_id)
+            })
     }
 
     pub fn lexical_record(&self) -> Option<&LexicalDefinitionRecord> {

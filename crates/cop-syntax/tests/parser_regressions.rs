@@ -472,6 +472,39 @@ fn local_macro_item_statement_meta_and_empty_visibility_captures_are_retained() 
 }
 
 #[test]
+fn bound_semicolon_macro_calls_in_blocks_are_local_items() {
+    let source = "macro_rules! emit { () => { fn generated() {} }; }\nfn caller() { emit!(); }\n";
+    let parsed = parse_with_local_binding(source, "2021", RustEdition::E2021, "emit");
+
+    assert!(parsed.syntax_nodes().iter().any(|node| {
+        node.kind() == SyntaxNodeKind::Macro
+            && matches!(
+                node.item_syntax().map(|item| item.kind()),
+                Some(ItemSyntaxKind::Macro(_))
+            )
+            && parsed
+                .source()
+                .slice(node.start(), node.end())
+                .is_some_and(|text| text == "emit!();")
+    }));
+    assert!(parsed
+        .syntax_nodes()
+        .iter()
+        .find_map(|node| {
+            node.macro_invocation().filter(|invocation| {
+                parsed
+                    .source()
+                    .slice(invocation.start(), invocation.end())
+                    .is_some_and(|text| text.starts_with("emit!"))
+            })
+        })
+        .is_some_and(|invocation| matches!(
+            invocation.input().status(),
+            MacroInputParseResult::Matcher(MacroMatcherOutcome::Matched { .. })
+        )));
+}
+
+#[test]
 fn local_macro_nested_repetitions_keep_each_occurrence_path() {
     let parsed = parse_with_local_binding(
         "macro_rules! nested { ($( $($name:ident),* );*) => {}; }\n\

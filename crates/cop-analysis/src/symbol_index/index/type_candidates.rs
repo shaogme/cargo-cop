@@ -3,8 +3,8 @@ use cop_cfg::CfgCondition;
 use crate::{
     module_graph::ModuleNode,
     symbol_index::{
-        DefinitionId, DefinitionRecord, LexicalDefinitionRecord, PathNamespace, ResolutionTarget,
-        SymbolIndex, SymbolIndexSupport, SymbolKind, SymbolRecord,
+        DefinitionId, DefinitionRecord, ExpansionPathResolutionQuery, LexicalDefinitionRecord,
+        PathNamespace, ResolutionTarget, SymbolIndex, SymbolIndexSupport, SymbolKind, SymbolRecord,
     },
 };
 
@@ -43,12 +43,27 @@ impl TypeDefinitionCandidateResolver {
                 let Some(target_path) = definition.target_path() else {
                     return true;
                 };
-                let resolution = index.resolve_path_at_in_namespace(
-                    module,
-                    target_path,
-                    Some(definition.declaration()),
-                    PathNamespace::Type,
-                );
+                let declaration = definition.declaration();
+                let resolution = if let Some(expansion_id) = definition.resolution_overlay_id() {
+                    index.resolve_path_at_in_namespace_for_expansion(ExpansionPathResolutionQuery {
+                        module,
+                        path: target_path,
+                        source_range: Some(
+                            definition.resolution_anchor()..definition.resolution_anchor(),
+                        ),
+                        fallback_source_range: Some(declaration.start..declaration.start),
+                        path_namespace: PathNamespace::Type,
+                        query_condition,
+                        expansion_id,
+                    })
+                } else {
+                    index.resolve_path_at_in_namespace(
+                        module,
+                        target_path,
+                        Some(definition.resolution_anchor()..definition.resolution_anchor()),
+                        PathNamespace::Type,
+                    )
+                };
                 !matches!(resolution.target(), ResolutionTarget::NonType)
             })
             .collect::<Vec<_>>();

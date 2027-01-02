@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
+    sync::Arc,
 };
 
 use crate::{
@@ -31,6 +32,10 @@ pub enum MacroExpansionFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MacroTokenProvenance {
     Definition(Range<usize>),
+    DefinitionSource {
+        bounds: Range<usize>,
+        source: Option<Arc<SourceFile>>,
+    },
     Invocation(Range<usize>),
     DefinitionCrate {
         bounds: Range<usize>,
@@ -113,6 +118,20 @@ impl MacroExpansion {
 
     pub fn tokens(&self) -> &[MacroExpansionToken] {
         &self.tokens
+    }
+
+    pub fn tokens_for_output_range(&self, bounds: Range<usize>) -> Vec<&MacroExpansionToken> {
+        self.tokens
+            .iter()
+            .filter(|token| {
+                let token_bounds = token.output_bounds();
+                if bounds.is_empty() {
+                    token_bounds.start <= bounds.start && bounds.start <= token_bounds.end
+                } else {
+                    token_bounds.start < bounds.end && bounds.start < token_bounds.end
+                }
+            })
+            .collect()
     }
 
     pub fn operation_count(&self) -> usize {

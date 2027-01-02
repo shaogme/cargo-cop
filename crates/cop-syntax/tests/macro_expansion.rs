@@ -1,13 +1,15 @@
 use cop_syntax::{
-    ItemSyntaxKind, LocalMacroBinding, MacroCaptureCoverage, MacroDefinitionId, MacroExpander,
-    MacroExpansionFailure, MacroInputParseResult, MacroMatcherOutcome, MacroProfileBinding,
-    MacroTokenProvenance, ParseOptions, RustEdition, RustParser, SourceFile,
+    ItemExpansionCoverage, ItemSyntaxKind, LocalMacroBinding, MacroCaptureCoverage,
+    MacroDefinitionId, MacroExpander, MacroExpansion, MacroExpansionFailure, MacroInputParseResult,
+    MacroMatcherOutcome, MacroProfileBinding, MacroTokenProvenance, ParseOptions, RustEdition,
+    RustParser, SourceFile,
 };
 
 struct ExpansionResult {
     text: String,
     selected_arm: usize,
     provenance: Vec<String>,
+    expansion: MacroExpansion,
 }
 
 fn expand(text: &str) -> Result<ExpansionResult, MacroExpansionFailure> {
@@ -55,6 +57,7 @@ fn expand(text: &str) -> Result<ExpansionResult, MacroExpansionFailure> {
         .iter()
         .map(|token| match token.provenance() {
             MacroTokenProvenance::Definition(_) => "definition".to_owned(),
+            MacroTokenProvenance::DefinitionSource { .. } => "definition-source".to_owned(),
             MacroTokenProvenance::Invocation(_) => "invocation".to_owned(),
             MacroTokenProvenance::DefinitionCrate { crate_root, .. } => {
                 format!("crate:{}", crate_root.as_deref().unwrap_or("unknown"))
@@ -66,6 +69,7 @@ fn expand(text: &str) -> Result<ExpansionResult, MacroExpansionFailure> {
         text: expansion.text().to_owned(),
         selected_arm: expansion.selected_arm(),
         provenance,
+        expansion,
     })
 }
 
@@ -238,4 +242,79 @@ fn macro_expansion_uses_no_ast_offsets_as_source_locations() {
         .provenance
         .iter()
         .any(|origin| origin == "invocation"));
+}
+
+#[test]
+fn item_expansion_parser_accepts_the_supported_item_families() {
+    let source = SourceFile::new(
+        "<macro-expansion>",
+        r#"
+mod inline { pub struct Inner; }
+mod external;
+use core::fmt::Debug;
+extern crate alloc;
+extern "C" { fn foreign(); static FOREIGN: i32; }
+pub struct Record { pub value: i32 }
+enum Choice { First }
+union Bits { integer: u32 }
+type Alias = Record;
+trait Contract { type Output; const VALUE: u8; fn method(&self); }
+const VALUE: usize = 1;
+static GLOBAL: usize = 2;
+fn free_function() {}
+impl Record { fn inherent(&self) {} }
+impl Contract for Record { type Output = Self; const VALUE: u8 = 1; fn method(&self) {} }
+macro_rules! nested { () => { struct Nested; }; }
+nested!();
+"#,
+    );
+
+    let expansion = RustParser::parse_item_expansion(source, ParseOptions::new("2021"))
+        .expect("parse complete item expansion");
+
+    assert_eq!(expansion.coverage(), ItemExpansionCoverage::Complete);
+    assert_eq!(expansion.items().len(), 17);
+    assert!(expansion.item_count() > expansion.items().len());
+}
+
+#[test]
+fn item_expansion_parser_rejects_invalid_and_uncovered_items() {
+    let invalid = RustParser::parse_item_expansion(
+        SourceFile::new("<macro-expansion>", "struct Broken { value: u32;"),
+        ParseOptions::new("2021"),
+    )
+    .expect("parse invalid expansion with coverage result");
+    assert_eq!(invalid.coverage(), ItemExpansionCoverage::Invalid);
+
+    let unsupported = RustParser::parse_item_expansion(
+        SourceFile::new("<macro-expansion>", "pub unsupported_item!;"),
+        ParseOptions::new("2021"),
+    )
+    .expect("parse unsupported expansion with coverage result");
+    assert_eq!(unsupported.coverage(), ItemExpansionCoverage::Unsupported);
+}
+
+#[test]
+fn generated_item_ranges_can_be_mapped_back_to_their_source_tokens() {
+    let source_text = "macro_rules! make { ($name:ident) => { fn $name() {} }; } make!(created);";
+    let expansion = expand(source_text).expect("expand item");
+    let tokens = expansion
+        .expansion
+        .tokens_for_output_range(0..expansion.text.len())
+        .into_iter()
+        .collect::<Vec<_>>();
+
+    assert!(!tokens.is_empty());
+    assert!(tokens.iter().all(|token| {
+        expansion
+            .text
+            .get(token.output_bounds())
+            .is_some_and(|text| text == token.text())
+    }));
+    assert!(tokens
+        .iter()
+        .any(|token| matches!(token.provenance(), MacroTokenProvenance::Invocation(_))));
+    assert!(tokens
+        .iter()
+        .any(|token| matches!(token.provenance(), MacroTokenProvenance::Definition(_))));
 }

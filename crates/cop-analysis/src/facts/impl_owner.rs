@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use crate::{
     module_graph::ModuleNode,
     symbol_index::{
-        DefinitionId, PathNamespace, ResolutionTarget, SymbolIndexSupport, SymbolKind,
-        TypeDefinitionCandidate,
+        DefinitionId, ExpansionTypeDefinitionQuery, PathNamespace, ResolutionTarget,
+        SymbolIndexSupport, SymbolKind, TypeDefinitionCandidate,
     },
 };
 
@@ -56,12 +56,18 @@ impl ImplOwnerResolver {
         else {
             return None;
         };
+        let resolution_anchor = implementation
+            .resolution_anchor()
+            .unwrap_or(target_bounds.start);
         let target_path = SymbolIndexSupport::type_path(target)?;
         let target_reference = facts
             .references_for_module(module)
             .filter(|reference| {
                 reference.namespace() == PathNamespace::Type
                     && reference.segments() == target_path
+                    && implementation
+                        .expansion_id()
+                        .is_none_or(|expansion_id| reference.expansion_id() == Some(expansion_id))
                     && target_bounds.start <= reference.bounds().start
                     && reference.bounds().end <= target_bounds.end
             })
@@ -79,17 +85,28 @@ impl ImplOwnerResolver {
             .collect::<Vec<_>>();
         let mut target_candidates = Vec::<TypeDefinitionCandidate>::new();
         if target_path.len() == 1 && target_path[0] != "::" {
-            target_candidates.extend(
-                facts
-                    .symbols()
-                    .type_definition_candidates_at(
+            let candidates = implementation.expansion_id().map_or_else(
+                || {
+                    facts.symbols().type_definition_candidates_at(
                         module,
-                        target_bounds.start,
+                        resolution_anchor,
                         &target_path[0],
                         implementation.condition(),
                     )
-                    .unwrap_or_default(),
+                },
+                |expansion_id| {
+                    facts.symbols().type_definition_candidates_at_in_expansion(
+                        ExpansionTypeDefinitionQuery {
+                            module,
+                            offset: resolution_anchor,
+                            name: &target_path[0],
+                            query_condition: implementation.condition(),
+                            expansion_id,
+                        },
+                    )
+                },
             );
+            target_candidates.extend(candidates.unwrap_or_default());
         }
         if let Some(definition) = direct_target.filter(|definition| {
             !target_candidates

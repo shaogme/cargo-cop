@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod expansion_rules;
 mod import_rules;
 mod manifest_rules;
 mod module_rules;
@@ -27,6 +28,7 @@ impl RuleEngine {
         import_rules::ImportRuleSet::run(snapshot, configuration, &mut diagnostics)?;
         semantic_rules::SemanticRuleSet::run(snapshot, configuration, &mut diagnostics)?;
         syntax_rules::SyntaxRuleSet::run(snapshot, configuration, &mut diagnostics)?;
+        expansion_rules::ExpansionRuleSet::run(snapshot, configuration, &mut diagnostics)?;
         Ok(diagnostics)
     }
 }

@@ -2,7 +2,7 @@ use std::{ops::Range, path::PathBuf};
 
 use cop_cargo::SelectedPackage;
 use cop_model::SourceSpan;
-use cop_syntax::{ItemSyntaxKind, SyntaxNode};
+use cop_syntax::{ItemSyntaxKind, SyntaxNode, SyntaxNodeKind};
 
 use crate::{cfg_eval::CfgDecision, module_graph::ModuleNode};
 
@@ -121,6 +121,15 @@ impl SymbolIndexBuilderSupport {
             let Some(ancestor) = output.node(id) else {
                 return false;
             };
+            if matches!(
+                ancestor.kind(),
+                SyntaxNodeKind::MacroInput
+                    | SyntaxNodeKind::MacroCapture
+                    | SyntaxNodeKind::MacroLiteral
+            ) || id != node.id() && ancestor.kind() == SyntaxNodeKind::MacroDefinition
+            {
+                return false;
+            }
             if id != node.id()
                 && ancestor
                     .item_syntax()

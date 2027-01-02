@@ -9,12 +9,12 @@ mod support;
 pub use definition::{
     DefinitionRecord, LexicalDefinitionRecord, LocalBindingId, PathNamespace, ResolutionTarget,
 };
-pub use index::{ConditionedPathResolutionQuery, SymbolIndex};
+pub use index::{ConditionedPathResolutionQuery, ExpansionPathResolutionQuery, SymbolIndex};
 pub use path_resolution::{PathResolution, PathRootIdentity, PathRootKind};
 pub use prelude::{ExternalItemIdentity, ExternalItemKind, ExternalItemSource};
 
 pub(crate) use builder::SymbolIndexBuilder;
-pub(crate) use index::TypeDefinitionCandidate;
+pub(crate) use index::{ExpansionTypeDefinitionQuery, TypeDefinitionCandidate};
 pub(crate) use support::SymbolIndexSupport;
 
 use std::{

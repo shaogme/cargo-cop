@@ -60,7 +60,11 @@ impl ImportRuleSet {
         for reference in snapshot
             .facts()
             .use_references_for_module(module)
-            .filter(|reference| reference.is_glob() && reference.is_supported())
+            .filter(|reference| {
+                reference.expansion_id().is_none()
+                    && reference.is_glob()
+                    && reference.is_supported()
+            })
         {
             let path = path_label(reference.segments());
             adapter.push(
@@ -86,7 +90,9 @@ impl ImportRuleSet {
         for reference in snapshot
             .facts()
             .references_for_module(module)
-            .filter(|reference| reference.kind() != ReferenceKind::Use)
+            .filter(|reference| {
+                reference.expansion_id().is_none() && reference.kind() != ReferenceKind::Use
+            })
         {
             let bounds = reference.bounds();
             if !is_inside_use_tree(bounds.start, use_tree_ranges) {

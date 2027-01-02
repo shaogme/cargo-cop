@@ -113,6 +113,21 @@ impl MacroCaptureEmitter {
                     context.ast_nodes,
                     context.issues,
                 );
+                if fragment == MacroFragmentSpecifier::Block {
+                    let source_bounds = Self::source_bounds(context.tokens, &bounds);
+                    SyntaxCollector::collect_opaque_macro_calls(
+                        OpaqueMacroCallScan {
+                            source: context.source,
+                            tokens: context.tokens,
+                            input: &source_bounds,
+                            parent,
+                            edition: context.edition,
+                            macro_profiles: context.macro_profiles,
+                        },
+                        context.ast_nodes,
+                        context.issues,
+                    );
+                }
                 Self::capture_coverage(capture, &bounds, issue_count, context)
             }
             MacroFragmentSpecifier::Type | MacroFragmentSpecifier::Path => {
@@ -203,6 +218,7 @@ impl MacroCaptureEmitter {
                         parent,
                         macro_profiles: context.macro_profiles,
                         defer_opaque_macro_diagnostics: true,
+                        recognize_bound_macro_items: false,
                     },
                     context.ast_nodes,
                     context.issues,

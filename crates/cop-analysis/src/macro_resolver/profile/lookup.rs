@@ -66,6 +66,27 @@ pub struct ResolvedMacroInput {
 }
 
 impl ResolvedMacroInput {
+    pub(crate) fn generated_local(
+        definition: LocalMacroBinding,
+        call: Range<usize>,
+        expansion_id: &str,
+        name: &str,
+    ) -> Self {
+        let definition_id = definition.definition().clone();
+        let definition_bounds = definition_id.bounds();
+        Self {
+            binding: MacroProfileBinding::local_matcher(call, definition),
+            identity: ResolvedMacroIdentity::Local {
+                definition: definition_id,
+                canonical_path: format!(
+                    "generated::{expansion_id}::{name}::{}..{}",
+                    definition_bounds.start, definition_bounds.end
+                ),
+            },
+            resolved_package: None,
+        }
+    }
+
     pub fn binding(&self) -> &MacroProfileBinding {
         &self.binding
     }
@@ -143,6 +164,15 @@ impl MacroPathResolver {
         scope_chain: &[AstNodeId],
     ) -> Option<LocalMacroBinding> {
         LocalMacroResolver::resolve_call(context, invocation, scope_chain)
+    }
+
+    pub(super) fn resolve_local_expansion_call(
+        context: MacroLookupContext<'_>,
+        path: &PathSyntax,
+        scope_chain: &[AstNodeId],
+        source_offset: usize,
+    ) -> Option<LocalMacroBinding> {
+        LocalMacroResolver::resolve_expansion_call(context, path, scope_chain, source_offset)
     }
 
     pub(super) fn bind_local(

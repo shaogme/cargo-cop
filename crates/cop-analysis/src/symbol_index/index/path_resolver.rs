@@ -10,7 +10,7 @@ use super::{
 use crate::{
     symbol_index::{
         definition::{LexicalDefinitionRecord, PathNamespace, ResolutionTarget},
-        local_bindings::LocalBindings,
+        local_bindings::{LocalBindingMatch, LocalBindings, LocalDefinitionQuery},
         path_resolution::{PathResolution, PathRootKind},
         prelude::{ExternalItemCatalog, ExternalItemSource, PreludeConfig},
         PathResolutionKind, SymbolIndexSupport, SymbolKind, SymbolRecord, VisibilityResult,
@@ -24,6 +24,8 @@ pub(super) struct PathResolutionQuery<'a> {
     pub(super) source_range: Option<Range<usize>>,
     pub(super) path_namespace: PathNamespace,
     pub(super) query_condition: Option<&'a str>,
+    pub(super) expansion_id: Option<&'a str>,
+    pub(super) fallback_source_range: Option<Range<usize>>,
 }
 
 pub(super) struct PathResolver<'a> {
@@ -65,12 +67,16 @@ impl<'a> PathResolver<'a> {
             source_range,
             path_namespace,
             query_condition,
+            expansion_id,
+            fallback_source_range,
         } = query;
         let mut state = ResolveState {
             module,
             context_index: module.context_index(),
             requester: module.namespace(),
             offset: source_range.map(|range| range.start),
+            expansion_id,
+            fallback_offset: fallback_source_range.map(|range| range.start),
             query_condition: query_condition.map(str::to_owned),
             no_implicit_prelude: module.no_implicit_prelude(),
             alias_chain: Vec::new(),
@@ -81,6 +87,112 @@ impl<'a> PathResolver<'a> {
             path_namespace,
         };
         self.resolve_inner(&mut state, module.namespace(), path)
+    }
+
+    fn find_type_definition<'b>(
+        &'b self,
+        state: &ResolveState<'_>,
+        name: &str,
+    ) -> Result<Option<&'b LexicalDefinitionRecord>, ()> {
+        if let (Some(expansion_id), Some(offset)) = (state.expansion_id, state.offset) {
+            let definitions =
+                self.local_bindings
+                    .find_type_definitions_in_expansion(LocalDefinitionQuery {
+                        module: state.module,
+                        offset,
+                        name,
+                        query_condition: state.query_condition.as_deref(),
+                        expansion_id: Some(expansion_id),
+                    })?;
+            if let Some(definition) = definitions.first() {
+                return Ok(Some(*definition));
+            }
+        }
+        let Some(offset) = state.fallback_offset.or(state.offset) else {
+            return Ok(None);
+        };
+        self.local_bindings.find_type_definition(
+            state.module,
+            offset,
+            name,
+            state.query_condition.as_deref(),
+        )
+    }
+
+    fn find_macro_alias_definition<'b>(
+        &'b self,
+        state: &ResolveState<'_>,
+        offset: usize,
+        name: &str,
+    ) -> Result<Option<&'b LexicalDefinitionRecord>, ()> {
+        let definition = self.local_bindings.find_macro_alias_definition(
+            state.module,
+            offset,
+            name,
+            state.query_condition.as_deref(),
+        )?;
+        if definition.is_some() {
+            return Ok(definition);
+        }
+        let Some(fallback_offset) = state.fallback_offset.filter(|value| *value != offset) else {
+            return Ok(None);
+        };
+        self.local_bindings.find_macro_alias_definition(
+            state.module,
+            fallback_offset,
+            name,
+            state.query_condition.as_deref(),
+        )
+    }
+
+    fn find_local_binding(
+        &self,
+        state: &ResolveState<'_>,
+        offset: usize,
+        name: &str,
+    ) -> Option<LocalBindingMatch> {
+        let primary =
+            self.local_bindings
+                .find(state.module, offset, name, state.query_condition.as_deref());
+        primary.or_else(|| {
+            state
+                .fallback_offset
+                .filter(|fallback_offset| *fallback_offset != offset)
+                .and_then(|offset| {
+                    self.local_bindings.find(
+                        state.module,
+                        offset,
+                        name,
+                        state.query_condition.as_deref(),
+                    )
+                })
+        })
+    }
+
+    fn find_value_definition<'b>(
+        &'b self,
+        state: &ResolveState<'_>,
+        offset: usize,
+        name: &str,
+    ) -> Result<Option<&'b LexicalDefinitionRecord>, ()> {
+        let definition = self.local_bindings.find_value_definition(
+            state.module,
+            offset,
+            name,
+            state.query_condition.as_deref(),
+        )?;
+        if definition.is_some() {
+            return Ok(definition);
+        }
+        let Some(fallback_offset) = state.fallback_offset.filter(|value| *value != offset) else {
+            return Ok(None);
+        };
+        self.local_bindings.find_value_definition(
+            state.module,
+            fallback_offset,
+            name,
+            state.query_condition.as_deref(),
+        )
     }
 
     fn resolve_inner(
@@ -138,23 +250,52 @@ impl<'a> PathResolver<'a> {
             .is_some_and(|segment| matches!(segment.as_str(), "crate" | "::" | "self" | "super"));
         if !has_explicit_scope && base == state.requester {
             if let Some(offset) = state.offset {
+                if matches!(
+                    state.path_namespace,
+                    PathNamespace::Type
+                        | PathNamespace::Value
+                        | PathNamespace::Any
+                        | PathNamespace::Import
+                ) {
+                    match self.find_type_definition(state, first) {
+                        Ok(Some(definition))
+                            if definition.kind() == SymbolKind::Module
+                                && definition.target_namespace().is_some() =>
+                        {
+                            if rest.len() == 1 {
+                                return ResolutionFactory::local_definition_resolution(
+                                    state,
+                                    definition.definition_id(),
+                                );
+                            }
+                            let Some(target_namespace) = definition.target_namespace() else {
+                                return ResolutionFactory::unresolved_for_path(
+                                    PathResolutionKind::Unresolved,
+                                    state,
+                                    path,
+                                );
+                            };
+                            let resolution =
+                                self.resolve_inner(state, target_namespace, &rest[1..]);
+                            return resolution.with_root(PathRootKind::LocalDefinition, None);
+                        }
+                        Err(()) => {
+                            return ResolutionFactory::unresolved_for_path(
+                                PathResolutionKind::Ambiguous,
+                                state,
+                                path,
+                            );
+                        }
+                        Ok(Some(_)) | Ok(None) => {}
+                    }
+                }
                 let local_definition = if state.path_namespace == PathNamespace::Macro {
-                    self.local_bindings.find_macro_alias_definition(
-                        state.module,
-                        offset,
-                        first,
-                        state.query_condition.as_deref(),
-                    )
+                    self.find_macro_alias_definition(state, offset, first)
                 } else if matches!(
                     state.path_namespace,
                     PathNamespace::Type | PathNamespace::Any | PathNamespace::Import
                 ) {
-                    self.local_bindings.find_type_definition(
-                        state.module,
-                        offset,
-                        first,
-                        state.query_condition.as_deref(),
-                    )
+                    self.find_type_definition(state, first)
                 } else {
                     Ok(None)
                 };
@@ -164,6 +305,24 @@ impl<'a> PathResolver<'a> {
                         if !matches!(resolution.target(), ResolutionTarget::NonType) {
                             return resolution;
                         }
+                    }
+                    Ok(Some(definition)) if definition.kind() == SymbolKind::ExternalCrate => {
+                        let Some(crate_name) =
+                            definition.target_path().and_then(|path| path.first())
+                        else {
+                            return ResolutionFactory::unresolved_for_path(
+                                PathResolutionKind::Unresolved,
+                                state,
+                                path,
+                            );
+                        };
+                        return ResolutionFactory::external_resolution(
+                            state,
+                            crate_name,
+                            rest,
+                            true,
+                            ExternalItemSource::ExplicitPath,
+                        );
                     }
                     Ok(Some(definition)) => {
                         if rest.len() > 1 {
@@ -188,12 +347,7 @@ impl<'a> PathResolver<'a> {
                     Ok(None) => {}
                 }
                 if state.path_namespace == PathNamespace::Value {
-                    if let Some(binding) = self.local_bindings.find(
-                        state.module,
-                        offset,
-                        first,
-                        state.query_condition.as_deref(),
-                    ) {
+                    if let Some(binding) = self.find_local_binding(state, offset, first) {
                         if let Some(target_path) = binding.target_path() {
                             let key = binding.id();
                             if !state.seen_local_aliases.insert(key) {
@@ -219,12 +373,23 @@ impl<'a> PathResolver<'a> {
                         }
                         return ResolutionFactory::local_binding_resolution(state, binding.id());
                     }
-                    match self.local_bindings.find_type_definition(
-                        state.module,
-                        offset,
-                        first,
-                        state.query_condition.as_deref(),
-                    ) {
+                    match self.find_value_definition(state, offset, first) {
+                        Ok(Some(definition)) => {
+                            return ResolutionFactory::local_definition_resolution(
+                                state,
+                                definition.definition_id(),
+                            );
+                        }
+                        Err(()) => {
+                            return ResolutionFactory::unresolved_for_path(
+                                PathResolutionKind::Ambiguous,
+                                state,
+                                path,
+                            );
+                        }
+                        Ok(None) => {}
+                    }
+                    match self.find_type_definition(state, first) {
                         Ok(Some(definition))
                             if matches!(
                                 definition.kind(),
@@ -247,12 +412,7 @@ impl<'a> PathResolver<'a> {
                     }
                 }
                 if state.path_namespace == PathNamespace::Any {
-                    if let Some(binding) = self.local_bindings.find(
-                        state.module,
-                        offset,
-                        first,
-                        state.query_condition.as_deref(),
-                    ) {
+                    if let Some(binding) = self.find_local_binding(state, offset, first) {
                         if let Some(target_path) = binding.target_path() {
                             let key = binding.id();
                             if !state.seen_local_aliases.insert(key) {
@@ -277,6 +437,22 @@ impl<'a> PathResolver<'a> {
                             return resolution.with_alias_root();
                         }
                         return ResolutionFactory::local_binding_resolution(state, binding.id());
+                    }
+                    match self.find_value_definition(state, offset, first) {
+                        Ok(Some(definition)) => {
+                            return ResolutionFactory::local_definition_resolution(
+                                state,
+                                definition.definition_id(),
+                            );
+                        }
+                        Err(()) => {
+                            return ResolutionFactory::unresolved_for_path(
+                                PathResolutionKind::Ambiguous,
+                                state,
+                                path,
+                            );
+                        }
+                        Ok(None) => {}
                     }
                 }
             }
@@ -480,7 +656,7 @@ impl<'a> PathResolver<'a> {
         redirected.extend(rest.iter().skip(1).cloned());
         let request_offset = state.offset;
         let request_condition = state.query_condition.clone();
-        state.offset = Some(definition.declaration().start);
+        state.offset = Some(definition.resolution_anchor());
         state.query_condition = SymbolIndexSupport::combine_conditions(
             request_condition.as_deref(),
             definition.cfg_condition(),

@@ -7,6 +7,7 @@ use crate::{Delimiter, TokenKind};
 pub struct MacroDefinitionId {
     source_instance: usize,
     bounds: Range<usize>,
+    expansion_id: Option<String>,
 }
 
 /// A fragment kind accepted by a `macro_rules!` matcher.
@@ -219,6 +220,19 @@ impl MacroDefinitionId {
         Self {
             source_instance,
             bounds,
+            expansion_id: None,
+        }
+    }
+
+    pub fn generated(
+        source_instance: usize,
+        expansion_id: impl Into<String>,
+        bounds: Range<usize>,
+    ) -> Self {
+        Self {
+            source_instance,
+            bounds,
+            expansion_id: Some(expansion_id.into()),
         }
     }
 
@@ -228,6 +242,10 @@ impl MacroDefinitionId {
 
     pub fn bounds(&self) -> Range<usize> {
         self.bounds.clone()
+    }
+
+    pub fn expansion_id(&self) -> Option<&str> {
+        self.expansion_id.as_deref()
     }
 }
 

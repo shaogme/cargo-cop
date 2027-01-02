@@ -79,6 +79,11 @@ impl<'a> TraitImplTargetContext<'a> {
                                     target: anchor.definition().name()
                                 })?,
                                 Some(anchor.bounds()),
+                            )
+                            .with_expansion_id(
+                                self.implementation.expansion_id(),
+                                self.implementation.bounds().start,
+                                self.implementation.condition().map(str::to_owned),
                             ),
                         );
                     }
@@ -114,6 +119,11 @@ impl<'a> TraitImplTargetContext<'a> {
                                     target: target.as_str()
                                 })?,
                                 Some(self.trait_bounds.clone()),
+                            )
+                            .with_expansion_id(
+                                self.implementation.expansion_id(),
+                                self.implementation.bounds().start,
+                                self.implementation.condition().map(str::to_owned),
                             ),
                         );
                     }
@@ -155,6 +165,11 @@ impl<'a> TraitImplTargetContext<'a> {
                                     target: anchor.definition().name()
                                 })?,
                                 Some(anchor.bounds()),
+                            )
+                            .with_expansion_id(
+                                self.implementation.expansion_id(),
+                                self.implementation.bounds().start,
+                                self.implementation.condition().map(str::to_owned),
                             ),
                         );
                     }
@@ -206,6 +221,11 @@ fn report_external_target_outside_scope(
             RuleId::TraitImplLocality,
             t!(name: "rule.impl_target_outside_scope", args: { target: target.as_str() })?,
             Some(bounds),
+        )
+        .with_expansion_id(
+            implementation.expansion_id(),
+            implementation.bounds().start,
+            implementation.condition().map(str::to_owned),
         ),
     );
     Ok(())

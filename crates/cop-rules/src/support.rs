@@ -11,7 +11,7 @@ use cop_analysis::{
 use cop_config::ResolvedConfig;
 use cop_i18n::{t, PluralCount, RenderError};
 use cop_model::{Diagnostic, RuleId, SourceSpan};
-use cop_syntax::{ParseOutput, TriviaKind};
+use cop_syntax::{ItemSyntaxKind, ParseOutput, TriviaKind};
 
 pub(super) struct RuleReport {
     rule_id: RuleId,
@@ -19,6 +19,8 @@ pub(super) struct RuleReport {
     bounds: Option<Range<usize>>,
     span: Option<SourceSpan>,
     cfg_condition: Option<String>,
+    virtual_cfg: Option<(CfgDecision, Option<String>)>,
+    detail: Option<String>,
 }
 
 pub(super) struct RuleDiagnosticAdapter<'a> {
@@ -34,6 +36,7 @@ pub(super) struct UseLeaf {
 
 pub(super) struct UseGroupSpacingFact {
     bounds: Range<usize>,
+    source_bounds: Range<usize>,
     condition: Option<String>,
     enabled: bool,
     kind: ScopeSequenceKind,
@@ -64,6 +67,7 @@ impl UseGroupSpacingFact {
     pub(super) fn from_sequence(sequence: &ScopeSequenceFact) -> Self {
         Self {
             bounds: sequence.bounds(),
+            source_bounds: sequence.bounds(),
             condition: sequence.condition().map(str::to_owned),
             enabled: sequence.is_enabled(),
             kind: sequence.kind().clone(),
@@ -129,6 +133,8 @@ impl RuleReport {
             bounds,
             span: None,
             cfg_condition: None,
+            virtual_cfg: None,
+            detail: None,
         }
     }
 
@@ -139,11 +145,40 @@ impl RuleReport {
             bounds: None,
             span: Some(span),
             cfg_condition: None,
+            virtual_cfg: None,
+            detail: None,
         }
     }
 
     pub(super) fn with_cfg_condition(mut self, condition: Option<String>) -> Self {
         self.cfg_condition = condition;
+        self
+    }
+
+    pub(super) fn with_virtual_cfg(
+        mut self,
+        decision: CfgDecision,
+        condition: Option<String>,
+    ) -> Self {
+        self.virtual_cfg = Some((decision, condition));
+        self
+    }
+
+    pub(super) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub(super) fn with_expansion_id(
+        mut self,
+        expansion_id: Option<&str>,
+        item_start: usize,
+        cfg_condition: Option<String>,
+    ) -> Self {
+        if let Some(expansion_id) = expansion_id {
+            self.detail = Some(format!("cop-expansion:{expansion_id}:{item_start}"));
+            self.virtual_cfg = Some((CfgDecision::True, cfg_condition));
+        }
         self
     }
 }
@@ -183,18 +218,23 @@ impl RuleDiagnosticAdapter<'_> {
             return;
         }
         let explicit_condition = report.cfg_condition.clone();
+        let virtual_cfg = report.virtual_cfg.clone();
         let cfg_bounds = report
             .bounds
             .clone()
             .or_else(|| report.span.as_ref().map(|span| span.byte_range()));
-        if filter_cfg_disabled
-            && cfg_bounds.as_ref().is_some_and(|bounds| {
-                module
-                    .configured_ast()
-                    .node_for_range(bounds.start, bounds.end)
-                    .is_some_and(|node| node.availability_decision() == CfgDecision::False)
-            })
-        {
+        let cfg_decision = virtual_cfg
+            .as_ref()
+            .map(|(decision, _)| *decision)
+            .or_else(|| {
+                cfg_bounds.as_ref().and_then(|bounds| {
+                    module
+                        .configured_ast()
+                        .node_for_range(bounds.start, bounds.end)
+                        .map(|node| node.availability_decision())
+                })
+            });
+        if filter_cfg_disabled && cfg_decision == Some(CfgDecision::False) {
             return;
         }
         let mut diagnostic = Diagnostic::rule(report.rule_id, setting.severity(), report.message)
@@ -207,6 +247,9 @@ impl RuleDiagnosticAdapter<'_> {
         if let Some(condition) = explicit_condition
             .as_deref()
             .or_else(|| {
+                if let Some((_, condition)) = &virtual_cfg {
+                    return condition.as_deref();
+                }
                 cfg_bounds.as_ref().and_then(|bounds| {
                     module
                         .configured_ast()
@@ -217,6 +260,9 @@ impl RuleDiagnosticAdapter<'_> {
             .or(module.cfg_condition())
         {
             diagnostic = diagnostic.with_cfg_condition(condition);
+        }
+        if let Some(detail) = report.detail {
+            diagnostic = diagnostic.with_detail(detail);
         }
         if let Some(span) = report.span {
             diagnostic = diagnostic.with_span(span);
@@ -253,12 +299,28 @@ impl SyntaxSupport {
     ) -> Option<RangeInclusive<usize>> {
         let previous_kind = Self::spacing_definition_kind(previous.kind())?;
         let current_kind = Self::spacing_definition_kind(current.kind())?;
-        Some(match (previous_kind, current_kind) {
+        Some(Self::spacing_between(previous_kind, current_kind))
+    }
+
+    pub(super) fn expected_spacing_blank_lines_for_kinds(
+        previous: &ItemSyntaxKind,
+        current: &ItemSyntaxKind,
+    ) -> Option<RangeInclusive<usize>> {
+        let previous_kind = Self::spacing_definition_kind_from_syntax(previous)?;
+        let current_kind = Self::spacing_definition_kind_from_syntax(current)?;
+        Some(Self::spacing_between(previous_kind, current_kind))
+    }
+
+    fn spacing_between(
+        previous_kind: SpacingDefinitionKind,
+        current_kind: SpacingDefinitionKind,
+    ) -> RangeInclusive<usize> {
+        match (previous_kind, current_kind) {
             (SpacingDefinitionKind::Constant, SpacingDefinitionKind::Constant)
             | (SpacingDefinitionKind::Static, SpacingDefinitionKind::Static)
             | (SpacingDefinitionKind::TypeAlias, SpacingDefinitionKind::TypeAlias) => 0..=1,
             _ => 1..=1,
-        })
+        }
     }
 
     pub(super) fn check_use_group_spacing(
@@ -307,7 +369,7 @@ impl SyntaxSupport {
                             RuleReport::new(
                                 RuleId::UseGroupSpacing,
                                 t!(name: "rule.use_group_spacing", args: { empty_lines: PluralCount::new((blank_lines as i64) as u64) })?,
-                                Some(fact.bounds.clone()),
+                                Some(fact.source_bounds.clone()),
                             ),
                         );
                     }
@@ -325,7 +387,7 @@ impl SyntaxSupport {
                             RuleReport::new(
                                 RuleId::UseGroupSpacing,
                                 t!(name: "rule.use_group_visibility_order", args: { group: group.as_ref() })?,
-                                Some(fact.bounds.clone()),
+                                Some(fact.source_bounds.clone()),
                             ),
                         );
                     }
@@ -343,7 +405,7 @@ impl SyntaxSupport {
                         RuleReport::new(
                             RuleId::UseGroupSpacing,
                             t!(name: "rule.use_group_cfg_split", args: { condition: condition.as_str() })?,
-                            Some(fact.bounds.clone()),
+                            Some(fact.source_bounds.clone()),
                         ),
                     );
                 }
@@ -442,6 +504,21 @@ impl SyntaxSupport {
             ItemKindFact::Static => Some(SpacingDefinitionKind::Static),
             ItemKindFact::Function => Some(SpacingDefinitionKind::Function),
             ItemKindFact::Impl => Some(SpacingDefinitionKind::Impl),
+            _ => None,
+        }
+    }
+
+    fn spacing_definition_kind_from_syntax(kind: &ItemSyntaxKind) -> Option<SpacingDefinitionKind> {
+        match kind {
+            ItemSyntaxKind::Struct(_) => Some(SpacingDefinitionKind::Struct),
+            ItemSyntaxKind::Enum(_) => Some(SpacingDefinitionKind::Enum),
+            ItemSyntaxKind::Union(_) => Some(SpacingDefinitionKind::Union),
+            ItemSyntaxKind::TypeAlias(_) => Some(SpacingDefinitionKind::TypeAlias),
+            ItemSyntaxKind::Trait(_) => Some(SpacingDefinitionKind::Trait),
+            ItemSyntaxKind::Constant(_) => Some(SpacingDefinitionKind::Constant),
+            ItemSyntaxKind::Static(_) => Some(SpacingDefinitionKind::Static),
+            ItemSyntaxKind::Function { .. } => Some(SpacingDefinitionKind::Function),
+            ItemSyntaxKind::Impl => Some(SpacingDefinitionKind::Impl),
             _ => None,
         }
     }

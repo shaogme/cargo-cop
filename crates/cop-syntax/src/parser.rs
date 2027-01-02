@@ -16,8 +16,8 @@ use cop_i18n::{t, RenderError};
 
 use crate::{
     ast::{
-        AstFactory, AstNodeId, AttributeMeta, AttributeMetaKind, ParseIssue, ParseIssueCode,
-        ParseIssueKind, ParseOutput, ParseOutputParts, SyntaxNode, SyntaxNodeKind,
+        AstFactory, AstNodeId, AttributeMeta, AttributeMetaKind, ItemExpansion, ParseIssue,
+        ParseIssueCode, ParseIssueKind, ParseOutput, ParseOutputParts, SyntaxNode, SyntaxNodeKind,
     },
     recovery::Recovery,
     MacroProfileBinding, RustEdition, RustLexer, SourceFile,
@@ -67,6 +67,27 @@ impl Default for ParseOptions {
 pub struct RustParser;
 
 impl RustParser {
+    /// Parse a generated sequence of items and report whether every item subtree is supported.
+    ///
+    /// Item macro invocations remain in the returned tree so callers can resolve and expand them
+    /// recursively before committing the expansion.
+    pub fn parse_item_expansion(
+        source: SourceFile,
+        options: ParseOptions,
+    ) -> Result<ItemExpansion, RenderError> {
+        Self::parse_item_expansion_with_macro_input_bindings(source, options, Vec::new())
+    }
+
+    /// Parse generated items with identities already resolved for their item macro calls.
+    pub fn parse_item_expansion_with_macro_input_bindings(
+        source: SourceFile,
+        options: ParseOptions,
+        bindings: Vec<MacroProfileBinding>,
+    ) -> Result<ItemExpansion, RenderError> {
+        Self::parse_structure_with_macro_input_bindings(source, options, bindings)
+            .map(ItemExpansion::new)
+    }
+
     /// Parse a source file, applying only the explicitly supplied macro profiles.
     pub fn parse(source: SourceFile, options: ParseOptions) -> Result<ParseOutput, RenderError> {
         Self::parse_with_diagnostic_policy(source, options, false)

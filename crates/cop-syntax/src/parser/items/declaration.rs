@@ -266,6 +266,7 @@ impl ItemSyntaxParser {
                         parent: body_id,
                         macro_profiles: context.macro_profiles,
                         defer_opaque_macro_diagnostics: context.defer_opaque_macro_diagnostics,
+                        recognize_bound_macro_items: true,
                     },
                     context.ast_nodes,
                     context.issues,

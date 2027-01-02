@@ -5,13 +5,16 @@ pub use self::lookup::ResolvedMacroInput;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cop_cargo::{TargetContext, WorkspaceDependencyProvider};
-use cop_syntax::{AstNodeId, MacroInvocation, SyntaxNode};
+use cop_syntax::{AstNodeId, MacroInvocation, MacroProfileBinding, SyntaxNode};
 
 use self::lookup::{
     ExternalMacroResolver, ImportedProfile, MacroLookupContext, MacroPathResolver,
     ResolvedMacroProfile,
 };
-use super::index::MacroResolverCatalog;
+use super::{
+    index::{MacroResolverCatalog, MacroResolverIndex},
+    ExpansionMacroRequest,
+};
 use crate::{
     analysis::{WorkspaceMacroLookup, WorkspaceMacroLookupRequest},
     cfg_eval::CfgDecision,
@@ -22,6 +25,20 @@ use crate::{
 #[derive(Clone, Copy)]
 struct MacroProfileContext<'a> {
     lookup: MacroLookupContext<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct MacroInvocationSite<'a> {
+    node: &'a SyntaxNode,
+    source_offset: usize,
+}
+
+struct ExpansionCallContext<'a> {
+    lookup: MacroLookupContext<'a>,
+    invocation: &'a MacroInvocation,
+    site: MacroInvocationSite<'a>,
+    scope_chain: &'a [AstNodeId],
+    workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
 }
 
 pub(super) struct MacroProfileResolver;
@@ -81,6 +98,7 @@ impl MacroProfileResolver {
                     return None;
                 }
                 let context = MacroProfileContext { lookup };
+                let scope_chain = context.lookup.index.scope_chain(node.id());
                 MacroPathResolver::resolve_local_macro(context.lookup, invocation, &scope_chain)
                     .map(|binding| {
                         MacroPathResolver::bind_local(
@@ -94,13 +112,19 @@ impl MacroProfileResolver {
                         )
                     })
                     .or_else(|| {
-                        Self::resolve_profile(context, node, invocation, &mut imported_profiles)
-                            .map(|profile| {
-                                MacroPathResolver::bind(
-                                    profile,
-                                    invocation.start()..invocation.end(),
-                                )
-                            })
+                        Self::resolve_profile(
+                            context,
+                            MacroInvocationSite {
+                                node,
+                                source_offset: invocation.start(),
+                            },
+                            invocation,
+                            &scope_chain,
+                            &mut imported_profiles,
+                        )
+                        .map(|profile| {
+                            MacroPathResolver::bind(profile, invocation.start()..invocation.end())
+                        })
                     })
                     .or_else(|| {
                         ExternalMacroResolver::resolve_call(
@@ -187,15 +211,229 @@ impl MacroProfileResolver {
             .collect()
     }
 
+    pub(super) fn resolve_expansion_call(
+        request: ExpansionMacroRequest<'_>,
+    ) -> Option<MacroProfileBinding> {
+        let ExpansionMacroRequest {
+            module,
+            callsite_node_id,
+            virtual_node_id,
+            virtual_output,
+            virtual_configured,
+            invocation,
+            modules,
+            target,
+            workspace_macro_catalog,
+        } = request;
+        let catalog = MacroResolverCatalog::new(modules);
+        let source_output = module.parse_output();
+        let callsite_node = source_output.node(callsite_node_id)?;
+        let callsite = module.configured_ast().node(callsite_node_id)?;
+        if callsite.availability_decision() != CfgDecision::True {
+            return None;
+        }
+        let no_std = modules.iter().any(|candidate| {
+            candidate.context_index() == module.context_index()
+                && candidate.is_crate_root()
+                && candidate.is_no_std()
+        });
+        let mut virtual_index = MacroResolverIndex::default();
+        for node in virtual_output.syntax_nodes() {
+            virtual_index.add_node(virtual_output, node);
+        }
+        let virtual_node = virtual_output.node(virtual_node_id)?;
+        let virtual_configured_node = virtual_configured.node(virtual_node_id)?;
+        if virtual_configured_node.availability_decision() != CfgDecision::True {
+            return None;
+        }
+        let virtual_condition = virtual_configured_node
+            .availability_condition()
+            .or(callsite.availability_condition());
+        let virtual_lookup = MacroLookupContext {
+            output: virtual_output,
+            index: &virtual_index,
+            catalog: &catalog,
+            configured_ast: virtual_configured,
+            module,
+            modules,
+            no_std,
+            target,
+            call_condition: virtual_condition,
+        };
+        let virtual_scope_chain = virtual_index.scope_chain(virtual_node_id);
+        if let Some(binding) = Self::resolve_expansion_call_in_context(ExpansionCallContext {
+            lookup: virtual_lookup,
+            invocation,
+            site: MacroInvocationSite {
+                node: virtual_node,
+                source_offset: virtual_node.start(),
+            },
+            scope_chain: &virtual_scope_chain,
+            workspace_macro_catalog,
+        }) {
+            return Some(binding);
+        }
+
+        let index = module.configured_ast().macro_resolver_index();
+        let source_lookup = MacroLookupContext {
+            output: source_output,
+            index,
+            catalog: &catalog,
+            configured_ast: module.configured_ast(),
+            module,
+            modules,
+            no_std,
+            target,
+            call_condition: callsite.availability_condition(),
+        };
+        let source_scope_chain = index.scope_chain(callsite_node_id);
+        Self::resolve_expansion_call_in_context(ExpansionCallContext {
+            lookup: source_lookup,
+            invocation,
+            site: MacroInvocationSite {
+                node: callsite_node,
+                source_offset: callsite_node.start(),
+            },
+            scope_chain: &source_scope_chain,
+            workspace_macro_catalog,
+        })
+    }
+
+    fn resolve_expansion_call_in_context(
+        context: ExpansionCallContext<'_>,
+    ) -> Option<MacroProfileBinding> {
+        let ExpansionCallContext {
+            lookup,
+            invocation,
+            site,
+            scope_chain,
+            workspace_macro_catalog,
+        } = context;
+        let MacroInvocationSite {
+            node,
+            source_offset,
+        } = site;
+        if let Some(binding) = MacroPathResolver::resolve_local_expansion_call(
+            lookup,
+            invocation.path(),
+            scope_chain,
+            source_offset,
+        ) {
+            let name = invocation
+                .path()
+                .segments()
+                .last()
+                .map_or("", |segment| segment.name());
+            return Some(
+                MacroPathResolver::bind_local(binding, invocation.start()..invocation.end(), name)
+                    .binding()
+                    .clone(),
+            );
+        }
+        let context = MacroProfileContext { lookup };
+        let mut imported_profiles = BTreeMap::new();
+        if let Some(profile) = Self::resolve_profile(
+            context,
+            MacroInvocationSite {
+                node,
+                source_offset,
+            },
+            invocation,
+            scope_chain,
+            &mut imported_profiles,
+        ) {
+            return Some(
+                MacroPathResolver::bind(profile, invocation.start()..invocation.end())
+                    .binding()
+                    .clone(),
+            );
+        }
+        let external = ExternalMacroResolver::resolve_call(lookup, invocation, scope_chain)?;
+        let call = invocation.start()..invocation.end();
+        if let Some(dependency) = MacroPathResolver::third_party_identity_unknown_dependency(
+            lookup,
+            &external.dependency_alias,
+            &external.requested_path,
+        ) {
+            return Some(
+                MacroPathResolver::bind_third_party_identity_unknown(
+                    dependency,
+                    external.canonical_path,
+                    call,
+                )
+                .binding()
+                .clone(),
+            );
+        }
+        let workspace_lookup = if external.identity_uncertain {
+            WorkspaceMacroLookup::Unknown
+        } else {
+            match &external.provider {
+                WorkspaceDependencyProvider::Selected { package_id }
+                    if external.target_condition == CfgDecision::True =>
+                {
+                    workspace_macro_catalog.map_or(WorkspaceMacroLookup::Unknown, |catalog| {
+                        catalog.lookup(WorkspaceMacroLookupRequest {
+                            package_id,
+                            requested_path: &external.requested_path,
+                            target_triple: lookup.target.target_triple(),
+                            host_target: lookup.target.uses_host_target(),
+                            compilation_unit_id: external.provider_compilation_unit_id.as_deref(),
+                        })
+                    })
+                }
+                WorkspaceDependencyProvider::Unselected { .. }
+                | WorkspaceDependencyProvider::NonWorkspace => WorkspaceMacroLookup::Absent,
+                WorkspaceDependencyProvider::Unknown
+                | WorkspaceDependencyProvider::Selected { .. } => WorkspaceMacroLookup::Unknown,
+            }
+        };
+        match workspace_lookup {
+            WorkspaceMacroLookup::Resolved { binding, stable_id } => Some(
+                MacroPathResolver::bind_workspace(
+                    external.canonical_path,
+                    stable_id,
+                    binding,
+                    call,
+                )
+                .binding()
+                .clone(),
+            ),
+            WorkspaceMacroLookup::Absent => Some(
+                MacroPathResolver::bind_external_unavailable(
+                    external.dependency,
+                    external.canonical_path,
+                    call,
+                )
+                .binding()
+                .clone(),
+            ),
+            WorkspaceMacroLookup::Ambiguous | WorkspaceMacroLookup::Unknown => Some(
+                MacroPathResolver::bind_external_uncertain(
+                    external.dependency,
+                    external.canonical_path,
+                    call,
+                )
+                .binding()
+                .clone(),
+            ),
+        }
+    }
+
     fn resolve_profile(
         context: MacroProfileContext<'_>,
-        invocation_node: &SyntaxNode,
+        site: MacroInvocationSite<'_>,
         invocation: &MacroInvocation,
+        scope_chain: &[AstNodeId],
         imported_profiles: &mut BTreeMap<
             AstNodeId,
             BTreeMap<(String, Option<String>), ImportedProfile>,
         >,
     ) -> Option<ResolvedMacroProfile> {
+        let MacroInvocationSite {
+            node: invocation_node,
+            source_offset: invocation_start,
+        } = site;
         let MacroLookupContext {
             output: _,
             configured_ast,
@@ -214,10 +452,9 @@ impl MacroProfileResolver {
         }
         let path_name = path.segments().last()?.name();
         let name = path_name.strip_prefix("r#").unwrap_or(path_name);
-        let scope_chain = context.lookup.index.scope_chain(invocation_node.id());
         let scopes = scope_chain.iter().copied().collect::<BTreeSet<_>>();
         if path.segments().len() > 1 || path.has_leading_colon() {
-            return MacroPathResolver::resolve_path_profile(context.lookup, path, &scope_chain);
+            return MacroPathResolver::resolve_path_profile(context.lookup, path, scope_chain);
         }
         if context
             .lookup
@@ -227,7 +464,7 @@ impl MacroProfileResolver {
         {
             return None;
         }
-        if Self::has_visible_macro_definition(context.lookup, &scopes, name, invocation.start()) {
+        if Self::has_visible_macro_definition(context.lookup, &scopes, name, invocation_start) {
             return None;
         }
 
@@ -243,7 +480,7 @@ impl MacroProfileResolver {
                 context.lookup.call_condition.map(str::to_owned),
             ))
             .or_insert_with(|| {
-                MacroPathResolver::imported_profile(context.lookup, &scope_chain, name)
+                MacroPathResolver::imported_profile(context.lookup, scope_chain, name)
             })
             .clone();
         match imported {
@@ -254,8 +491,8 @@ impl MacroProfileResolver {
         if MacroPathResolver::has_macro_use_import(
             context.lookup.index,
             configured_ast,
-            &scope_chain,
-            invocation.start(),
+            scope_chain,
+            invocation_start,
             module.macro_use_context(),
         ) {
             return None;

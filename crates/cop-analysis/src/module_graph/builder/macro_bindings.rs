@@ -2,11 +2,16 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use cop_cargo::TargetContext;
 use cop_i18n::RenderError;
-use cop_syntax::{ParseOptions, RustParser, SyntaxNode};
+use cop_syntax::{
+    ItemSyntaxKind, LocalMacroBinding, MacroDefinition, MacroDefinitionId, ParseOptions,
+    RustEdition, RustParser, SyntaxNode, SyntaxNodeKind,
+};
 
 use super::{ModuleScope, PreviousScope};
 use crate::{
+    cfg_eval::CfgDecision,
     macro_resolver::{MacroResolver, MacroResolverCatalog, ResolvedMacroInput},
+    module_graph::ExpansionRecord,
     ConfiguredAst, ModuleNode, WorkspaceMacroCatalog,
 };
 
@@ -65,6 +70,162 @@ impl MacroBindingManager {
                 (*instance, bindings)
             })
             .collect()
+    }
+
+    pub(super) fn include_generated_definitions(
+        mut bindings: BTreeMap<usize, Vec<ResolvedMacroInput>>,
+        nodes: &[ModuleNode],
+        expansions: &BTreeMap<String, ExpansionRecord>,
+        target: &TargetContext,
+    ) -> BTreeMap<usize, Vec<ResolvedMacroInput>> {
+        let Some(edition) = RustEdition::parse(target.edition()) else {
+            return bindings;
+        };
+        for module in nodes.iter().filter(|module| !module.is_order_only()) {
+            let module_bindings = bindings.entry(module.source_instance()).or_default();
+            for node in module.parse_output().syntax_nodes() {
+                let Some(invocation) = node.macro_invocation() else {
+                    continue;
+                };
+                if !Self::node_belongs_to_scope(module, node)
+                    || invocation.path().segments().len() != 1
+                    || invocation.path().has_leading_colon()
+                    || module_bindings.iter().any(|binding| {
+                        binding.binding().call_bounds() == (invocation.start()..invocation.end())
+                    })
+                {
+                    continue;
+                }
+                let Some(name) = invocation
+                    .path()
+                    .segments()
+                    .last()
+                    .map(|segment| segment.name().strip_prefix("r#").unwrap_or(segment.name()))
+                else {
+                    continue;
+                };
+                if module
+                    .configured_ast()
+                    .node(node.id())
+                    .is_none_or(|configured| {
+                        configured.availability_decision() != CfgDecision::True
+                    })
+                {
+                    continue;
+                }
+                let Some((expansion, definition)) = expansions
+                    .values()
+                    .filter(|expansion| {
+                        expansion.context_index() == module.context_index()
+                            && expansion.target_name() == module.target_name()
+                            && expansion.module_namespace() == module.namespace()
+                            && expansion.callsite().start().path() == module.file_path()
+                            && expansion.callsite().end().byte_offset() <= invocation.start()
+                            && Self::generated_definition_is_visible(expansion, module, node)
+                    })
+                    .filter_map(|expansion| {
+                        Self::generated_definition(expansion, name)
+                            .map(|definition| (expansion, definition))
+                    })
+                    .max_by_key(|(expansion, definition)| {
+                        (
+                            expansion.callsite().start().byte_offset(),
+                            definition.start(),
+                        )
+                    })
+                else {
+                    continue;
+                };
+                let definition_id = MacroDefinitionId::generated(
+                    module.source_instance(),
+                    expansion.id(),
+                    definition.start()..definition.end(),
+                );
+                let local = LocalMacroBinding::new(
+                    definition_id,
+                    definition.state(),
+                    edition,
+                    definition.arms().to_vec(),
+                )
+                .with_definition_crate_root(module.package_name());
+                module_bindings.push(ResolvedMacroInput::generated_local(
+                    local,
+                    invocation.start()..invocation.end(),
+                    expansion.id(),
+                    name,
+                ));
+            }
+            module_bindings.sort_by_key(|binding| binding.binding().call_bounds().start);
+        }
+        bindings
+    }
+
+    fn node_belongs_to_scope(module: &ModuleNode, node: &SyntaxNode) -> bool {
+        let mut current = node.parent();
+        while let Some(id) = current {
+            if id == module.scope_id() {
+                return true;
+            }
+            current = module.parse_output().node(id).and_then(SyntaxNode::parent);
+        }
+        false
+    }
+
+    fn generated_definition<'a>(
+        expansion: &'a ExpansionRecord,
+        name: &str,
+    ) -> Option<&'a MacroDefinition> {
+        let output = expansion.virtual_source();
+        let root_scope = output
+            .syntax_nodes()
+            .iter()
+            .find(|node| node.kind() == SyntaxNodeKind::Crate)?
+            .id();
+        output
+            .projected_scope_children(root_scope)
+            .into_iter()
+            .filter_map(|node| {
+                let item = node.item_syntax()?;
+                let ItemSyntaxKind::MacroDefinition(definition) = item.kind() else {
+                    return None;
+                };
+                let configured = expansion.virtual_configured().node(node.id())?;
+                (configured.availability_decision() == CfgDecision::True
+                    && definition.scope() == Some(root_scope)
+                    && definition
+                        .name()
+                        .strip_prefix("r#")
+                        .unwrap_or(definition.name())
+                        == name)
+                    .then_some(definition)
+            })
+            .max_by_key(|definition| definition.start())
+    }
+
+    fn generated_definition_is_visible(
+        expansion: &ExpansionRecord,
+        module: &ModuleNode,
+        invocation: &SyntaxNode,
+    ) -> bool {
+        let scope = expansion.lexical_scope();
+        if scope.source_instance() != module.source_instance() {
+            return false;
+        }
+        if expansion.lexical_scope_is_module() {
+            return scope.node_id() == module.scope_id().index();
+        }
+        let mut current = Some(invocation.id());
+        while let Some(id) = current {
+            if module
+                .parse_output()
+                .node(id)
+                .is_some_and(|node| (node.start()..node.end()) == expansion.lexical_scope_bounds())
+            {
+                return true;
+            }
+            current = module.parse_output().node(id).and_then(SyntaxNode::parent);
+        }
+        false
     }
 
     pub(super) fn apply(

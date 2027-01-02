@@ -6,10 +6,10 @@ mod node;
 mod scope;
 
 pub use self::{
-    expansion::ExpansionOrigin, lint_attributes::ConfiguredAttribute, node::ModuleNode,
+    expansion::{AstScopeIdentity, ExpansionLexicalScopeKind, ExpansionOrigin, ExpansionRecord},
+    lint_attributes::ConfiguredAttribute,
+    node::ModuleNode,
 };
-
-pub(crate) use expansion::ExpansionRecord;
 
 use cop_cargo::{SelectedPackage, TargetContext, WorkspaceCompilationPlan};
 use cop_i18n::RenderError;

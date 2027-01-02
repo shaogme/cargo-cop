@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use cop_cfg::CfgExpression;
+use cop_model::SourceSpan;
 use cop_syntax::{AstNodeId, GenericParameterSyntax, PathSyntax, TypeSyntax};
 
 use super::{ModuleId, ReferenceId, ReferenceKind};
@@ -15,6 +16,7 @@ pub struct AnalysisReference {
     declaration_dependency_owner: Option<AstNodeId>,
     segments: Vec<String>,
     bounds: Range<usize>,
+    expansion_id: Option<String>,
     condition: Option<String>,
     supported: bool,
     alias: Option<String>,
@@ -23,7 +25,7 @@ pub struct AnalysisReference {
     prefix_resolutions: Vec<PathResolution>,
 }
 
-pub(super) struct AnalysisReferenceData {
+pub struct AnalysisReferenceData {
     pub(super) id: ReferenceId,
     pub(super) module_id: ModuleId,
     pub(super) kind: ReferenceKind,
@@ -31,6 +33,7 @@ pub(super) struct AnalysisReferenceData {
     pub(super) declaration_dependency_owner: Option<AstNodeId>,
     pub(super) segments: Vec<String>,
     pub(super) bounds: Range<usize>,
+    pub(super) expansion_id: Option<String>,
     pub(super) condition: Option<String>,
     pub(super) supported: bool,
     pub(super) alias: Option<String>,
@@ -49,6 +52,7 @@ impl AnalysisReference {
             declaration_dependency_owner: data.declaration_dependency_owner,
             segments: data.segments,
             bounds: data.bounds,
+            expansion_id: data.expansion_id,
             condition: data.condition,
             supported: data.supported,
             alias: data.alias,
@@ -84,6 +88,10 @@ impl AnalysisReference {
 
     pub fn bounds(&self) -> Range<usize> {
         self.bounds.clone()
+    }
+
+    pub fn expansion_id(&self) -> Option<&str> {
+        self.expansion_id.as_deref()
     }
 
     pub fn condition(&self) -> Option<&str> {
@@ -282,6 +290,9 @@ impl ImplOwnerCandidate {
 pub struct ImplOwnerRecord {
     module_id: ModuleId,
     bounds: Range<usize>,
+    expansion_callsite: Option<SourceSpan>,
+    expansion_id: Option<String>,
+    resolution_anchor: Option<usize>,
     condition: Option<String>,
     direct_target: Option<DefinitionId>,
     owner: Option<DefinitionId>,
@@ -298,9 +309,12 @@ pub struct ImplOwnerRecord {
 }
 
 #[derive(Debug)]
-pub(super) struct ImplOwnerRecordData {
+pub struct ImplOwnerRecordData {
     pub(super) module_id: ModuleId,
     pub(super) bounds: Range<usize>,
+    pub(super) expansion_callsite: Option<SourceSpan>,
+    pub(super) expansion_id: Option<String>,
+    pub(super) resolution_anchor: Option<usize>,
     pub(super) condition: Option<String>,
     pub(super) direct_target: Option<DefinitionId>,
     pub(super) owner: Option<DefinitionId>,
@@ -321,6 +335,9 @@ impl ImplOwnerRecord {
         Self {
             module_id: data.module_id,
             bounds: data.bounds,
+            expansion_callsite: data.expansion_callsite,
+            expansion_id: data.expansion_id,
+            resolution_anchor: data.resolution_anchor,
             condition: data.condition,
             direct_target: data.direct_target,
             owner: data.owner,
@@ -355,6 +372,18 @@ impl ImplOwnerRecord {
 
     pub fn bounds(&self) -> Range<usize> {
         self.bounds.clone()
+    }
+
+    pub fn expansion_callsite(&self) -> Option<&SourceSpan> {
+        self.expansion_callsite.as_ref()
+    }
+
+    pub fn expansion_id(&self) -> Option<&str> {
+        self.expansion_id.as_deref()
+    }
+
+    pub fn resolution_anchor(&self) -> Option<usize> {
+        self.resolution_anchor
     }
 
     pub fn condition(&self) -> Option<&str> {
@@ -422,25 +451,30 @@ impl ImplOwnerRecord {
 pub struct TypeAliasFact {
     definition: DefinitionId,
     module_id: ModuleId,
+    expansion_id: Option<String>,
     condition: Option<String>,
     parameters: Vec<GenericParameterSyntax>,
     right_hand_side: TypeSyntax,
 }
 
+pub(super) struct TypeAliasFactData {
+    pub(super) definition: DefinitionId,
+    pub(super) module_id: ModuleId,
+    pub(super) expansion_id: Option<String>,
+    pub(super) condition: Option<String>,
+    pub(super) parameters: Vec<GenericParameterSyntax>,
+    pub(super) right_hand_side: TypeSyntax,
+}
+
 impl TypeAliasFact {
-    pub(super) fn new(
-        definition: DefinitionId,
-        module_id: ModuleId,
-        condition: Option<String>,
-        parameters: Vec<GenericParameterSyntax>,
-        right_hand_side: TypeSyntax,
-    ) -> Self {
+    pub(super) fn new(data: TypeAliasFactData) -> Self {
         Self {
-            definition,
-            module_id,
-            condition,
-            parameters,
-            right_hand_side,
+            definition: data.definition,
+            module_id: data.module_id,
+            expansion_id: data.expansion_id,
+            condition: data.condition,
+            parameters: data.parameters,
+            right_hand_side: data.right_hand_side,
         }
     }
 
@@ -450,6 +484,10 @@ impl TypeAliasFact {
 
     pub fn module_id(&self) -> ModuleId {
         self.module_id
+    }
+
+    pub fn expansion_id(&self) -> Option<&str> {
+        self.expansion_id.as_deref()
     }
 
     pub fn condition(&self) -> Option<&str> {

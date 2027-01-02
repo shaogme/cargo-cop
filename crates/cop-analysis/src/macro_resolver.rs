@@ -8,7 +8,7 @@ pub(crate) use self::index::{MacroResolverCatalog, MacroResolverIndex};
 use std::collections::BTreeSet;
 
 use cop_cargo::TargetContext;
-use cop_syntax::AstNodeId;
+use cop_syntax::{AstNodeId, MacroInvocation, MacroProfileBinding, ParseOutput};
 
 use crate::{
     cfg_eval::CfgDecision,
@@ -18,6 +18,18 @@ use crate::{
 };
 
 pub(crate) struct MacroResolver;
+
+pub(crate) struct ExpansionMacroRequest<'a> {
+    pub(crate) module: &'a ModuleNode,
+    pub(crate) callsite_node_id: AstNodeId,
+    pub(crate) virtual_node_id: AstNodeId,
+    pub(crate) virtual_output: &'a ParseOutput,
+    pub(crate) virtual_configured: &'a ConfiguredAst,
+    pub(crate) invocation: &'a MacroInvocation,
+    pub(crate) modules: &'a [ModuleNode],
+    pub(crate) target: &'a TargetContext,
+    pub(crate) workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
+}
 
 impl MacroResolver {
     pub(crate) fn profile_bindings(
@@ -52,6 +64,12 @@ impl MacroResolver {
                     && Self::macro_use_item_is_active(configured_ast, item.node_id)
             })
         })
+    }
+
+    pub(crate) fn resolve_expansion_call(
+        request: ExpansionMacroRequest<'_>,
+    ) -> Option<MacroProfileBinding> {
+        MacroProfileResolver::resolve_expansion_call(request)
     }
 
     pub(crate) fn macro_definitions_before(

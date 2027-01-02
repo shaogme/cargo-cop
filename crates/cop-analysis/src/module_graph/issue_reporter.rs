@@ -13,7 +13,7 @@ use cop_syntax::{
 };
 
 use super::{
-    expansion::CallsiteKey,
+    expansion::{CallsiteKey, MacroExpansionCollector},
     scope::{IssueRequest, ModuleScope, ScopeSupport},
 };
 use crate::{CfgDecision, ConfiguredAst, ConfiguredAstIssueKind};
@@ -103,9 +103,14 @@ impl<'a> GraphIssueReporter<'a> {
             if !Self::node_belongs_to_scope(&scope.source, item, scope.scope_id) {
                 continue;
             }
-            let Some(ItemSyntaxKind::Macro(invocation)) =
-                item.item_syntax().map(|data| data.kind())
-            else {
+            let invocation = match item.item_syntax().map(|data| data.kind()) {
+                Some(ItemSyntaxKind::Macro(invocation)) => Some(invocation),
+                _ if MacroExpansionCollector::is_foreign_macro_invocation(&scope.source, item) => {
+                    item.macro_invocation()
+                }
+                _ => None,
+            };
+            let Some(invocation) = invocation else {
                 continue;
             };
             let callsite_key = CallsiteKey {

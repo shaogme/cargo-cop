@@ -13,7 +13,7 @@ use std::{
 
 use super::{
     definition::{DefinitionRecord, LexicalDefinitionRecord, PathNamespace},
-    local_bindings::LocalBindings,
+    local_bindings::{LocalBindings, LocalDefinitionQuery},
     path_resolution::PathResolution,
     prelude::PreludeConfig,
     DefinitionId, SymbolKind, SymbolRecord,
@@ -30,6 +30,24 @@ pub struct ConditionedPathResolutionQuery<'a> {
     pub source_range: Option<Range<usize>>,
     pub path_namespace: PathNamespace,
     pub query_condition: &'a str,
+}
+
+pub struct ExpansionPathResolutionQuery<'a> {
+    pub module: &'a ModuleNode,
+    pub path: &'a [String],
+    pub source_range: Option<Range<usize>>,
+    pub fallback_source_range: Option<Range<usize>>,
+    pub path_namespace: PathNamespace,
+    pub query_condition: Option<&'a str>,
+    pub expansion_id: &'a str,
+}
+
+pub(crate) struct ExpansionTypeDefinitionQuery<'a> {
+    pub(crate) module: &'a ModuleNode,
+    pub(crate) offset: usize,
+    pub(crate) name: &'a str,
+    pub(crate) query_condition: Option<&'a str>,
+    pub(crate) expansion_id: &'a str,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -74,6 +92,10 @@ impl SymbolIndex {
 
     pub fn definitions(&self) -> &[DefinitionRecord] {
         &self.definitions
+    }
+
+    pub(crate) fn expansion_definitions(&self) -> &[DefinitionRecord] {
+        &self.expansion_definitions
     }
 
     pub fn expansion_definition(&self, definition: DefinitionId) -> Option<&DefinitionRecord> {
@@ -127,6 +149,28 @@ impl SymbolIndex {
             module,
             name,
             query_condition,
+            lexical,
+        })
+    }
+
+    pub(crate) fn type_definition_candidates_at_in_expansion(
+        &self,
+        query: ExpansionTypeDefinitionQuery<'_>,
+    ) -> Result<Vec<TypeDefinitionCandidate>, ()> {
+        let lexical =
+            self.local_bindings
+                .find_type_definitions_in_expansion(LocalDefinitionQuery {
+                    module: query.module,
+                    offset: query.offset,
+                    name: query.name,
+                    query_condition: query.query_condition,
+                    expansion_id: Some(query.expansion_id),
+                })?;
+        TypeDefinitionCandidateResolver::candidates_at(TypeDefinitionQuery {
+            index: self,
+            module: query.module,
+            name: query.name,
+            query_condition: query.query_condition,
             lexical,
         })
     }
@@ -234,6 +278,8 @@ impl SymbolIndex {
             source_range,
             path_namespace,
             query_condition: query_condition.as_deref(),
+            expansion_id: None,
+            fallback_source_range: None,
         })
     }
 
@@ -247,6 +293,36 @@ impl SymbolIndex {
             source_range: query.source_range,
             path_namespace: query.path_namespace,
             query_condition: Some(query.query_condition),
+            expansion_id: None,
+            fallback_source_range: None,
+        })
+    }
+
+    pub fn resolve_path_at_in_namespace_for_expansion(
+        &self,
+        query: ExpansionPathResolutionQuery<'_>,
+    ) -> PathResolution {
+        let query_condition = query.query_condition.map(str::to_owned).or_else(|| {
+            query
+                .fallback_source_range
+                .as_ref()
+                .or(query.source_range.as_ref())
+                .and_then(|range| {
+                    query
+                        .module
+                        .configured_ast()
+                        .condition_for_span(range.start, range.end)
+                        .map(str::to_owned)
+                })
+        });
+        self.path_resolver().resolve(PathResolutionQuery {
+            module: query.module,
+            path: query.path,
+            source_range: query.source_range,
+            path_namespace: query.path_namespace,
+            query_condition: query_condition.as_deref(),
+            expansion_id: Some(query.expansion_id),
+            fallback_source_range: query.fallback_source_range,
         })
     }
 

@@ -1,20 +1,45 @@
+mod generated_macros;
+
 use std::{cmp::Reverse, collections::BTreeSet, ops::Range, sync::Arc};
 
 use cop_cargo::TargetContext;
 use cop_i18n::RenderError;
 use cop_syntax::{
-    AstNodeId, CoverageStatus, ItemSyntaxKind, LocalMacroBinding, MacroDefinition,
-    MacroDefinitionArm, MacroDefinitionId, MacroExpander, MacroExpansion, MacroExpansionToken,
-    MacroProfileBinding, MacroTokenProvenance, MacroTranscriberElement, ParseOptions, ParseOutput,
-    RustEdition, RustParser, SourceFile, SyntaxNode, SyntaxNodeKind,
+    AstNodeId, MacroExpander, MacroExpansion, MacroExpansionToken, MacroInvocation,
+    MacroProfileBinding, MacroTokenProvenance, ParseOptions, ParseOutput, RustEdition, RustParser,
+    SourceFile, SyntaxNode,
 };
 
-use crate::{CfgDecision, ConfiguredAst};
+use crate::ConfiguredAst;
+use generated_macros::GeneratedMacroBindingCollector;
+
+#[cfg(test)]
+use cop_syntax::{ItemSyntaxKind, LocalMacroBinding, MacroDefinitionId};
 
 const NESTED_EXPANSION_CHAIN_LIMIT: usize = 32;
 
 const NESTED_EXPANSION_CALL_LIMIT: usize = 512;
 const NESTED_EXPANSION_OUTPUT_LIMIT: usize = 1_000_000;
+
+pub(super) struct NestedMacroBinding {
+    profile: MacroProfileBinding,
+    definition_source: Option<Arc<SourceFile>>,
+}
+
+impl NestedMacroBinding {
+    pub(super) fn new(
+        profile: MacroProfileBinding,
+        definition_source: Option<Arc<SourceFile>>,
+    ) -> Self {
+        Self {
+            profile,
+            definition_source,
+        }
+    }
+}
+
+pub(super) type NestedMacroResolver<'a> = dyn Fn(&ParseOutput, &ConfiguredAst, AstNodeId, &MacroInvocation) -> Option<NestedMacroBinding>
+    + 'a;
 
 pub(super) struct NestedExpansionBudget {
     output_bytes: usize,
@@ -40,26 +65,34 @@ impl NestedExpansionBudget {
 
 pub(super) struct NestedExpansionContext<'a> {
     target: &'a TargetContext,
+    definition_crate_root: &'a str,
     cfg_condition: Option<&'a str>,
     macro_use_context: bool,
     inherited_macro_definitions: BTreeSet<String>,
     budget: NestedExpansionBudget,
+    macro_resolver: &'a NestedMacroResolver<'a>,
+}
+
+pub(super) struct NestedExpansionContextData<'a> {
+    pub(super) target: &'a TargetContext,
+    pub(super) definition_crate_root: &'a str,
+    pub(super) cfg_condition: Option<&'a str>,
+    pub(super) macro_use_context: bool,
+    pub(super) inherited_macro_definitions: BTreeSet<String>,
+    pub(super) budget: NestedExpansionBudget,
+    pub(super) macro_resolver: &'a NestedMacroResolver<'a>,
 }
 
 impl<'a> NestedExpansionContext<'a> {
-    pub(super) fn new(
-        target: &'a TargetContext,
-        cfg_condition: Option<&'a str>,
-        macro_use_context: bool,
-        inherited_macro_definitions: BTreeSet<String>,
-        budget: NestedExpansionBudget,
-    ) -> Self {
+    pub(super) fn new(data: NestedExpansionContextData<'a>) -> Self {
         Self {
-            target,
-            cfg_condition,
-            macro_use_context,
-            inherited_macro_definitions,
-            budget,
+            target: data.target,
+            definition_crate_root: data.definition_crate_root,
+            cfg_condition: data.cfg_condition,
+            macro_use_context: data.macro_use_context,
+            inherited_macro_definitions: data.inherited_macro_definitions,
+            budget: data.budget,
+            macro_resolver: data.macro_resolver,
         }
     }
 }
@@ -132,25 +165,10 @@ impl NestedExpansionResult {
     }
 }
 
-struct GeneratedMacroProgram {
-    call_bounds: Range<usize>,
-    binding: LocalMacroBinding,
-}
-
-struct GeneratedMacroBindings {
-    profiles: Vec<MacroProfileBinding>,
-    programs: Vec<GeneratedMacroProgram>,
-    limited: bool,
-}
-
-struct GeneratedMacroDefinition<'a> {
-    definition: &'a MacroDefinition,
-    availability: CfgDecision,
-}
-
 struct NestedReplacement {
     bounds: Range<usize>,
     expansion: MacroExpansion,
+    definition_source: Option<Arc<SourceFile>>,
 }
 
 pub(super) struct NestedMacroExpander;
@@ -201,7 +219,13 @@ impl NestedMacroExpander {
                 context.macro_use_context,
                 context.inherited_macro_definitions.clone(),
             );
-            let bindings = Self::generated_macro_bindings(&output, &configured, edition);
+            let bindings = GeneratedMacroBindingCollector::collect(
+                &output,
+                &configured,
+                edition,
+                context.definition_crate_root,
+                context.macro_resolver,
+            );
             if bindings.limited {
                 return Ok(NestedExpansionResult::new(
                     output,
@@ -244,21 +268,33 @@ impl NestedMacroExpander {
                     token_provenance,
                 ));
             }
-            let bound_output = Arc::new(RustParser::parse_structure_with_macro_input_bindings(
+            let parsed_bound_output = RustParser::parse_item_expansion_with_macro_input_bindings(
                 output.source().clone(),
                 ParseOptions::new(edition.as_str()),
                 bindings.profiles.clone(),
-            )?);
+            )?;
+            if !parsed_bound_output.is_complete() {
+                return Ok(NestedExpansionResult::new(
+                    output,
+                    NestedExpansionMetrics::new(
+                        true,
+                        token_count,
+                        operation_count,
+                        nested_output_bytes,
+                    ),
+                    token_provenance,
+                ));
+            }
+            let bound_output = Arc::new(parsed_bound_output.into_output());
             operation_count = operation_count.saturating_add(
                 bound_output
                     .syntax_nodes()
                     .len()
                     .saturating_mul(bindings.programs.len()),
             );
-            if !Self::structure_is_supported(&bound_output)
-                || !context
-                    .budget
-                    .allows(nested_output_bytes, token_count, operation_count)
+            if !context
+                .budget
+                .allows(nested_output_bytes, token_count, operation_count)
             {
                 return Ok(NestedExpansionResult::new(
                     output,
@@ -277,10 +313,7 @@ impl NestedMacroExpander {
                     .syntax_nodes()
                     .iter()
                     .filter_map(SyntaxNode::macro_invocation)
-                    .find(|invocation| {
-                        invocation.start() == program.call_bounds.start
-                            && invocation.end() == program.call_bounds.end
-                    })
+                    .find(|invocation| invocation.start() == program.call_bounds.start)
                 else {
                     return Ok(NestedExpansionResult::new(
                         output,
@@ -293,11 +326,13 @@ impl NestedMacroExpander {
                         token_provenance,
                     ));
                 };
-                let expansion = match MacroExpander::expand(
-                    &program.binding.matcher_binding(),
+                let definition_source = program.definition_source;
+                let matcher = program.binding;
+                let mut expansion = match MacroExpander::expand(
+                    &matcher,
                     invocation.input(),
                     bound_output.source(),
-                    Some("crate"),
+                    matcher.definition_crate_root(),
                 ) {
                     Ok(expansion) => expansion,
                     Err(_) => {
@@ -313,6 +348,27 @@ impl NestedMacroExpander {
                         ));
                     }
                 };
+                let uses_definition_crate = expansion.tokens().iter().any(|token| {
+                    matches!(
+                        token.provenance(),
+                        MacroTokenProvenance::DefinitionCrate { .. }
+                    )
+                });
+                if uses_definition_crate {
+                    let Some(root) = matcher.definition_crate_root() else {
+                        return Ok(NestedExpansionResult::new(
+                            output,
+                            NestedExpansionMetrics::new(
+                                true,
+                                token_count,
+                                operation_count,
+                                nested_output_bytes,
+                            ),
+                            token_provenance,
+                        ));
+                    };
+                    expansion.resolve_definition_crate(root);
+                }
                 token_count = token_count.saturating_add(expansion.tokens().len());
                 operation_count = operation_count.saturating_add(expansion.operation_count());
                 output_bytes = output_bytes.saturating_add(expansion.text().len());
@@ -334,8 +390,9 @@ impl NestedMacroExpander {
                     ));
                 }
                 replacements.push(NestedReplacement {
-                    bounds: program.call_bounds,
+                    bounds: program.replacement_bounds,
                     expansion,
+                    definition_source,
                 });
             }
             if !Self::replacements_are_disjoint(&mut replacements) {
@@ -355,16 +412,29 @@ impl NestedMacroExpander {
             for replacement in &replacements {
                 source_text.replace_range(replacement.bounds.clone(), replacement.expansion.text());
             }
-            token_provenance = Self::compose_token_provenance(&token_provenance, &replacements);
-            output = Arc::new(RustParser::parse_structure(
+            token_provenance =
+                Self::compose_token_provenance(&token_provenance, &replacements, output.source());
+            let parsed_output = RustParser::parse_item_expansion(
                 SourceFile::new(output.source().path().to_path_buf(), source_text),
                 ParseOptions::new(edition.as_str()),
-            )?);
+            )?;
+            if !parsed_output.is_complete() {
+                return Ok(NestedExpansionResult::new(
+                    output,
+                    NestedExpansionMetrics::new(
+                        true,
+                        token_count,
+                        operation_count,
+                        nested_output_bytes,
+                    ),
+                    token_provenance,
+                ));
+            }
+            output = Arc::new(parsed_output.into_output());
             operation_count = operation_count.saturating_add(output.syntax_nodes().len());
-            if !Self::structure_is_supported(&output)
-                || !context
-                    .budget
-                    .allows(nested_output_bytes, token_count, operation_count)
+            if !context
+                .budget
+                .allows(nested_output_bytes, token_count, operation_count)
             {
                 return Ok(NestedExpansionResult::new(
                     output,
@@ -386,7 +456,13 @@ impl NestedMacroExpander {
             context.macro_use_context,
             context.inherited_macro_definitions,
         );
-        let bindings = Self::generated_macro_bindings(&output, &configured, edition);
+        let bindings = GeneratedMacroBindingCollector::collect(
+            &output,
+            &configured,
+            edition,
+            context.definition_crate_root,
+            context.macro_resolver,
+        );
         operation_count = operation_count.saturating_add(bindings.programs.len());
         let limited = !bindings.programs.is_empty()
             || !context
@@ -409,6 +485,7 @@ impl NestedMacroExpander {
     fn compose_token_provenance(
         current: &[MacroExpansionToken],
         replacements: &[NestedReplacement],
+        current_source: &SourceFile,
     ) -> Vec<MacroExpansionToken> {
         let mut composed = current
             .iter()
@@ -443,7 +520,12 @@ impl NestedMacroExpander {
                 let bounds = token.output_bounds();
                 token.rebase(
                     base.saturating_add(bounds.start)..base.saturating_add(bounds.end),
-                    Self::map_nested_provenance(token.provenance(), current),
+                    Self::map_nested_provenance(
+                        token.provenance(),
+                        current,
+                        current_source,
+                        replacement.definition_source.as_ref(),
+                    ),
                 )
             }));
         }
@@ -470,29 +552,58 @@ impl NestedMacroExpander {
     fn map_nested_provenance(
         provenance: &MacroTokenProvenance,
         current: &[MacroExpansionToken],
+        current_source: &SourceFile,
+        definition_source: Option<&Arc<SourceFile>>,
     ) -> MacroTokenProvenance {
-        let Some(source_bounds) = Self::provenance_source_bounds(provenance) else {
-            return provenance.clone();
-        };
+        match provenance {
+            MacroTokenProvenance::Definition(bounds)
+            | MacroTokenProvenance::DefinitionCrate { bounds, .. } => {
+                MacroTokenProvenance::DefinitionSource {
+                    bounds: bounds.clone(),
+                    source: definition_source.cloned(),
+                }
+            }
+            MacroTokenProvenance::Invocation(bounds) => {
+                Self::origins_for_current_range(bounds, current)
+            }
+            MacroTokenProvenance::DefinitionSource { bounds, source }
+                if source
+                    .as_deref()
+                    .is_some_and(|source| source.path() == current_source.path()) =>
+            {
+                Self::origins_for_current_range(bounds, current)
+            }
+            MacroTokenProvenance::DefinitionSource { .. } => provenance.clone(),
+            MacroTokenProvenance::Composite { origins } => MacroTokenProvenance::Composite {
+                origins: origins
+                    .iter()
+                    .map(|origin| {
+                        Self::map_nested_provenance(
+                            origin,
+                            current,
+                            current_source,
+                            definition_source,
+                        )
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    fn origins_for_current_range(
+        bounds: &Range<usize>,
+        current: &[MacroExpansionToken],
+    ) -> MacroTokenProvenance {
         let mut origins = Vec::new();
         for token in current {
-            if Self::range_is_replaced(&token.output_bounds(), source_bounds) {
+            if Self::range_is_replaced(&token.output_bounds(), bounds) {
                 Self::append_origin(&mut origins, token.provenance());
             }
         }
         match origins.len() {
-            0 => provenance.clone(),
+            0 => MacroTokenProvenance::Composite { origins },
             1 => origins.pop().expect("one provenance origin was collected"),
             _ => MacroTokenProvenance::Composite { origins },
-        }
-    }
-
-    fn provenance_source_bounds(provenance: &MacroTokenProvenance) -> Option<&Range<usize>> {
-        match provenance {
-            MacroTokenProvenance::Definition(bounds)
-            | MacroTokenProvenance::Invocation(bounds)
-            | MacroTokenProvenance::DefinitionCrate { bounds, .. } => Some(bounds),
-            MacroTokenProvenance::Composite { .. } => None,
         }
     }
 
@@ -506,186 +617,6 @@ impl NestedMacroExpander {
             _ if !origins.contains(provenance) => origins.push(provenance.clone()),
             _ => {}
         }
-    }
-
-    pub(super) fn structure_is_supported(output: &ParseOutput) -> bool {
-        output.issues().is_empty()
-            && output.syntax_nodes().iter().all(|node| {
-                let expected_macro_input = node
-                    .parent()
-                    .is_some_and(|parent| Self::is_inside_macro_item(output, parent));
-                (node.kind() != SyntaxNodeKind::Opaque || expected_macro_input)
-                    && node.coverage() != CoverageStatus::Incomplete
-            })
-    }
-
-    fn is_inside_macro_item(output: &ParseOutput, mut node_id: AstNodeId) -> bool {
-        while let Some(node) = output.node(node_id) {
-            if node.item_syntax().is_some_and(|item| {
-                matches!(
-                    item.kind(),
-                    ItemSyntaxKind::Macro(_) | ItemSyntaxKind::MacroDefinition(_)
-                )
-            }) {
-                return true;
-            }
-            let Some(parent) = node.parent() else {
-                return false;
-            };
-            node_id = parent;
-        }
-        false
-    }
-
-    fn generated_macro_bindings(
-        output: &ParseOutput,
-        configured: &ConfiguredAst,
-        edition: RustEdition,
-    ) -> GeneratedMacroBindings {
-        let definitions = output
-            .syntax_nodes()
-            .iter()
-            .filter_map(|node| {
-                let item = node.item_syntax()?;
-                let ItemSyntaxKind::MacroDefinition(definition) = item.kind() else {
-                    return None;
-                };
-                let configured_node = configured.node(node.id())?;
-                Some(GeneratedMacroDefinition {
-                    definition,
-                    availability: configured_node.availability_decision(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut result = GeneratedMacroBindings {
-            profiles: Vec::new(),
-            programs: Vec::new(),
-            limited: false,
-        };
-        for node in output.syntax_nodes() {
-            let Some(ItemSyntaxKind::Macro(invocation)) =
-                node.item_syntax().map(|item| item.kind())
-            else {
-                continue;
-            };
-            let Some(configured_node) = configured.node(node.id()) else {
-                result.limited = true;
-                continue;
-            };
-            match configured_node.availability_decision() {
-                CfgDecision::False => continue,
-                CfgDecision::Unknown => {
-                    result.limited = true;
-                    continue;
-                }
-                CfgDecision::True => {}
-            }
-            let Some(segment) = invocation.path().segments().last() else {
-                result.limited = true;
-                continue;
-            };
-            if invocation.path().segments().len() != 1 || invocation.path().has_leading_colon() {
-                result.limited = true;
-                continue;
-            }
-            let name = segment.name().strip_prefix("r#").unwrap_or(segment.name());
-            let Some(scopes) = Self::scope_chain(output, node) else {
-                result.limited = true;
-                continue;
-            };
-            let mut selected = None;
-            for (depth, scope_id) in scopes.iter().enumerate() {
-                let visibility_start = if depth == 0 {
-                    invocation.start()
-                } else {
-                    let Some(child_scope) = output.node(scopes[depth - 1]) else {
-                        result.limited = true;
-                        break;
-                    };
-                    child_scope.start()
-                };
-                let mut available = definitions
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.definition.scope() == Some(*scope_id)
-                            && candidate
-                                .definition
-                                .name()
-                                .strip_prefix("r#")
-                                .unwrap_or(candidate.definition.name())
-                                == name
-                            && candidate.definition.end() <= visibility_start
-                    })
-                    .collect::<Vec<_>>();
-                if available
-                    .iter()
-                    .any(|candidate| candidate.availability == CfgDecision::Unknown)
-                {
-                    result.limited = true;
-                    break;
-                }
-                available.retain(|candidate| candidate.availability == CfgDecision::True);
-                available.sort_by_key(|candidate| candidate.definition.start());
-                if let Some(candidate) = available.pop() {
-                    selected = Some(candidate.definition);
-                    break;
-                }
-            }
-            let Some(definition) = selected else {
-                result.limited = true;
-                continue;
-            };
-            if Self::transcriber_contains_definition_crate(definition.arms()) {
-                result.limited = true;
-                continue;
-            }
-            let binding = LocalMacroBinding::new(
-                MacroDefinitionId::new(0, definition.start()..definition.end()),
-                definition.state(),
-                edition,
-                definition.arms().to_vec(),
-            );
-            result.profiles.push(MacroProfileBinding::local_matcher(
-                invocation.start()..invocation.end(),
-                binding.clone(),
-            ));
-            result.programs.push(GeneratedMacroProgram {
-                call_bounds: invocation.start()..invocation.end(),
-                binding,
-            });
-        }
-        result
-    }
-
-    fn transcriber_contains_definition_crate(arms: &[MacroDefinitionArm]) -> bool {
-        arms.iter()
-            .any(|arm| Self::transcriber_elements_contain_definition_crate(arm.transcriber()))
-    }
-
-    fn transcriber_elements_contain_definition_crate(elements: &[MacroTranscriberElement]) -> bool {
-        elements.iter().any(|element| match element {
-            MacroTranscriberElement::DollarCrate { .. } => true,
-            MacroTranscriberElement::Group { elements, .. }
-            | MacroTranscriberElement::Repetition { elements, .. } => {
-                Self::transcriber_elements_contain_definition_crate(elements)
-            }
-            MacroTranscriberElement::Token(_) | MacroTranscriberElement::Metavariable { .. } => {
-                false
-            }
-        })
-    }
-
-    fn scope_chain(output: &ParseOutput, node: &SyntaxNode) -> Option<Vec<AstNodeId>> {
-        let mut scopes = Vec::new();
-        let mut current = node.parent();
-        while let Some(id) = current {
-            let parent = output.node(id)?;
-            if matches!(parent.kind(), SyntaxNodeKind::Crate | SyntaxNodeKind::Scope) {
-                scopes.push(id);
-            }
-            current = parent.parent();
-        }
-        (!scopes.is_empty()).then_some(scopes)
     }
 }
 
@@ -759,9 +690,13 @@ fn nested_replacement_provenance_tracks_the_final_virtual_source() {
     let replacements = [NestedReplacement {
         bounds: call_bounds.clone(),
         expansion: nested,
+        definition_source: Some(Arc::new(intermediate_source.clone())),
     }];
-    let token_provenance =
-        NestedMacroExpander::compose_token_provenance(initial.tokens(), &replacements);
+    let token_provenance = NestedMacroExpander::compose_token_provenance(
+        initial.tokens(),
+        &replacements,
+        &intermediate_source,
+    );
     let mut final_text = intermediate_text;
     final_text.replace_range(call_bounds, replacements[0].expansion.text());
 

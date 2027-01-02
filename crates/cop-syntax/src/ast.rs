@@ -2,6 +2,7 @@ mod attribute;
 mod attribute_kinds;
 mod factory;
 mod item;
+mod item_expansion;
 mod kind;
 mod macro_expansion;
 mod macro_input;
@@ -11,6 +12,7 @@ mod syntax;
 pub use attribute::{Attribute, AttributeMeta, AttributeMetaValue};
 pub use attribute_kinds::{AttributeMetaArgument, AttributeMetaKind, AttributeMetaValueKind};
 pub use item::{Visibility, VisibilityKind};
+pub use item_expansion::{ItemExpansion, ItemExpansionCoverage};
 pub use kind::{ImplSyntaxData, MacroDefinition, MacroInvocation};
 pub use macro_expansion::{
     MacroExpander, MacroExpansion, MacroExpansionFailure, MacroExpansionToken, MacroTokenProvenance,

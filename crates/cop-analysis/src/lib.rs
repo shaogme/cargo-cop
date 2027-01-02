@@ -23,12 +23,16 @@ pub use facts::{
     ReferenceId, ReferenceKind, TypeAliasFact,
 };
 pub use macro_resolver::ResolvedMacroInput;
-pub use module_graph::{ConfiguredAttribute, ExpansionOrigin, ModuleNode};
+pub use module_graph::{
+    AstScopeIdentity, ConfiguredAttribute, ExpansionLexicalScopeKind, ExpansionOrigin,
+    ExpansionRecord, ModuleNode,
+};
 pub use symbol_index::{
-    ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExternalItemIdentity,
-    ExternalItemKind, ExternalItemSource, LexicalDefinitionRecord, LocalBindingId, PathNamespace,
-    PathResolution, PathResolutionKind, PathRootIdentity, PathRootKind, ResolutionTarget,
-    SymbolIndex, SymbolKind, SymbolRecord, SymbolVisibility, VisibilityResult,
+    ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExpansionPathResolutionQuery,
+    ExternalItemIdentity, ExternalItemKind, ExternalItemSource, LexicalDefinitionRecord,
+    LocalBindingId, PathNamespace, PathResolution, PathResolutionKind, PathRootIdentity,
+    PathRootKind, ResolutionTarget, SymbolIndex, SymbolKind, SymbolRecord, SymbolVisibility,
+    VisibilityResult,
 };
 pub use syntax_facts::{
     BlockItemFact, BlockScopeFact, FieldFact, ItemFact, ItemKindFact, ItemScopeFact,

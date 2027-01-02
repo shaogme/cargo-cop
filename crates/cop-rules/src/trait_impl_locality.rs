@@ -66,15 +66,17 @@ struct TypeView<'a> {
     module: &'a ModuleNode,
     variables: BTreeMap<String, TypeView<'a>>,
     projected_bounds: Option<Range<usize>>,
+    expansion_id: Option<&'a str>,
 }
 
 impl<'a> TypeView<'a> {
-    fn root(syntax: &'a TypeSyntax, module: &'a ModuleNode) -> Self {
+    fn root(syntax: &'a TypeSyntax, module: &'a ModuleNode, expansion_id: Option<&'a str>) -> Self {
         Self {
             syntax,
             module,
             variables: BTreeMap::new(),
             projected_bounds: None,
+            expansion_id,
         }
     }
 
@@ -90,6 +92,7 @@ impl<'a> TypeView<'a> {
             module: self.module,
             variables: self.variables.clone(),
             projected_bounds: self.projected_bounds.clone(),
+            expansion_id: self.expansion_id,
         }
     }
 }
@@ -219,7 +222,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 bounds: self.implementation.bounds(),
             });
         };
-        let view = TypeView::root(target, self.module);
+        let view = TypeView::root(target, self.module, self.implementation.expansion_id());
         let inspection = self.inspect(&view);
         self.target_origin(inspection)
     }
@@ -230,7 +233,11 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 bounds: self.implementation.bounds(),
             });
         };
-        let inspection = self.inspect(&TypeView::root(target, self.module));
+        let inspection = self.inspect(&TypeView::root(
+            target,
+            self.module,
+            self.implementation.expansion_id(),
+        ));
         match inspection {
             TypeInspection::Fundamental(_) => TargetOrigin::Fundamental(self.conditions.clone()),
             inspection => self.target_origin(inspection),
@@ -275,7 +282,10 @@ impl<'a> TraitImplLocalityResolver<'a> {
             });
         };
         let mut parameter_state = OrphanParameterState::None;
-        match self.scan_type(&TypeView::root(target, self.module), &mut parameter_state) {
+        match self.scan_type(
+            &TypeView::root(target, self.module, self.implementation.expansion_id()),
+            &mut parameter_state,
+        ) {
             ScanStep::Continue => {}
             ScanStep::Found(anchor) => return OrphanAnchor::Local(anchor),
             ScanStep::Unknown(unknown) => return OrphanAnchor::Unknown(unknown),
@@ -296,7 +306,11 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 continue;
             };
             match self.scan_type(
-                &TypeView::root(argument_type, self.module),
+                &TypeView::root(
+                    argument_type,
+                    self.module,
+                    self.implementation.expansion_id(),
+                ),
                 &mut parameter_state,
             ) {
                 ScanStep::Continue => {}
@@ -391,25 +405,39 @@ impl<'a> TraitImplLocalityResolver<'a> {
                 return TypeInspection::ImplTypeParameter;
             }
         }
-        let resolved = self.query_condition.as_deref().map(|condition| {
-            self.snapshot
-                .symbols()
-                .resolve_path_at_in_namespace_with_condition(ConditionedPathResolutionQuery {
-                    module: view.module,
-                    path: &path_segments(path),
-                    source_range: Some(path.bounds()),
-                    path_namespace: PathNamespace::Type,
-                    query_condition: condition,
-                })
-        });
+        let resolved = self
+            .query_condition
+            .as_deref()
+            .filter(|_| view.expansion_id.is_none())
+            .map(|condition| {
+                self.snapshot
+                    .symbols()
+                    .resolve_path_at_in_namespace_with_condition(ConditionedPathResolutionQuery {
+                        module: view.module,
+                        path: &path_segments(path),
+                        source_range: Some(path.bounds()),
+                        path_namespace: PathNamespace::Type,
+                        query_condition: condition,
+                    })
+            });
         let resolution = if let Some(resolution) = resolved.as_ref() {
             resolution
         } else {
-            let Some(reference) = self
-                .snapshot
-                .facts()
-                .reference_at(view.module, path.bounds())
-            else {
+            let reference = view.expansion_id.map_or_else(
+                || {
+                    self.snapshot
+                        .facts()
+                        .reference_at(view.module, path.bounds())
+                },
+                |expansion_id| {
+                    self.snapshot.facts().reference_at_in_expansion(
+                        view.module,
+                        path.bounds(),
+                        expansion_id,
+                    )
+                },
+            );
+            let Some(reference) = reference else {
                 return TypeInspection::Unknown(view.bounds());
             };
             reference.resolution()
@@ -480,8 +508,13 @@ impl<'a> TraitImplLocalityResolver<'a> {
         let Some(alias_module) = self.snapshot.modules().get(alias.module_id().index()) else {
             return TypeInspection::Unknown(view.bounds());
         };
-        let Some(variables) = bind_alias_arguments(alias.parameters(), path, view, alias_module)
-        else {
+        let Some(variables) = bind_alias_arguments(
+            alias.parameters(),
+            alias.expansion_id(),
+            path,
+            view,
+            alias_module,
+        ) else {
             return TypeInspection::Unknown(view.bounds());
         };
         self.conditions.push(alias.condition().map(str::to_owned));
@@ -491,6 +524,7 @@ impl<'a> TraitImplLocalityResolver<'a> {
             module: alias_module,
             variables,
             projected_bounds: Some(view.bounds()),
+            expansion_id: alias.expansion_id(),
         };
         let inspected = self.inspect(&rhs);
         self.visited_aliases.pop();
@@ -520,6 +554,7 @@ fn path_segments(path: &PathSyntax) -> Vec<String> {
 
 fn bind_alias_arguments<'a>(
     parameters: &'a [GenericParameterSyntax],
+    alias_expansion_id: Option<&'a str>,
     path: &'a PathSyntax,
     use_site: &TypeView<'a>,
     alias_module: &'a ModuleNode,
@@ -542,6 +577,7 @@ fn bind_alias_arguments<'a>(
                             module: use_site.module,
                             variables: use_site.variables.clone(),
                             projected_bounds: use_site.projected_bounds.clone(),
+                            expansion_id: use_site.expansion_id,
                         },
                     );
                 }
@@ -554,6 +590,7 @@ fn bind_alias_arguments<'a>(
                             module: alias_module,
                             variables: variables.clone(),
                             projected_bounds: Some(use_site.bounds()),
+                            expansion_id: alias_expansion_id,
                         },
                     );
                 }

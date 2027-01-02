@@ -394,6 +394,15 @@ impl SyntaxRuleSet {
                     );
                 }
             }
+            if matches!(
+                node.kind(),
+                SyntaxNodeKind::MacroInput
+                    | SyntaxNodeKind::MacroCapture
+                    | SyntaxNodeKind::MacroLiteral
+                    | SyntaxNodeKind::MacroDefinition
+            ) {
+                continue;
+            }
             if node.item_syntax().is_some_and(|item| {
                 matches!(item.kind(), ItemSyntaxKind::Module { inline: true, .. })
             }) {
@@ -494,7 +503,11 @@ impl SyntaxRuleSet {
         diagnostics: &mut Vec<Diagnostic>,
         adapter: &RuleDiagnosticAdapter<'_>,
     ) -> Result<(), RenderError> {
-        for reference in snapshot.facts().references_for_module(module) {
+        for reference in snapshot
+            .facts()
+            .references_for_module(module)
+            .filter(|reference| reference.expansion_id().is_none())
+        {
             if matches!(reference.kind(), ReferenceKind::Path | ReferenceKind::Call)
                 || (reference.kind() == ReferenceKind::Use && !reference.is_glob())
             {

@@ -56,11 +56,11 @@ impl MacroInputSupport {
         ast_nodes: &mut Vec<SyntaxNode>,
         issues: &mut Vec<ParseIssue>,
     ) -> bool {
-        let profile_binding = MacroInputAnalysis::profile_binding(
-            request.macro_profiles,
-            invocation.start(),
-            invocation.end(),
-        );
+        let profile_binding = [invocation.end(), invocation.input().bounds().end]
+            .into_iter()
+            .find_map(|end| {
+                MacroInputAnalysis::profile_binding(request.macro_profiles, invocation.start(), end)
+            });
         if let Some(binding) = profile_binding.and_then(MacroProfileBinding::local_definition) {
             let matcher = binding.matcher_binding();
             let mut context = EmitContext {

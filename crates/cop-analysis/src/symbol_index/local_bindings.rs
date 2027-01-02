@@ -33,11 +33,22 @@ struct LocalBindingInput<'a> {
     visible_from: usize,
 }
 
-struct LocalDefinitionQuery<'a> {
-    module: &'a ModuleNode,
-    offset: usize,
-    name: &'a str,
-    query_condition: Option<&'a str>,
+pub(super) struct LocalBindingData {
+    pub(super) context_index: usize,
+    pub(super) namespace: Vec<String>,
+    pub(super) name: String,
+    pub(super) target_path: Option<Vec<String>>,
+    pub(super) scope: Range<usize>,
+    pub(super) visible_from: usize,
+    pub(super) condition: Option<String>,
+}
+
+pub(super) struct LocalDefinitionQuery<'a> {
+    pub(super) module: &'a ModuleNode,
+    pub(super) offset: usize,
+    pub(super) name: &'a str,
+    pub(super) query_condition: Option<&'a str>,
+    pub(super) expansion_id: Option<&'a str>,
 }
 
 struct LocalDefinitionInput {
@@ -104,6 +115,9 @@ impl LocalBindings {
 
     pub(crate) fn visit_node(&mut self, module: &ModuleNode, node: &SyntaxNode) {
         if !belongs_to_module_scope(module, node) || !node_is_potentially_enabled(module, node) {
+            return;
+        }
+        if node.kind() == SyntaxNodeKind::LocalItem && is_inside_macro_syntax(module, node) {
             return;
         }
         if let Some(expression) = node.expression_syntax() {
@@ -263,6 +277,19 @@ impl LocalBindings {
         self.resolution_definitions.push(definition);
     }
 
+    pub(super) fn push_resolution_binding(&mut self, data: LocalBindingData) {
+        self.bindings.push(LocalBinding {
+            id: LocalBindingId::new(self.bindings.len()),
+            context_index: data.context_index,
+            namespace: data.namespace,
+            name: data.name,
+            target_path: data.target_path,
+            scope: data.scope,
+            visible_from: data.visible_from,
+            condition: data.condition,
+        });
+    }
+
     pub(super) fn find_type_definition(
         &self,
         module: &ModuleNode,
@@ -290,9 +317,20 @@ impl LocalBindings {
                 offset,
                 name,
                 query_condition,
+                expansion_id: None,
             },
             is_type_namespace_kind,
         )
+    }
+
+    pub(super) fn find_type_definitions_in_expansion(
+        &self,
+        query: LocalDefinitionQuery<'_>,
+    ) -> Result<Vec<&LexicalDefinitionRecord>, ()> {
+        let expansion_id = query.expansion_id;
+        self.find_definitions_matching(query, is_type_namespace_kind, |definition| {
+            definition.is_virtual_scope() && definition.resolution_overlay_id() == expansion_id
+        })
     }
 
     pub(super) fn find_macro_alias_definition(
@@ -309,6 +347,7 @@ impl LocalBindings {
                     offset,
                     name,
                     query_condition,
+                    expansion_id: None,
                 },
                 |kind| kind == SymbolKind::UseAlias,
             )?
@@ -316,10 +355,49 @@ impl LocalBindings {
             .next())
     }
 
+    pub(super) fn find_value_definition(
+        &self,
+        module: &ModuleNode,
+        offset: usize,
+        name: &str,
+        query_condition: Option<&str>,
+    ) -> Result<Option<&LexicalDefinitionRecord>, ()> {
+        let definitions = self.find_definitions(
+            LocalDefinitionQuery {
+                module,
+                offset,
+                name,
+                query_condition,
+                expansion_id: None,
+            },
+            |kind| {
+                matches!(
+                    kind,
+                    SymbolKind::Function | SymbolKind::Constant | SymbolKind::Static
+                )
+            },
+        )?;
+        let Some(first) = definitions.first() else {
+            return Ok(None);
+        };
+        Ok(Some(*first))
+    }
+
     fn find_definitions(
         &self,
         query: LocalDefinitionQuery<'_>,
         kind_matches: impl Fn(SymbolKind) -> bool,
+    ) -> Result<Vec<&LexicalDefinitionRecord>, ()> {
+        self.find_definitions_matching(query, kind_matches, |definition| {
+            !definition.is_virtual_scope()
+        })
+    }
+
+    fn find_definitions_matching(
+        &self,
+        query: LocalDefinitionQuery<'_>,
+        kind_matches: impl Fn(SymbolKind) -> bool,
+        definition_matches: impl Fn(&LexicalDefinitionRecord) -> bool,
     ) -> Result<Vec<&LexicalDefinitionRecord>, ()> {
         let mut candidates = self
             .definitions
@@ -328,6 +406,7 @@ impl LocalBindings {
             .filter(|definition| {
                 definition.context_index() == query.module.context_index()
                     && definition.module_namespace() == query.module.namespace()
+                    && definition_matches(definition)
                     && kind_matches(definition.kind())
                     && identifier_name(definition.name()) == identifier_name(query.name)
                     && definition.scope().contains(&query.offset)
@@ -384,11 +463,14 @@ impl LocalBindings {
                 name,
                 kind,
                 declaration: node.start()..node.end(),
+                resolution_anchor: node.start(),
                 scope,
                 visible_from,
                 cfg_condition: configured.availability_condition().map(str::to_owned),
                 target_path,
+                target_namespace: None,
                 resolution_overlay_id: None,
+                virtual_scope: false,
             }));
     }
 }
@@ -409,6 +491,27 @@ fn belongs_to_module_scope(module: &ModuleNode, node: &SyntaxNode) -> bool {
                 .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Module { .. }))
         {
             return false;
+        }
+        current = ancestor.parent();
+    }
+    false
+}
+
+fn is_inside_macro_syntax(module: &ModuleNode, node: &SyntaxNode) -> bool {
+    let output = module.parse_output();
+    let mut current = Some(node.id());
+    while let Some(id) = current {
+        let Some(ancestor) = output.node(id) else {
+            return true;
+        };
+        if matches!(
+            ancestor.kind(),
+            SyntaxNodeKind::MacroInput
+                | SyntaxNodeKind::MacroCapture
+                | SyntaxNodeKind::MacroLiteral
+                | SyntaxNodeKind::MacroDefinition
+        ) {
+            return true;
         }
         current = ancestor.parent();
     }
@@ -686,6 +789,7 @@ fn is_type_namespace_kind(kind: SymbolKind) -> bool {
             | SymbolKind::TypeAlias
             | SymbolKind::Trait
             | SymbolKind::UseAlias
+            | SymbolKind::ExternalCrate
     )
 }
 

@@ -10,7 +10,7 @@ use crate::{
     },
     parser::{
         attributes::AttributeParser,
-        expression::SyntaxCollector,
+        expression::{MacroInputRequest, OpaqueMacroCallScan, SyntaxCollector},
         token_cursor::CursorRange,
         types::{TypeInput, TypeParser},
     },
@@ -226,25 +226,57 @@ impl ForeignItemParser {
             node_id,
             SyntaxNodeData::Macro(invocation.clone()),
         );
-        let opaque = invocation.input().bounds();
-        let input_id = AstFactory::push_ast_node(
+        let parsed = SyntaxCollector::collect_item_macro_input(
+            MacroInputRequest {
+                source: context.source,
+                tokens: context.tokens,
+                parent: node_id,
+                edition: context.edition,
+                macro_profiles: context.macro_profiles,
+                defer_opaque_macro_diagnostics: context.defer_opaque_macro_diagnostics,
+            },
+            &invocation,
             context.ast_nodes,
-            Some(node_id),
-            SyntaxNodeKind::MacroInput,
-            opaque.clone(),
-            Vec::new(),
+            context.issues,
         );
-        AstFactory::push_ast_node(
-            context.ast_nodes,
-            Some(input_id),
-            SyntaxNodeKind::Opaque,
-            opaque.clone(),
-            Vec::new(),
-        );
-        context.issues.push(AstFactory::opaque_macro_issue(
-            opaque,
-            t!("syntax.macro_opaque"),
-        ));
+        if !parsed {
+            let opaque = invocation.input().bounds();
+            let input_id = AstFactory::push_ast_node(
+                context.ast_nodes,
+                Some(node_id),
+                SyntaxNodeKind::MacroInput,
+                opaque.clone(),
+                Vec::new(),
+            );
+            let opaque_id = AstFactory::push_ast_node(
+                context.ast_nodes,
+                Some(input_id),
+                SyntaxNodeKind::Opaque,
+                opaque.clone(),
+                Vec::new(),
+            );
+            if context.defer_opaque_macro_diagnostics {
+                SyntaxCollector::collect_opaque_macro_calls(
+                    OpaqueMacroCallScan {
+                        source: context.source,
+                        tokens: context.tokens,
+                        input: &opaque,
+                        parent: opaque_id,
+                        edition: Some(context.edition),
+                        macro_profiles: context.macro_profiles,
+                    },
+                    context.ast_nodes,
+                    context.issues,
+                );
+            } else {
+                let status = context.ast_nodes[node_id.index()]
+                    .macro_invocation()
+                    .expect("foreign macro item has an invocation")
+                    .input()
+                    .status();
+                SyntaxCollector::report_unparsed_macro(status, opaque, context.issues);
+            }
+        }
         true
     }
 

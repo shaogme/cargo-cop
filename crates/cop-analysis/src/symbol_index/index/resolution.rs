@@ -14,6 +14,8 @@ pub(super) struct ResolveState<'a> {
     pub(super) context_index: usize,
     pub(super) requester: &'a [String],
     pub(super) offset: Option<usize>,
+    pub(super) expansion_id: Option<&'a str>,
+    pub(super) fallback_offset: Option<usize>,
     pub(super) query_condition: Option<String>,
     pub(super) no_implicit_prelude: bool,
     pub(super) alias_chain: Vec<String>,

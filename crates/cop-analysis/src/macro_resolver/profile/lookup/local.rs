@@ -29,13 +29,21 @@ impl LocalMacroResolver {
         invocation: &MacroInvocation,
         scope_chain: &[AstNodeId],
     ) -> Option<LocalMacroBinding> {
-        let path = invocation.path();
+        Self::resolve_expansion_call(context, invocation.path(), scope_chain, invocation.start())
+    }
+
+    pub(super) fn resolve_expansion_call(
+        context: MacroLookupContext<'_>,
+        path: &PathSyntax,
+        scope_chain: &[AstNodeId],
+        source_offset: usize,
+    ) -> Option<LocalMacroBinding> {
         if path.segments().len() == 1 && !path.has_leading_colon() {
             let name = Self::normalize(path.segments().last()?.name());
             let textual =
-                Self::resolve_textual_with_start(context, scope_chain, name, invocation.start());
+                Self::resolve_textual_with_start(context, scope_chain, name, source_offset);
             let macro_use =
-                Self::resolve_macro_use_in_scope(context, scope_chain, name, invocation.start());
+                Self::resolve_macro_use_in_scope(context, scope_chain, name, source_offset);
             match (textual, macro_use) {
                 (Some((textual_start, binding)), Some((import_start, imported_binding))) => {
                     return Some(if import_start > textual_start {

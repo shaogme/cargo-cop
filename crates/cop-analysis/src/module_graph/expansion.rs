@@ -1,8 +1,13 @@
+mod budget;
+mod contexts;
+mod item_collection;
 mod nested;
 
+pub(super) use budget::{CallsiteKey, ExpansionBudget};
+
 use std::{
+    cmp::Reverse,
     collections::BTreeSet,
-    fs::canonicalize,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,184 +17,27 @@ use cop_cargo::TargetContext;
 use cop_i18n::RenderError;
 use cop_model::SourceSpan;
 use cop_syntax::{
-    AstNodeId, ItemSyntaxKind, MacroExpander, MacroExpansionFailure, MacroExpansionToken,
-    MacroInputParseResult, MacroMatcherBinding, MacroMatcherOutcome, MacroProfileBinding,
-    MacroTokenProvenance, ParseOptions, ParseOutput, RustParser, SourceFile, SyntaxNode,
-    SyntaxNodeKind,
+    AstNodeId, ItemExpansionCoverage, ItemSyntaxKind, MacroExpander, MacroExpansionFailure,
+    MacroExpansionToken, MacroInputParseResult, MacroInvocation, MacroMatcherBinding,
+    MacroMatcherOutcome, MacroProfileBinding, MacroTokenProvenance, ParseOptions, ParseOutput,
+    RustParser, SourceFile, SyntaxNode, SyntaxNodeKind,
 };
 
-use self::nested::{NestedExpansionBudget, NestedExpansionContext, NestedMacroExpander};
+use self::{
+    budget::{ExpansionIdentity, ExpansionIdentityData},
+    contexts::ExpansionContextResolver,
+    item_collection::{ItemCollection, ItemCollectionWalker},
+    nested::{
+        NestedExpansionBudget, NestedExpansionContext, NestedExpansionContextData,
+        NestedMacroBinding, NestedMacroExpander,
+    },
+};
 use crate::{
     analysis::WorkspaceMacroCatalog,
-    symbol_index::{SymbolIndexSupport, SymbolRecord},
+    macro_resolver::{ExpansionMacroRequest, MacroResolver},
+    symbol_index::SymbolRecord,
     CfgDecision, ConfiguredAst, ModuleNode,
 };
-
-const EXPANSION_ITEM_LIMIT: usize = 20_000;
-const EXPANSION_RECORD_LIMIT: usize = 10_000;
-const EXPANSION_OVERLAY_ITEM_LIMIT: usize = 20_000;
-const EXPANSION_OUTPUT_BYTE_LIMIT: usize = 8_000_000;
-const EXPANSION_OUTPUT_TOKEN_LIMIT: usize = 160_000;
-const EXPANSION_OPERATION_LIMIT: usize = 1_000_000;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct ExpansionBudget {
-    expansion_calls: usize,
-    output_bytes: usize,
-    output_tokens: usize,
-    operations: usize,
-    overlay_items: usize,
-}
-
-impl ExpansionBudget {
-    pub(super) fn can_start(&self) -> bool {
-        self.expansion_calls < EXPANSION_RECORD_LIMIT
-            && self.output_bytes < EXPANSION_OUTPUT_BYTE_LIMIT
-            && self.output_tokens < EXPANSION_OUTPUT_TOKEN_LIMIT
-            && self.operations < EXPANSION_OPERATION_LIMIT
-            && self.overlay_items < EXPANSION_OVERLAY_ITEM_LIMIT
-    }
-
-    pub(super) fn begin_call(&mut self) -> bool {
-        if !self.can_start() {
-            return false;
-        }
-        self.expansion_calls += 1;
-        true
-    }
-
-    pub(super) fn charge(
-        &mut self,
-        output_bytes: usize,
-        output_tokens: usize,
-        operations: usize,
-        overlay_items: usize,
-    ) -> bool {
-        let within_output_budget = self.output_bytes.saturating_add(output_bytes)
-            <= EXPANSION_OUTPUT_BYTE_LIMIT
-            && self.output_tokens.saturating_add(output_tokens) <= EXPANSION_OUTPUT_TOKEN_LIMIT
-            && self.operations.saturating_add(operations) <= EXPANSION_OPERATION_LIMIT;
-        let within_overlay_budget =
-            self.overlay_items.saturating_add(overlay_items) <= EXPANSION_OVERLAY_ITEM_LIMIT;
-        self.output_bytes = self.output_bytes.saturating_add(output_bytes);
-        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
-        self.operations = self.operations.saturating_add(operations);
-        if within_output_budget {
-            self.overlay_items = self.overlay_items.saturating_add(overlay_items);
-        }
-        within_output_budget && within_overlay_budget
-    }
-
-    pub(super) fn release_overlay_items(&mut self, item_count: usize) {
-        self.overlay_items = self.overlay_items.saturating_sub(item_count);
-    }
-
-    pub(super) fn remaining_output_bytes(&self) -> usize {
-        EXPANSION_OUTPUT_BYTE_LIMIT.saturating_sub(self.output_bytes)
-    }
-
-    pub(super) fn remaining_output_tokens(&self) -> usize {
-        EXPANSION_OUTPUT_TOKEN_LIMIT.saturating_sub(self.output_tokens)
-    }
-
-    pub(super) fn remaining_operations(&self) -> usize {
-        EXPANSION_OPERATION_LIMIT.saturating_sub(self.operations)
-    }
-}
-
-struct ExpansionIdentity<'a> {
-    macro_identity: &'a str,
-    context_index: usize,
-    compilation_unit_id: &'a str,
-    target_name: &'a str,
-    target_triple: &'a str,
-    source_instance: usize,
-    callsite_start: usize,
-    callsite_end: usize,
-    scope_node_id: usize,
-}
-
-impl ExpansionIdentity<'_> {
-    fn stable_id(&self) -> String {
-        format!(
-            "{}:{}|context:{}|unit:{}:{}|target:{}:{}|triple:{}:{}|source:{}|{}..{}|scope:{}",
-            self.macro_identity.len(),
-            self.macro_identity,
-            self.context_index,
-            self.compilation_unit_id.len(),
-            self.compilation_unit_id,
-            self.target_name.len(),
-            self.target_name,
-            self.target_triple.len(),
-            self.target_triple,
-            self.source_instance,
-            self.callsite_start,
-            self.callsite_end,
-            self.scope_node_id
-        )
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn expansion_budget_limits_cumulative_bytes_tokens_and_operations() {
-    let mut byte_budget = ExpansionBudget::default();
-    assert!(byte_budget.begin_call());
-    assert!(byte_budget.charge(EXPANSION_OUTPUT_BYTE_LIMIT - 1, 0, 0, 0));
-    assert!(byte_budget.begin_call());
-    assert!(!byte_budget.charge(2, 0, 0, 0));
-
-    let mut token_budget = ExpansionBudget::default();
-    assert!(token_budget.begin_call());
-    assert!(token_budget.charge(0, EXPANSION_OUTPUT_TOKEN_LIMIT - 1, 0, 0));
-    assert!(token_budget.begin_call());
-    assert!(!token_budget.charge(0, 2, 0, 0));
-
-    let mut operation_budget = ExpansionBudget::default();
-    assert!(operation_budget.begin_call());
-    assert!(operation_budget.charge(0, 0, EXPANSION_OPERATION_LIMIT - 1, 0));
-    assert!(operation_budget.begin_call());
-    assert!(!operation_budget.charge(0, 0, 2, 0));
-    assert!(!operation_budget.can_start());
-}
-
-#[cfg(test)]
-#[test]
-fn expansion_identity_separates_compilation_contexts_for_the_same_callsite() {
-    let library = ExpansionIdentity {
-        macro_identity: "local:0:make",
-        context_index: 0,
-        compilation_unit_id: "unit-lib",
-        target_name: "app",
-        target_triple: "x86_64-unknown-linux-gnu",
-        source_instance: 0,
-        callsite_start: 100,
-        callsite_end: 110,
-        scope_node_id: 2,
-    }
-    .stable_id();
-    let binary = ExpansionIdentity {
-        macro_identity: "local:0:make",
-        context_index: 1,
-        compilation_unit_id: "unit-bin",
-        target_name: "app-bin",
-        target_triple: "x86_64-unknown-linux-gnu",
-        source_instance: 0,
-        callsite_start: 100,
-        callsite_end: 110,
-        scope_node_id: 2,
-    }
-    .stable_id();
-
-    assert_ne!(library, binary);
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct CallsiteKey {
-    pub(super) file_path: PathBuf,
-    pub(super) start: usize,
-    pub(super) end: usize,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpansionOrigin {
@@ -238,34 +86,278 @@ pub(super) struct GeneratedModule {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AstScopeIdentity {
-    pub(crate) source_instance: usize,
-    pub(crate) node_id: usize,
+pub struct AstScopeIdentity {
+    source_instance: usize,
+    node_id: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpansionLexicalScopeKind {
+    Module,
+    Block,
+    Associated,
+    Foreign,
+}
+
+impl AstScopeIdentity {
+    pub fn source_instance(&self) -> usize {
+        self.source_instance
+    }
+
+    pub fn node_id(&self) -> usize {
+        self.node_id
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ExpansionRecord {
-    pub(crate) id: String,
-    pub(crate) macro_identity: String,
-    pub(crate) callsite: SourceSpan,
-    pub(crate) target_triple: String,
-    pub(crate) context_index: usize,
-    pub(crate) target_name: String,
-    pub(crate) module_namespace: Vec<String>,
-    pub(crate) module_directory: Option<PathBuf>,
-    pub(crate) lexical_scope: AstScopeIdentity,
-    pub(crate) lexical_scope_is_module: bool,
-    pub(crate) lexical_scope_bounds: Range<usize>,
-    pub(crate) callsite_node_id: AstNodeId,
-    pub(crate) effective_cfg: Option<String>,
-    pub(crate) virtual_source: Arc<ParseOutput>,
-    pub(crate) virtual_configured: ConfiguredAst,
-    pub(crate) token_provenance: Vec<MacroExpansionToken>,
-    pub(crate) item_count: usize,
-    pub(crate) provider_resolution_root: Option<String>,
-    pub(crate) provider_resolution_symbols: Vec<SymbolRecord>,
-    pub(crate) parent_expansion: Option<String>,
-    pub(crate) expansion_depth: usize,
+struct InlineModuleScope {
+    bounds: Range<usize>,
+    name: String,
+    block_local: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExpansionRecord {
+    id: String,
+    macro_identity: String,
+    callsite: SourceSpan,
+    target_triple: String,
+    context_index: usize,
+    target_name: String,
+    module_namespace: Vec<String>,
+    module_directory: Option<PathBuf>,
+    lexical_scope: AstScopeIdentity,
+    lexical_scope_kind: ExpansionLexicalScopeKind,
+    associated_namespace: Option<Vec<String>>,
+    lexical_scope_bounds: Range<usize>,
+    callsite_node_id: AstNodeId,
+    effective_cfg: Option<String>,
+    virtual_source: Arc<ParseOutput>,
+    virtual_configured: ConfiguredAst,
+    inline_module_scopes: Vec<InlineModuleScope>,
+    token_provenance: Vec<MacroExpansionToken>,
+    macro_definition_source: Option<Arc<SourceFile>>,
+    macro_definition_expansion_id: Option<String>,
+    item_count: usize,
+    provider_resolution_root: Option<String>,
+    provider_resolution_symbols: Vec<SymbolRecord>,
+    parent_expansion: Option<String>,
+    expansion_depth: usize,
+}
+
+impl ExpansionRecord {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn macro_identity(&self) -> &str {
+        &self.macro_identity
+    }
+
+    pub fn callsite(&self) -> &SourceSpan {
+        &self.callsite
+    }
+
+    pub fn module_namespace(&self) -> &[String] {
+        &self.module_namespace
+    }
+
+    pub fn context_index(&self) -> usize {
+        self.context_index
+    }
+
+    pub fn target_name(&self) -> &str {
+        &self.target_name
+    }
+
+    pub fn target_triple(&self) -> &str {
+        &self.target_triple
+    }
+
+    pub fn module_directory(&self) -> Option<&Path> {
+        self.module_directory.as_deref()
+    }
+
+    pub fn lexical_scope(&self) -> AstScopeIdentity {
+        self.lexical_scope
+    }
+
+    pub fn callsite_node_id(&self) -> AstNodeId {
+        self.callsite_node_id
+    }
+
+    pub fn lexical_scope_is_module(&self) -> bool {
+        self.lexical_scope_kind == ExpansionLexicalScopeKind::Module
+    }
+
+    pub fn lexical_scope_kind(&self) -> ExpansionLexicalScopeKind {
+        self.lexical_scope_kind
+    }
+
+    pub fn associated_namespace(&self) -> Option<&[String]> {
+        self.associated_namespace.as_deref()
+    }
+
+    pub fn lexical_scope_bounds(&self) -> Range<usize> {
+        self.lexical_scope_bounds.clone()
+    }
+
+    pub fn effective_cfg(&self) -> Option<&str> {
+        self.effective_cfg.as_deref()
+    }
+
+    pub fn provider_resolution_root(&self) -> Option<&str> {
+        self.provider_resolution_root.as_deref()
+    }
+
+    pub fn provider_resolution_symbols(&self) -> &[SymbolRecord] {
+        &self.provider_resolution_symbols
+    }
+
+    pub fn parent_expansion(&self) -> Option<&str> {
+        self.parent_expansion.as_deref()
+    }
+
+    pub fn virtual_source(&self) -> &ParseOutput {
+        &self.virtual_source
+    }
+
+    pub fn virtual_configured(&self) -> &ConfiguredAst {
+        &self.virtual_configured
+    }
+
+    pub fn token_provenance(&self) -> &[MacroExpansionToken] {
+        &self.token_provenance
+    }
+
+    pub fn macro_definition_source(&self) -> Option<&SourceFile> {
+        self.macro_definition_source.as_deref()
+    }
+
+    pub fn macro_definition_expansion_id(&self) -> Option<&str> {
+        self.macro_definition_expansion_id.as_deref()
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.item_count
+    }
+
+    pub fn expansion_depth(&self) -> usize {
+        self.expansion_depth
+    }
+
+    pub fn module_namespace_for_node(&self, node_id: AstNodeId) -> Vec<String> {
+        let mut inline_modules = Vec::new();
+        let mut current = self
+            .virtual_source
+            .node(node_id)
+            .and_then(SyntaxNode::parent);
+        while let Some(id) = current {
+            let Some(node) = self.virtual_source.node(id) else {
+                break;
+            };
+            if let Some(item) = node.item_syntax() {
+                if let ItemSyntaxKind::Module { name, inline: true } = item.kind() {
+                    inline_modules.push(InlineModuleScope {
+                        bounds: node.start()..node.end(),
+                        name: name.clone(),
+                        block_local: LocalModuleNamespace::is_block_local_module(
+                            &self.virtual_source,
+                            node,
+                            self.lexical_scope_kind == ExpansionLexicalScopeKind::Block,
+                        ),
+                    });
+                }
+            }
+            current = node.parent();
+        }
+        inline_modules.reverse();
+        self.namespace_for_inline_modules(inline_modules)
+    }
+
+    pub(crate) fn local_module_namespace(&self, node_id: AstNodeId) -> Option<Vec<String>> {
+        let node = self.virtual_source.node(node_id)?;
+        let item = node.item_syntax()?;
+        let ItemSyntaxKind::Module { name, .. } = item.kind() else {
+            return None;
+        };
+        let mut namespace = self.module_namespace_for_node(node_id);
+        if LocalModuleNamespace::is_block_local_module(
+            &self.virtual_source,
+            node,
+            self.lexical_scope_kind == ExpansionLexicalScopeKind::Block,
+        ) {
+            namespace.push(LocalModuleNamespace::segment(self.id(), node.start()));
+        }
+        namespace.push(name.clone());
+        Some(namespace)
+    }
+
+    fn namespace_for_inline_modules(
+        &self,
+        inline_modules: impl IntoIterator<Item = InlineModuleScope>,
+    ) -> Vec<String> {
+        let mut namespace = self.module_namespace.clone();
+        for scope in inline_modules {
+            if scope.block_local {
+                namespace.push(LocalModuleNamespace::segment(self.id(), scope.bounds.start));
+            }
+            namespace.push(scope.name);
+        }
+        namespace
+    }
+
+    pub fn module_namespace_for_range(&self, bounds: Range<usize>) -> Vec<String> {
+        self.namespace_for_inline_modules(
+            self.inline_module_scopes
+                .iter()
+                .filter(|scope| {
+                    scope.bounds.start <= bounds.start && bounds.end <= scope.bounds.end
+                })
+                .cloned(),
+        )
+    }
+}
+
+pub(super) struct LocalModuleNamespace;
+
+impl LocalModuleNamespace {
+    pub(super) fn segment(expansion_id: &str, node_start: usize) -> String {
+        format!("\0cop-local-module:{expansion_id}:{node_start}")
+    }
+
+    pub(super) fn is_block_local_module(
+        output: &ParseOutput,
+        node: &SyntaxNode,
+        expansion_root_is_block: bool,
+    ) -> bool {
+        if expansion_root_is_block
+            && node.parent().is_some_and(|parent| {
+                output
+                    .node(parent)
+                    .is_some_and(|ancestor| ancestor.kind() == SyntaxNodeKind::Crate)
+            })
+        {
+            return true;
+        }
+        let mut current = node.parent();
+        while let Some(id) = current {
+            let Some(ancestor) = output.node(id) else {
+                return false;
+            };
+            if ancestor.kind() == SyntaxNodeKind::Block {
+                return true;
+            }
+            if ancestor
+                .item_syntax()
+                .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::Module { .. }))
+            {
+                return false;
+            }
+            current = ancestor.parent();
+        }
+        false
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -276,36 +368,39 @@ pub(super) struct ExpansionBatch {
     pub(super) limited_calls: BTreeSet<CallsiteKey>,
 }
 
-struct ItemCollection<'a> {
-    callsite: &'a SourceSpan,
-    macro_identity: &'a str,
-    expansion_id: &'a str,
-    module: &'a ModuleNode,
-    namespace: Vec<String>,
-    default_module_dir: PathBuf,
-    path_attribute_base: PathBuf,
-    next_ordinal: &'a mut usize,
-    item_limit: &'a mut usize,
-    limited: &'a mut bool,
-    modules: &'a mut Vec<GeneratedModule>,
-    lexical_scope_is_module: bool,
-}
-
 pub(super) struct MacroExpansionCollector;
+
+pub(super) struct ExpansionCollectionContext<'a> {
+    pub(super) module: &'a ModuleNode,
+    pub(super) target: &'a TargetContext,
+    pub(super) all_modules: &'a [ModuleNode],
+    pub(super) all_expansions: &'a [ExpansionRecord],
+    pub(super) workspace_macro_catalog: Option<&'a WorkspaceMacroCatalog>,
+}
 
 impl MacroExpansionCollector {
     pub(super) fn collect(
-        module: &ModuleNode,
-        target: &TargetContext,
-        workspace_macro_catalog: Option<&WorkspaceMacroCatalog>,
+        context: ExpansionCollectionContext<'_>,
         budget: &mut ExpansionBudget,
         seen_expansion_ids: &mut BTreeSet<String>,
     ) -> Result<ExpansionBatch, RenderError> {
+        let ExpansionCollectionContext {
+            module,
+            target,
+            all_modules,
+            all_expansions,
+            workspace_macro_catalog,
+        } = context;
         let mut batch = ExpansionBatch::default();
         for node in module.parse_output().syntax_nodes() {
-            let Some(ItemSyntaxKind::Macro(invocation)) =
-                node.item_syntax().map(|item| item.kind())
-            else {
+            let invocation = match node.item_syntax().map(|item| item.kind()) {
+                Some(ItemSyntaxKind::Macro(invocation)) => Some(invocation),
+                _ if Self::is_foreign_macro_invocation(module.parse_output(), node) => {
+                    node.macro_invocation()
+                }
+                _ => None,
+            };
+            let Some(invocation) = invocation else {
                 continue;
             };
             if !Self::node_belongs_to_scope(module.parse_output(), node, module.scope_id()) {
@@ -366,12 +461,19 @@ impl MacroExpansionCollector {
                 batch.limited_calls.insert(callsite_key);
                 continue;
             };
+            let (macro_definition_source, macro_definition_expansion_id) =
+                ExpansionContextResolver::macro_definition_source(
+                    resolved,
+                    module,
+                    all_modules,
+                    workspace_macro_catalog,
+                );
             let macro_identity = Self::macro_identity(
                 &binding,
                 module.source_instance(),
                 resolved.canonical_path(),
             );
-            let id = ExpansionIdentity {
+            let id = ExpansionIdentity::new(ExpansionIdentityData {
                 macro_identity: &macro_identity,
                 context_index: module.context_index(),
                 compilation_unit_id: target.compilation_unit_id(),
@@ -381,7 +483,7 @@ impl MacroExpansionCollector {
                 callsite_start: invocation.start(),
                 callsite_end: invocation.end(),
                 scope_node_id: node.parent().map_or(0, |parent| parent.index()),
-            }
+            })
             .stable_id();
             if seen_expansion_ids.contains(&id) {
                 continue;
@@ -455,20 +557,24 @@ impl MacroExpansionCollector {
                 continue;
             }
             let virtual_path = PathBuf::from(format!("<macro-expansion:{id}>"));
-            let virtual_output = Arc::new(RustParser::parse_structure(
+            let parsed_expansion = RustParser::parse_item_expansion(
                 SourceFile::new(virtual_path, expansion.text()),
                 ParseOptions::new(target.edition()),
-            )?);
-            if !NestedMacroExpander::structure_is_supported(&virtual_output) {
-                budget.charge(0, 0, virtual_output.syntax_nodes().len(), 0);
+            )?;
+            if parsed_expansion.coverage() != ItemExpansionCoverage::Complete
+                || !ExpansionBudget::item_count_within_limit(parsed_expansion.item_count())
+            {
+                budget.charge(0, 0, parsed_expansion.item_count(), 0);
                 batch.limited_calls.insert(callsite_key);
                 continue;
             }
-            let mut item_limit = EXPANSION_ITEM_LIMIT;
+            let virtual_output = Arc::new(parsed_expansion.into_output());
+            let mut item_limit = ExpansionBudget::item_limit();
             let mut item_ordinal = 0;
             let lexical_scope_id =
                 Self::nearest_scope(module.parse_output(), node).unwrap_or(module.scope_id());
-            let lexical_scope_is_module = lexical_scope_id == module.scope_id();
+            let (lexical_scope_kind, associated_namespace) =
+                ExpansionContextResolver::lexical_scope(module, lexical_scope_id);
             let lexical_scope_bounds = module
                 .parse_output()
                 .node(lexical_scope_id)
@@ -483,16 +589,44 @@ impl MacroExpansionCollector {
                     .remaining_operations()
                     .saturating_sub(virtual_output.syntax_nodes().len()),
             );
+            let macro_resolver =
+                |virtual_output: &ParseOutput,
+                 virtual_configured: &ConfiguredAst,
+                 virtual_node_id: AstNodeId,
+                 nested_invocation: &MacroInvocation| {
+                    let profile = MacroResolver::resolve_expansion_call(ExpansionMacroRequest {
+                        module,
+                        callsite_node_id: node.id(),
+                        virtual_node_id,
+                        virtual_output,
+                        virtual_configured,
+                        invocation: nested_invocation,
+                        modules: all_modules,
+                        target,
+                        workspace_macro_catalog,
+                    })?;
+                    let definition_source =
+                        ExpansionContextResolver::nested_macro_definition_source(
+                            &profile,
+                            module,
+                            all_modules,
+                            all_expansions,
+                            workspace_macro_catalog,
+                        );
+                    Some(NestedMacroBinding::new(profile, definition_source))
+                };
             let nested = NestedMacroExpander::expand(
                 virtual_output,
                 expansion.tokens().to_vec(),
-                NestedExpansionContext::new(
+                NestedExpansionContext::new(NestedExpansionContextData {
                     target,
-                    expansion_cfg.as_deref(),
-                    module.macro_use_context(),
-                    module.inherited_macro_definitions().clone(),
-                    nested_budget,
-                ),
+                    definition_crate_root: module.package_name(),
+                    cfg_condition: expansion_cfg.as_deref(),
+                    macro_use_context: module.macro_use_context(),
+                    inherited_macro_definitions: module.inherited_macro_definitions().clone(),
+                    budget: nested_budget,
+                    macro_resolver: &macro_resolver,
+                }),
             )?;
             let virtual_output = nested.output().clone();
             let virtual_configured = ConfiguredAst::project(
@@ -502,7 +636,7 @@ impl MacroExpansionCollector {
                 module.macro_use_context(),
                 module.inherited_macro_definitions().clone(),
             );
-            Self::collect_scope_items(
+            ItemCollectionWalker::collect_scope_items(
                 &virtual_output,
                 &virtual_configured,
                 virtual_output
@@ -543,12 +677,10 @@ impl MacroExpansionCollector {
                     item_limit: &mut item_limit,
                     limited: &mut expansion_limited,
                     modules: &mut generated_modules,
-                    lexical_scope_is_module,
+                    lexical_scope_kind,
+                    expansion_root_is_block: lexical_scope_kind == ExpansionLexicalScopeKind::Block,
                 },
             );
-            if !lexical_scope_is_module && !generated_modules.is_empty() {
-                expansion_limited = true;
-            }
             if module.is_inline() && module.module_dir().is_none() && !generated_modules.is_empty()
             {
                 expansion_limited = true;
@@ -557,7 +689,14 @@ impl MacroExpansionCollector {
             let operation_count = nested
                 .operation_count()
                 .saturating_add(virtual_output.syntax_nodes().len());
-            let item_count = EXPANSION_ITEM_LIMIT - item_limit;
+            let item_count = virtual_output
+                .syntax_nodes()
+                .iter()
+                .filter(|candidate| candidate.item_syntax().is_some())
+                .count();
+            if !ExpansionBudget::item_count_within_limit(item_count) {
+                expansion_limited = true;
+            }
             let overlay_item_count = if expansion_limited { 0 } else { item_count };
             if !budget.charge(
                 nested.output_bytes(),
@@ -569,6 +708,27 @@ impl MacroExpansionCollector {
                 batch.limited_calls.insert(callsite_key);
                 continue;
             }
+            let mut inline_module_scopes = virtual_output
+                .syntax_nodes()
+                .iter()
+                .filter_map(|node| {
+                    let item = node.item_syntax()?;
+                    let ItemSyntaxKind::Module { name, inline: true } = item.kind() else {
+                        return None;
+                    };
+                    Some(InlineModuleScope {
+                        bounds: node.start()..node.end(),
+                        name: name.clone(),
+                        block_local: LocalModuleNamespace::is_block_local_module(
+                            &virtual_output,
+                            node,
+                            lexical_scope_kind == ExpansionLexicalScopeKind::Block,
+                        ),
+                    })
+                })
+                .collect::<Vec<_>>();
+            inline_module_scopes
+                .sort_by_key(|scope| Reverse(scope.bounds.end.saturating_sub(scope.bounds.start)));
             batch.complete_calls.insert(callsite_key);
             batch.modules.extend(generated_modules);
             batch.records.push(ExpansionRecord {
@@ -584,13 +744,17 @@ impl MacroExpansionCollector {
                     source_instance: module.source_instance(),
                     node_id: lexical_scope_id.index(),
                 },
-                lexical_scope_is_module,
+                lexical_scope_kind,
+                associated_namespace,
                 lexical_scope_bounds,
                 callsite_node_id: node.id(),
                 effective_cfg: expansion_cfg,
                 virtual_source: virtual_output,
                 virtual_configured,
+                inline_module_scopes,
                 token_provenance: nested.token_provenance().to_vec(),
+                macro_definition_source,
+                macro_definition_expansion_id,
                 item_count,
                 provider_resolution_root,
                 provider_resolution_symbols,
@@ -619,11 +783,26 @@ impl MacroExpansionCollector {
         false
     }
 
+    pub(super) fn is_foreign_macro_invocation(output: &ParseOutput, node: &SyntaxNode) -> bool {
+        if node.kind() != SyntaxNodeKind::Macro {
+            return false;
+        }
+        node.parent()
+            .and_then(|id| output.node(id))
+            .and_then(SyntaxNode::parent)
+            .and_then(|id| output.node(id))
+            .and_then(SyntaxNode::item_syntax)
+            .is_some_and(|item| matches!(item.kind(), ItemSyntaxKind::ExternBlock { .. }))
+    }
+
     fn nearest_scope(output: &ParseOutput, node: &SyntaxNode) -> Option<AstNodeId> {
         let mut current = node.parent();
         while let Some(id) = current {
             let ancestor = output.node(id)?;
-            if ancestor.kind() == SyntaxNodeKind::Scope {
+            if matches!(
+                ancestor.kind(),
+                SyntaxNodeKind::Scope | SyntaxNodeKind::Block
+            ) {
                 return Some(id);
             }
             current = ancestor.parent();
@@ -664,141 +843,6 @@ impl MacroExpansionCollector {
                 | MacroExpansionFailure::OutputBudgetExceeded
         )
     }
-
-    fn collect_scope_items(
-        output: &ParseOutput,
-        configured: &ConfiguredAst,
-        scope_id: AstNodeId,
-        collection: ItemCollection<'_>,
-    ) {
-        for item in output.projected_scope_children(scope_id) {
-            if *collection.item_limit == 0 {
-                *collection.limited = true;
-                return;
-            }
-            *collection.item_limit -= 1;
-            let Some(cnode) = configured.node(item.id()) else {
-                *collection.limited = true;
-                continue;
-            };
-            match cnode.availability_decision() {
-                CfgDecision::False => continue,
-                CfgDecision::Unknown => {
-                    *collection.limited = true;
-                    continue;
-                }
-                CfgDecision::True => {}
-            }
-            let item_ordinal = *collection.next_ordinal;
-            *collection.next_ordinal += 1;
-            let Some(item_syntax) = item.item_syntax() else {
-                *collection.limited = true;
-                continue;
-            };
-            let (name, inline) = match item_syntax.kind() {
-                ItemSyntaxKind::Module { name, inline } => {
-                    if !collection.lexical_scope_is_module {
-                        *collection.limited = true;
-                    }
-                    (name, inline)
-                }
-                ItemSyntaxKind::Use => {
-                    if !collection.lexical_scope_is_module {
-                        *collection.limited = true;
-                    }
-                    continue;
-                }
-                ItemSyntaxKind::MacroDefinition(_) => {
-                    *collection.limited = true;
-                    continue;
-                }
-                kind if SymbolIndexSupport::named_item(kind).is_some() => {
-                    if !collection.lexical_scope_is_module
-                        && !matches!(
-                            kind,
-                            ItemSyntaxKind::Struct(_)
-                                | ItemSyntaxKind::Enum(_)
-                                | ItemSyntaxKind::Union(_)
-                                | ItemSyntaxKind::Trait(_)
-                        )
-                    {
-                        *collection.limited = true;
-                    }
-                    continue;
-                }
-                _ => {
-                    *collection.limited = true;
-                    continue;
-                }
-            };
-            let effects = cnode.attribute_evaluation();
-            if effects.path_unknown() {
-                *collection.limited = true;
-                continue;
-            }
-            let cfg_condition = cnode.availability_condition().map(str::to_owned);
-            let mut namespace = collection.namespace.clone();
-            namespace.push(name.clone());
-            if *inline {
-                let Some(inline_scope) = item
-                    .children()
-                    .iter()
-                    .filter_map(|id| output.node(*id))
-                    .find(|node| node.kind() == SyntaxNodeKind::Scope)
-                else {
-                    *collection.limited = true;
-                    continue;
-                };
-                let module_dir = effects.path().map_or_else(
-                    || collection.default_module_dir.join(name),
-                    |path| resolve_expansion_path(&collection.path_attribute_base, path),
-                );
-                let nested = ItemCollection {
-                    callsite: collection.callsite,
-                    macro_identity: collection.macro_identity,
-                    expansion_id: collection.expansion_id,
-                    module: collection.module,
-                    namespace,
-                    default_module_dir: module_dir.clone(),
-                    path_attribute_base: module_dir,
-                    next_ordinal: collection.next_ordinal,
-                    item_limit: collection.item_limit,
-                    limited: collection.limited,
-                    modules: collection.modules,
-                    lexical_scope_is_module: collection.lexical_scope_is_module,
-                };
-                Self::collect_scope_items(output, configured, inline_scope.id(), nested);
-                continue;
-            }
-            collection.modules.push(GeneratedModule {
-                origin: ExpansionOrigin {
-                    macro_identity: collection.macro_identity.to_owned(),
-                    expansion_id: collection.expansion_id.to_owned(),
-                    callsite: collection.callsite.clone(),
-                    generated_item_ordinal: item_ordinal,
-                    expansion_depth: collection
-                        .module
-                        .expansion_origin()
-                        .map_or(1, |origin| origin.expansion_depth().saturating_add(1)),
-                },
-                name: name.clone(),
-                namespace,
-                default_module_dir: collection.default_module_dir.clone(),
-                path_attribute_base: collection.path_attribute_base.clone(),
-                path: effects.path().map(str::to_owned),
-                cfg_condition,
-                no_implicit_prelude: collection.module.no_implicit_prelude()
-                    || effects.has_active_attribute("no_implicit_prelude"),
-                macro_use_context: collection.module.macro_use_context()
-                    || effects.has_active_attribute("macro_use"),
-                inherited_macro_definitions: collection
-                    .module
-                    .inherited_macro_definitions()
-                    .clone(),
-                parent_source_instance: collection.module.source_instance(),
-            });
-        }
-    }
 }
 
 fn provider_root_identifier(stable_identity: &str) -> String {
@@ -813,14 +857,4 @@ fn provider_root_identifier(stable_identity: &str) -> String {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
         });
     format!("__cop_provider_{first:016x}{second:016x}")
-}
-
-fn resolve_expansion_path(base: &Path, path: &str) -> PathBuf {
-    let path = Path::new(path);
-    let resolved = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
-    };
-    canonicalize(&resolved).unwrap_or(resolved)
 }

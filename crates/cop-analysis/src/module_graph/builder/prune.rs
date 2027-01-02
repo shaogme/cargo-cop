@@ -43,14 +43,14 @@ impl MacroModulePruner {
                     expansion_records
                         .get(origin.expansion_id())
                         .is_some_and(|expansion| {
-                            expansion.lexical_scope.source_instance == parent_instance
+                            expansion.lexical_scope().source_instance() == parent_instance
                                 && node
                                     .parent_namespace()
-                                    .starts_with(&expansion.module_namespace)
+                                    .starts_with(expansion.module_namespace())
                                 && nodes.iter().enumerate().any(|(parent_index, parent)| {
                                     retained[parent_index]
                                         && parent.source_instance() == parent_instance
-                                        && parent.namespace() == expansion.module_namespace
+                                        && parent.namespace() == expansion.module_namespace()
                                 })
                         });
                 retained[index] = has_source_parent || has_virtual_parent;

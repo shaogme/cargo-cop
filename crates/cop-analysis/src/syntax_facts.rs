@@ -676,6 +676,15 @@ fn belongs_to_module_scope(module: &ModuleNode, node: &SyntaxNode) -> bool {
         let Some(ancestor) = output.node(id) else {
             return false;
         };
+        if matches!(
+            ancestor.kind(),
+            SyntaxNodeKind::MacroInput
+                | SyntaxNodeKind::MacroCapture
+                | SyntaxNodeKind::MacroLiteral
+        ) || id != node.id() && ancestor.kind() == SyntaxNodeKind::MacroDefinition
+        {
+            return false;
+        }
         if id != node.id()
             && ancestor
                 .item_syntax()

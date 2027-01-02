@@ -26,7 +26,8 @@ use self::{
 };
 use super::{
     expansion::{
-        CallsiteKey, ExpansionBudget, ExpansionRecord, GeneratedModule, MacroExpansionCollector,
+        CallsiteKey, ExpansionBudget, ExpansionCollectionContext, ExpansionRecord, GeneratedModule,
+        MacroExpansionCollector,
     },
     issue_reporter::GraphIssueReporter,
     lint_attributes::LintAttributeCollector,
@@ -160,7 +161,7 @@ impl<'a> GraphBuilder<'a> {
         self.walk_scope(root_scope)?;
         self.finalize_macro_profiles()?;
         let mut expansions = self.expansion_records.into_values().collect::<Vec<_>>();
-        expansions.sort_by(|left, right| left.id.cmp(&right.id));
+        expansions.sort_by(|left, right| left.id().cmp(right.id()));
         Ok(GraphBuildOutput {
             nodes: self.nodes,
             diagnostics: self.issues.into_diagnostics(),
@@ -258,7 +259,7 @@ impl<'a> GraphBuilder<'a> {
                 })?;
             }
         }
-        let mut lint_relaxations = LintAttributeCollector::collect(&configured_ast);
+        let mut lint_relaxations = LintAttributeCollector::collect(&configured_ast, &source);
         lint_relaxations
             .retain(|attribute| ScopeSupport::lint_attribute_belongs_to_scope(&scope, attribute));
         let node = ModuleNode::new(ModuleNodeData {
@@ -505,6 +506,12 @@ impl<'a> GraphBuilder<'a> {
                 self.target,
                 self.workspace_macro_catalog,
             );
+            let bindings = MacroBindingManager::include_generated_definitions(
+                bindings,
+                &self.nodes,
+                &self.expansion_records,
+                self.target,
+            );
             if bindings != applied {
                 if previous_bindings.contains(&bindings) {
                     self.issues.report(IssueRequest {
@@ -555,17 +562,23 @@ impl<'a> GraphBuilder<'a> {
 
     fn discover_item_macro_expansions(&mut self) -> Result<bool, RenderError> {
         let mut added_source_module = false;
+        let mut added_expansion_record = false;
         let modules = self
             .nodes
             .iter()
             .filter(|module| !module.is_order_only())
             .cloned()
             .collect::<Vec<_>>();
-        for module in modules {
+        for module in &modules {
+            let known_expansions = self.expansion_records.values().cloned().collect::<Vec<_>>();
             let batch = MacroExpansionCollector::collect(
-                &module,
-                self.target,
-                self.workspace_macro_catalog,
+                ExpansionCollectionContext {
+                    module,
+                    target: self.target,
+                    all_modules: &modules,
+                    all_expansions: &known_expansions,
+                    workspace_macro_catalog: self.workspace_macro_catalog,
+                },
                 &mut self.expansion_budget,
                 &mut self.seen_expansion_ids,
             )?;
@@ -573,42 +586,31 @@ impl<'a> GraphBuilder<'a> {
                 .extend(batch.complete_calls.iter().cloned());
             self.limited_expansion_calls
                 .extend(batch.limited_calls.iter().cloned());
-            for record in batch.records {
-                if self.expansion_records.contains_key(&record.id) {
-                    continue;
-                }
-                self.expansion_records.insert(record.id.clone(), record);
-            }
-            let mut generated_modules = batch.modules;
-            generated_modules.retain(|module| {
-                self.expansion_records
-                    .contains_key(module.origin.expansion_id())
-            });
-            generated_modules.sort_by(|left, right| {
-                left.origin
-                    .expansion_id()
-                    .cmp(right.origin.expansion_id())
-                    .then_with(|| {
-                        left.origin
-                            .generated_item_ordinal()
-                            .cmp(&right.origin.generated_item_ordinal())
-                    })
-                    .then_with(|| left.name.cmp(&right.name))
-            });
             let mut generated_by_expansion = BTreeMap::<String, Vec<GeneratedModule>>::new();
-            for generated in generated_modules {
+            for generated in batch.modules {
                 generated_by_expansion
                     .entry(generated.origin.expansion_id().to_owned())
                     .or_default()
                     .push(generated);
             }
-            for (expansion_id, generated_modules) in generated_by_expansion {
-                let Some(first_module) = generated_modules.first() else {
+            for record in batch.records {
+                let expansion_id = record.id().to_owned();
+                if self.expansion_records.contains_key(&expansion_id) {
                     continue;
-                };
-                let callsite = first_module.origin.callsite().clone();
+                }
+                let callsite = record.callsite().clone();
+                let mut generated_modules = generated_by_expansion
+                    .remove(&expansion_id)
+                    .unwrap_or_default();
+                generated_modules.sort_by(|left, right| {
+                    left.origin
+                        .generated_item_ordinal()
+                        .cmp(&right.origin.generated_item_ordinal())
+                        .then_with(|| left.name.cmp(&right.name))
+                });
                 let mut staged_issues = GraphIssueReporter::new(self.package, self.target);
                 let mut prepared_modules = Vec::with_capacity(generated_modules.len());
+                let mut module_resolution_failed = false;
                 for generated in generated_modules {
                     let declaration = (
                         generated.origin.expansion_id().to_owned(),
@@ -622,7 +624,13 @@ impl<'a> GraphBuilder<'a> {
                         &self.active_files,
                         &mut staged_issues,
                     )?;
+                    module_resolution_failed |= loaded.is_none();
                     prepared_modules.push((generated, loaded));
+                }
+                if module_resolution_failed {
+                    self.issues.append(staged_issues);
+                    self.limit_expansion(&expansion_id, &callsite, record.item_count());
+                    continue;
                 }
                 let loaded_module_count = prepared_modules
                     .iter()
@@ -634,10 +642,12 @@ impl<'a> GraphBuilder<'a> {
                     .saturating_add(loaded_module_count)
                     > EXPANSION_SOURCE_MODULE_LIMIT
                 {
-                    self.limit_expansion_for_source_module_budget(&expansion_id, &callsite);
+                    self.limit_expansion(&expansion_id, &callsite, record.item_count());
                     continue;
                 }
                 self.issues.append(staged_issues);
+                self.expansion_records.insert(expansion_id, record);
+                added_expansion_record = true;
                 for (generated, loaded) in prepared_modules {
                     if let Some(loaded) = loaded {
                         added_source_module |= self.visit_generated_module(generated, loaded)?;
@@ -650,18 +660,15 @@ impl<'a> GraphBuilder<'a> {
                 }
             }
         }
-        Ok(added_source_module)
+        Ok(added_source_module || added_expansion_record)
     }
 
-    fn limit_expansion_for_source_module_budget(
-        &mut self,
-        expansion_id: &str,
-        callsite: &SourceSpan,
-    ) {
-        if let Some(record) = self.expansion_records.remove(expansion_id) {
-            self.expansion_budget
-                .release_overlay_items(record.item_count);
-        }
+    fn limit_expansion(&mut self, expansion_id: &str, callsite: &SourceSpan, item_count: usize) {
+        let item_count = self
+            .expansion_records
+            .remove(expansion_id)
+            .map_or(item_count, |record| record.item_count());
+        self.expansion_budget.release_overlay_items(item_count);
         let callsite_key = CallsiteKey {
             file_path: callsite.start().path().to_path_buf(),
             start: callsite.start().byte_offset(),
