@@ -249,4 +249,30 @@ mod tests {
             .any(|value| value.value().name() == "other_mode"));
         fs::remove_dir_all(directory).expect("清理临时配置目录");
     }
+
+    #[test]
+    fn declarative_macro_expansion_scan_setting_survives_resolution() {
+        let sequence = NEXT_CONFIG.fetch_add(1, Ordering::Relaxed);
+        let directory = env::temp_dir().join(format!("cargo-cop-config-{}-{sequence}", id()));
+        fs::create_dir_all(&directory).expect("创建临时配置目录");
+        let path = directory.join("cargo-cop.toml");
+        fs::write(
+            &path,
+            "version = 4\n\n[scan]\nscan_declarative_macro_expansions = true\n",
+        )
+        .expect("写入配置");
+        let config = ConfigLoader::load(ConfigRequest::new(
+            Some(path),
+            directory.clone(),
+            directory.clone(),
+        ))
+        .expect("读取配置");
+        let resolved = ConfigResolver::resolve(ConfigResolutionInput::new(
+            config,
+            ConfigOverrides::default(),
+        ));
+
+        assert!(resolved.scan().scan_declarative_macro_expansions());
+        fs::remove_dir_all(directory).expect("清理临时配置目录");
+    }
 }

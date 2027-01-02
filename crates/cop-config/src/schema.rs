@@ -22,6 +22,7 @@ pub struct ScanDefaults {
     target_triples: Option<Vec<String>>,
     features: Vec<String>,
     default_features: bool,
+    scan_declarative_macro_expansions: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +59,10 @@ impl ScanDefaults {
         self.default_features
     }
 
+    pub fn scan_declarative_macro_expansions(&self) -> bool {
+        self.scan_declarative_macro_expansions
+    }
+
     pub(super) fn set_target_scope(&mut self, target_scope: ScanTargetScope) {
         self.target_scope = target_scope;
     }
@@ -82,6 +87,7 @@ impl Default for ScanDefaults {
             target_triples: None,
             features: Vec::new(),
             default_features: true,
+            scan_declarative_macro_expansions: false,
         }
     }
 }
@@ -217,7 +223,13 @@ fn parse_scan(path: &Path, value: Option<&Value>) -> Result<ScanDefaults, Config
         path,
         "scan",
         table,
-        &["targets", "target_triples", "features", "default_features"],
+        &[
+            "targets",
+            "target_triples",
+            "features",
+            "default_features",
+            "scan_declarative_macro_expansions",
+        ],
     )?;
 
     let target_scope = match table.get("targets") {
@@ -297,12 +309,24 @@ fn parse_scan(path: &Path, value: Option<&Value>) -> Result<ScanDefaults, Config
             .as_bool()
             .ok_or_else(|| field_error(path, "scan.default_features", "must-be-boolean", ""))?,
     };
+    let scan_declarative_macro_expansions = match table.get("scan_declarative_macro_expansions") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| {
+            field_error(
+                path,
+                "scan.scan_declarative_macro_expansions",
+                "must-be-boolean",
+                "",
+            )
+        })?,
+    };
 
     Ok(ScanDefaults {
         target_scope,
         target_triples,
         features,
         default_features,
+        scan_declarative_macro_expansions,
     })
 }
 
@@ -574,6 +598,31 @@ mod tests {
                 ConfigDocument::parse(Path::new("cargo-cop.toml"), contents).is_err(),
                 "无效或旧 target 配置必须失败：{contents}"
             );
+        }
+    }
+
+    #[test]
+    fn declarative_macro_expansion_scan_defaults_to_false_and_requires_a_boolean() {
+        for contents in ["version = 4", "version = 4\n[scan]"] {
+            let document = ConfigDocument::parse(Path::new("cargo-cop.toml"), contents)
+                .expect("parse config without the optional expansion scan setting");
+            assert!(!document.scan.scan_declarative_macro_expansions());
+        }
+
+        for (value, expected) in [("false", false), ("true", true)] {
+            let contents =
+                format!("version = 4\n[scan]\nscan_declarative_macro_expansions = {value}\n");
+            let document = ConfigDocument::parse(Path::new("cargo-cop.toml"), &contents)
+                .expect("parse boolean macro expansion scan setting");
+            assert_eq!(document.scan.scan_declarative_macro_expansions(), expected);
+        }
+
+        for value in ["\"true\"", "1"] {
+            let contents =
+                format!("version = 4\n[scan]\nscan_declarative_macro_expansions = {value}\n");
+            let error = ConfigDocument::parse(Path::new("cargo-cop.toml"), &contents)
+                .expect_err("reject non-boolean macro expansion scan setting");
+            assert!(message(&error).contains("must be a boolean"), "{error}");
         }
     }
 

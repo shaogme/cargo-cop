@@ -24,8 +24,8 @@ pub use facts::{
 };
 pub use macro_resolver::ResolvedMacroInput;
 pub use module_graph::{
-    AstScopeIdentity, ConfiguredAttribute, ExpansionLexicalScopeKind, ExpansionOrigin,
-    ExpansionRecord, ModuleNode,
+    AstScopeIdentity, ConfiguredAttribute, ExpansionLexicalScopeKind, ExpansionMacroSource,
+    ExpansionOrigin, ExpansionRecord, ModuleNode,
 };
 pub use symbol_index::{
     ConditionedPathResolutionQuery, DefinitionId, DefinitionRecord, ExpansionPathResolutionQuery,

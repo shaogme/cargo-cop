@@ -1,9 +1,17 @@
 mod budget;
 mod contexts;
 mod item_collection;
+mod metadata;
 mod nested;
 
-pub(super) use budget::{CallsiteKey, ExpansionBudget};
+pub use self::metadata::{
+    AstScopeIdentity, ExpansionLexicalScopeKind, ExpansionMacroSource, ExpansionOrigin,
+};
+
+pub(super) use self::{
+    budget::{CallsiteKey, ExpansionBudget},
+    metadata::GeneratedModule,
+};
 
 use std::{
     cmp::Reverse,
@@ -27,6 +35,7 @@ use self::{
     budget::{ExpansionIdentity, ExpansionIdentityData},
     contexts::ExpansionContextResolver,
     item_collection::{ItemCollection, ItemCollectionWalker},
+    metadata::InlineModuleScope,
     nested::{
         NestedExpansionBudget, NestedExpansionContext, NestedExpansionContextData,
         NestedMacroBinding, NestedMacroExpander,
@@ -40,86 +49,10 @@ use crate::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExpansionOrigin {
-    macro_identity: String,
-    expansion_id: String,
-    callsite: SourceSpan,
-    generated_item_ordinal: usize,
-    expansion_depth: usize,
-}
-
-impl ExpansionOrigin {
-    pub fn expansion_id(&self) -> &str {
-        &self.expansion_id
-    }
-
-    pub fn macro_identity(&self) -> &str {
-        &self.macro_identity
-    }
-
-    pub fn callsite(&self) -> &SourceSpan {
-        &self.callsite
-    }
-
-    pub fn generated_item_ordinal(&self) -> usize {
-        self.generated_item_ordinal
-    }
-
-    pub fn expansion_depth(&self) -> usize {
-        self.expansion_depth
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct GeneratedModule {
-    pub(super) origin: ExpansionOrigin,
-    pub(super) name: String,
-    pub(super) namespace: Vec<String>,
-    pub(super) default_module_dir: PathBuf,
-    pub(super) path_attribute_base: PathBuf,
-    pub(super) path: Option<String>,
-    pub(super) cfg_condition: Option<String>,
-    pub(super) no_implicit_prelude: bool,
-    pub(super) macro_use_context: bool,
-    pub(super) inherited_macro_definitions: BTreeSet<String>,
-    pub(super) parent_source_instance: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AstScopeIdentity {
-    source_instance: usize,
-    node_id: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExpansionLexicalScopeKind {
-    Module,
-    Block,
-    Associated,
-    Foreign,
-}
-
-impl AstScopeIdentity {
-    pub fn source_instance(&self) -> usize {
-        self.source_instance
-    }
-
-    pub fn node_id(&self) -> usize {
-        self.node_id
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct InlineModuleScope {
-    bounds: Range<usize>,
-    name: String,
-    block_local: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpansionRecord {
     id: String,
     macro_identity: String,
+    macro_source: ExpansionMacroSource,
     callsite: SourceSpan,
     target_triple: String,
     context_index: usize,
@@ -152,6 +85,10 @@ impl ExpansionRecord {
 
     pub fn macro_identity(&self) -> &str {
         &self.macro_identity
+    }
+
+    pub fn macro_source(&self) -> ExpansionMacroSource {
+        self.macro_source
     }
 
     pub fn callsite(&self) -> &SourceSpan {
@@ -473,6 +410,13 @@ impl MacroExpansionCollector {
                 module.source_instance(),
                 resolved.canonical_path(),
             );
+            let macro_source = if resolved.local_definition().is_some() {
+                ExpansionMacroSource::LocalDeclarative
+            } else if resolved.workspace_definition_id().is_some() {
+                ExpansionMacroSource::WorkspaceDeclarative
+            } else {
+                ExpansionMacroSource::Other
+            };
             let id = ExpansionIdentity::new(ExpansionIdentityData {
                 macro_identity: &macro_identity,
                 context_index: module.context_index(),
@@ -734,16 +678,17 @@ impl MacroExpansionCollector {
             batch.records.push(ExpansionRecord {
                 id,
                 macro_identity,
+                macro_source,
                 callsite,
                 target_triple: target.target_triple().to_owned(),
                 context_index: module.context_index(),
                 target_name: module.target_name().to_owned(),
                 module_namespace: module.namespace().to_vec(),
                 module_directory: module.module_dir().map(Path::to_path_buf),
-                lexical_scope: AstScopeIdentity {
-                    source_instance: module.source_instance(),
-                    node_id: lexical_scope_id.index(),
-                },
+                lexical_scope: AstScopeIdentity::new(
+                    module.source_instance(),
+                    lexical_scope_id.index(),
+                ),
                 lexical_scope_kind,
                 associated_namespace,
                 lexical_scope_bounds,

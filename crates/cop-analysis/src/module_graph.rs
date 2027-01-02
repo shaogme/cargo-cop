@@ -6,7 +6,10 @@ mod node;
 mod scope;
 
 pub use self::{
-    expansion::{AstScopeIdentity, ExpansionLexicalScopeKind, ExpansionOrigin, ExpansionRecord},
+    expansion::{
+        AstScopeIdentity, ExpansionLexicalScopeKind, ExpansionMacroSource, ExpansionOrigin,
+        ExpansionRecord,
+    },
     lint_attributes::ConfiguredAttribute,
     node::ModuleNode,
 };

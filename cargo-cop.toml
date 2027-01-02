@@ -1,2 +1,6 @@
 version = 4
 allow_warnings = true
+
+[scan]
+# Rule checks for declarative macro output are opt-in.
+scan_declarative_macro_expansions = false

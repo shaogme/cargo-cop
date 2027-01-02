@@ -6,8 +6,8 @@ use std::{
 };
 
 use cop_analysis::{
-    AnalysisRequest, AnalysisSnapshot, ExpansionLexicalScopeKind, PathNamespace, ProjectAnalyzer,
-    ResolutionTarget,
+    AnalysisRequest, AnalysisSnapshot, ExpansionLexicalScopeKind, ExpansionMacroSource,
+    PathNamespace, ProjectAnalyzer, ResolutionTarget,
 };
 use cop_cargo::{
     CargoDiscoveryRequest, CargoProjectLoader, CargoSelection, DependencyKind, FeatureSelection,
@@ -41,6 +41,13 @@ impl Fixture {
             fs::create_dir_all(parent).expect("create fixture parent directory");
         }
         fs::write(path, contents).expect("write fixture file");
+    }
+
+    fn enable_declarative_macro_expansion_scan(&self) {
+        self.write(
+            "cargo-cop.toml",
+            "version = 4\n\n[scan]\nscan_declarative_macro_expansions = true\n",
+        );
     }
 
     fn analyze_single_package(&self) -> AnalysisSnapshot {
@@ -1216,6 +1223,7 @@ fn source_module_budget_limits_an_expansion_before_committing_its_modules() {
 #[test]
 fn complete_item_expansions_register_items_associated_items_and_modules() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1484,6 +1492,7 @@ impl Host { make_method!(); }
 #[test]
 fn nested_item_calls_resolve_workspace_provider_macros() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
@@ -1653,6 +1662,7 @@ fn generated_use_imports_resolve_nested_workspace_macro_calls() {
 #[test]
 fn generated_diagnostics_use_virtual_cfg_instead_of_mapped_offsets() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[workspace]\nmembers = [\"app\", \"base\"]\nresolver = \"2\"\n",
@@ -1733,6 +1743,7 @@ fn generated_diagnostics_use_virtual_cfg_instead_of_mapped_offsets() {
 #[test]
 fn generated_impl_locality_uses_only_references_from_its_expansion() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1840,6 +1851,7 @@ fn foreign_block_macro_calls_expand_into_module_symbols() {
 #[test]
 fn block_expansion_inline_modules_keep_declaration_order_checks() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1880,6 +1892,7 @@ fn block_expansion_inline_modules_keep_declaration_order_checks() {
 #[test]
 fn generated_item_references_and_order_rules_use_expansion_facts() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2145,6 +2158,7 @@ fn block_item_expansions_stay_in_their_lexical_scope() {
 #[test]
 fn generated_inline_module_references_use_the_inline_namespace() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2371,6 +2385,7 @@ fn nested_macro_expansions_keep_valid_associated_items() {
 #[test]
 fn generated_path_and_visibility_rules_report_on_source_tokens() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2449,6 +2464,7 @@ fn generated_path_and_visibility_rules_report_on_source_tokens() {
 #[test]
 fn generated_block_scope_rules_check_nested_imports() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2581,6 +2597,7 @@ emit_function!();
 #[test]
 fn generated_function_body_local_types_resolve_for_impl_analysis() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2694,6 +2711,7 @@ fn caller() { emit_local_type!{BlockLocal, block_generated} }
 #[test]
 fn generated_item_trivia_ignores_comments_before_block_statements() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2736,6 +2754,7 @@ emit_function!();
 #[test]
 fn generated_diagnostics_distinguish_definition_and_invocation_tokens() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2797,6 +2816,7 @@ fn generated_diagnostics_distinguish_definition_and_invocation_tokens() {
 #[test]
 fn block_semicolon_macro_expansions_apply_shapes_and_cfg() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2970,6 +2990,7 @@ fn block_expansion_external_modules_load_from_test_target_paths() {
 #[test]
 fn generated_associated_pub_crate_items_are_checked() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -3003,4 +3024,277 @@ fn generated_associated_pub_crate_items_are_checked() {
     assert!(associated_diagnostic
         .detail()
         .is_some_and(|detail| detail.contains("generated item")));
+}
+
+#[test]
+fn local_declarative_expansion_rule_scan_is_opt_in_and_keeps_analysis_facts() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "src/lib.rs",
+        "pub struct SourceRecord { pub field: u8 }\n\
+         macro_rules! emit { () => {\n\
+             macro_rules! generated { () => {\n\
+                 pub(crate) struct GeneratedRecord { pub field: (u8, u8, u8) }\n\
+                 use core::fmt::Debug;\n\
+                 const EARLY: u8 = LATER;\n\
+                 const LATER: u8 = 1;\n\
+                 fn generated(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) {}\n\
+                 impl GeneratedRecord {}\n\
+                 impl SourceRecord {}\n\
+                 impl u8 {}\n\
+                 impl core::fmt::Debug for u8 {}\n\
+                 mod real_child;\n\
+             }; }\n\
+             generated!();\n\
+         }; }\n\
+         emit!();\n",
+    );
+    fixture.write("src/real_child.rs", "pub fn visible_from_child() {}\n");
+    let snapshot = fixture.analyze_single_package();
+    let expansion = snapshot
+        .expansions()
+        .first()
+        .expect("local expansion record");
+    assert_eq!(
+        expansion.macro_source(),
+        ExpansionMacroSource::LocalDeclarative
+    );
+    let root = snapshot
+        .modules()
+        .iter()
+        .find(|module| module.is_crate_root())
+        .expect("crate root");
+    let generated = snapshot
+        .symbols()
+        .resolve_path(root, &["GeneratedRecord".to_owned()]);
+    let ResolutionTarget::Definition(generated_id) = generated.target() else {
+        panic!("generated declaration remains in the symbol overlay: {generated:?}");
+    };
+    assert!(snapshot
+        .facts()
+        .impls_for_definition(*generated_id)
+        .any(|implementation| implementation.expansion_id().is_some()));
+    assert!(snapshot
+        .modules()
+        .iter()
+        .any(|module| module.file_path() == fixture.root.join("src/real_child.rs")));
+
+    let default_configuration = ConfigResolver::resolve(ConfigResolutionInput::new(
+        ConfigLoader::load(ConfigRequest::new(
+            None,
+            fixture.root.clone(),
+            fixture.root.clone(),
+        ))
+        .expect("load default config"),
+        ConfigOverrides::default(),
+    ));
+    assert!(!default_configuration
+        .scan()
+        .scan_declarative_macro_expansions());
+    let default_diagnostics =
+        RuleEngine::run(&snapshot, &default_configuration).expect("run default rules");
+    assert_eq!(
+        default_diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind() == DiagnosticKind::Rule(RuleId::PrivateFieldsForBehaviorTypes)
+            })
+            .count(),
+        1,
+        "ordinary source fields remain checked: {default_diagnostics:?}"
+    );
+    for rule in [
+        RuleId::UnnecessaryPubCrate,
+        RuleId::ImportsAtScopeStart,
+        RuleId::DeclarationBeforeUse,
+        RuleId::ParameterLimit,
+        RuleId::TupleArity,
+        RuleId::ImplLocality,
+        RuleId::TraitImplLocality,
+    ] {
+        assert!(
+            !default_diagnostics
+                .iter()
+                .any(|diagnostic| { diagnostic.kind() == DiagnosticKind::Rule(rule) }),
+            "disabled expansion produced {rule}: {default_diagnostics:?}"
+        );
+    }
+    assert!(default_diagnostics.iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Rule(RuleId::ChildPublicFreeFunctions)
+            && diagnostic
+                .span()
+                .is_some_and(|span| span.path() == fixture.root.join("src/real_child.rs"))
+    }));
+
+    fixture.enable_declarative_macro_expansion_scan();
+    let enabled_configuration = ConfigResolver::resolve(ConfigResolutionInput::new(
+        ConfigLoader::load(ConfigRequest::new(
+            None,
+            fixture.root.clone(),
+            fixture.root.clone(),
+        ))
+        .expect("load enabled config"),
+        ConfigOverrides::default(),
+    ));
+    assert!(enabled_configuration
+        .scan()
+        .scan_declarative_macro_expansions());
+    let enabled_diagnostics =
+        RuleEngine::run(&snapshot, &enabled_configuration).expect("run enabled rules");
+    for rule in [
+        RuleId::UnnecessaryPubCrate,
+        RuleId::ImportsAtScopeStart,
+        RuleId::DeclarationBeforeUse,
+        RuleId::ParameterLimit,
+        RuleId::TupleArity,
+        RuleId::ImplLocality,
+        RuleId::TraitImplLocality,
+    ] {
+        assert!(
+            enabled_diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.kind() == DiagnosticKind::Rule(rule)),
+            "enabled expansion did not produce {rule}: {enabled_diagnostics:?}"
+        );
+    }
+    let field_diagnostics = enabled_diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind() == DiagnosticKind::Rule(RuleId::PrivateFieldsForBehaviorTypes)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(field_diagnostics.len(), 2, "{enabled_diagnostics:?}");
+    let generated_impl_locality = enabled_diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.kind() == DiagnosticKind::Rule(RuleId::ImplLocality))
+        .expect("generated primitive impl locality");
+    assert_eq!(
+        generated_impl_locality
+            .span()
+            .expect("mapped impl span")
+            .path(),
+        fixture.root.join("src/lib.rs")
+    );
+}
+
+#[test]
+fn workspace_provider_declarative_expansion_rule_scan_is_opt_in() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"provider\"]\nresolver = \"2\"\n",
+    );
+    fixture.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nprovider = { path = \"../provider\" }\n",
+    );
+    fixture.write("app/src/lib.rs", "provider::emit!();\n");
+    fixture.write(
+        "provider/Cargo.toml",
+        "[package]\nname = \"provider\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    fixture.write(
+        "provider/src/lib.rs",
+        "#[macro_export]\nmacro_rules! emit { () => { impl u8 {} impl core::fmt::Debug for u8 {} }; }\n",
+    );
+    let discovery =
+        CargoProjectLoader::discover(CargoDiscoveryRequest::new(fixture.root.join("Cargo.toml")))
+            .expect("workspace metadata");
+    let project = TargetSelector::select(
+        discovery,
+        CargoSelection::new(FeatureSelection::new(Vec::new(), false, false))
+            .with_workspace(true)
+            .with_current_directory(fixture.root.clone()),
+    )
+    .expect("select workspace packages");
+    let plan = project.compilation_plan();
+    let app = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "app")
+        .expect("consumer package");
+    let provider = project
+        .packages()
+        .iter()
+        .find(|package| package.name() == "provider")
+        .expect("provider package");
+    let unit_for = |package_id: &str| {
+        plan.units()
+            .iter()
+            .find(|unit| {
+                unit.package_id() == package_id
+                    && unit.target_kind().iter().any(|kind| kind == "lib")
+                    && !unit.cfg_test()
+            })
+            .expect("library compilation unit")
+    };
+    let provider_unit = unit_for(provider.id());
+    let app_unit = unit_for(app.id());
+    let provider_snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(provider)
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(provider_unit.id().as_str()),
+    )
+    .expect("analyze provider");
+    let consumer_snapshot = ProjectAnalyzer::analyze(
+        AnalysisRequest::new(app)
+            .with_workspace_macro_catalog(provider_snapshot.workspace_macro_catalog())
+            .with_compilation_plan(plan)
+            .with_compilation_unit_id(app_unit.id().as_str()),
+    )
+    .expect("analyze consumer");
+    let expansion = consumer_snapshot
+        .expansions()
+        .first()
+        .expect("workspace macro expansion");
+    assert_eq!(
+        expansion.macro_source(),
+        ExpansionMacroSource::WorkspaceDeclarative
+    );
+    assert!(consumer_snapshot
+        .facts()
+        .impl_owners()
+        .iter()
+        .any(|implementation| implementation.expansion_id() == Some(expansion.id())));
+
+    let default_configuration = ConfigResolver::resolve(ConfigResolutionInput::new(
+        ConfigLoader::load(ConfigRequest::new(
+            None,
+            fixture.root.clone(),
+            fixture.root.clone(),
+        ))
+        .expect("load default config"),
+        ConfigOverrides::default(),
+    ));
+    let default_diagnostics =
+        RuleEngine::run(&consumer_snapshot, &default_configuration).expect("run default rules");
+    assert!(!default_diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic.kind() == DiagnosticKind::Rule(RuleId::ImplLocality) }));
+    assert!(!default_diagnostics.iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Rule(RuleId::TraitImplLocality)
+    }));
+
+    fixture.enable_declarative_macro_expansion_scan();
+    let enabled_configuration = ConfigResolver::resolve(ConfigResolutionInput::new(
+        ConfigLoader::load(ConfigRequest::new(
+            None,
+            fixture.root.clone(),
+            fixture.root.clone(),
+        ))
+        .expect("load enabled config"),
+        ConfigOverrides::default(),
+    ));
+    let enabled_diagnostics =
+        RuleEngine::run(&consumer_snapshot, &enabled_configuration).expect("run enabled rules");
+    assert!(enabled_diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic.kind() == DiagnosticKind::Rule(RuleId::ImplLocality) }));
+    assert!(enabled_diagnostics.iter().any(|diagnostic| {
+        diagnostic.kind() == DiagnosticKind::Rule(RuleId::TraitImplLocality)
+    }));
 }

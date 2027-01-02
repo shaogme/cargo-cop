@@ -18,6 +18,7 @@ targets = "default"
 target_triples = ["host"]
 features = ["serde", "logging"]
 default_features = true
+scan_declarative_macro_expansions = false
 
 [[cfg]]
 package = "my-crate"
@@ -65,6 +66,7 @@ Use [`cargo cop --list-rules`](../README.md#command-line-options) or `cargo cop 
 | `[scan].target_triples` | array of unique non-empty strings | Unset | One or more target triples; `"host"` selects the host triple. Empty arrays and strings are invalid. Repeated CLI `--target` values replace this list. |
 | `[scan].features` | array of unique non-empty strings | `[]` | Features requested for selected root packages. CLI `--features` replaces this list when supplied. |
 | `[scan].default_features` | boolean | `true` | Whether selected root packages enable their `default` feature. CLI `--no-default-features` can turn this off. |
+| `[scan].scan_declarative_macro_expansions` | boolean | `false` | Whether rules inspect virtual output from local and workspace-provider `macro_rules!` calls. With this off, expansions still contribute symbols and analysis facts, expansion issues remain visible, and separate external module files are scanned normally. |
 | `[[cfg]]` | array of tables | `[]` | Source-only cfg values for `cfg!`, `#[cfg]` and `cfg_attr`. Each entry accepts `package`, `target`, `name`, and optional `value`. |
 | `[rules.<ID>].enabled` | boolean | `true` | Whether the named rule runs. CLI `--disable-rule <ID>` can turn it off. |
 | `[rules.<ID>].severity` | `"warning"` or `"error"` | `"error"` | Severity assigned to diagnostics from the named rule. CLI `--severity ID=LEVEL` takes precedence. |
@@ -134,9 +136,10 @@ allow_warnings = false
 targets = "default"
 features = []
 default_features = true
+scan_declarative_macro_expansions = false
 ```
 
-`scan.target_triples` is unset by default, so Cargo environment/configuration or the host triple determines the target. The repository's checked-in `cargo-cop.toml` sets `allow_warnings = true`; this is a repository choice, not the built-in default.
+`scan.target_triples` is unset by default, so Cargo environment/configuration or the host triple determines the target. Declarative macro expansion rule scanning is off by default; set `scan_declarative_macro_expansions = true` to inspect virtual output from local or workspace-provider macros. The repository's checked-in `cargo-cop.toml` sets `allow_warnings = true`; this is a repository choice, not the built-in default.
 
 ## Invalid configuration
 

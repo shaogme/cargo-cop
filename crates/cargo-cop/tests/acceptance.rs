@@ -89,6 +89,13 @@ impl Fixture {
         RunOutput::from(output)
     }
 
+    fn enable_declarative_macro_expansion_scan(&self) {
+        self.write(
+            "cargo-cop.toml",
+            "version = 4\n\n[scan]\nscan_declarative_macro_expansions = true\n",
+        );
+    }
+
     fn run_cargo_subcommand(&self, arguments: &[&str]) -> RunOutput {
         let binary = PathBuf::from(env!("CARGO_BIN_EXE_cargo-cop"));
         let mut paths =
@@ -14128,6 +14135,7 @@ fn resolves_raw_try_macro_paths_as_the_deprecated_core_macro() {
 #[test]
 fn local_item_macro_expands_modules_and_checks_generated_items() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write("Cargo.toml", &package_manifest("local_macro_effects"));
     fixture.write(
         "src/lib.rs",
@@ -14377,6 +14385,7 @@ fn target_expansion_byte_budget_limits_cumulative_virtual_output() {
 #[test]
 fn generated_nested_macro_definitions_expand_items_and_modules_recursively() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write("Cargo.toml", &package_manifest("nested_generated_macros"));
     fixture.write(
         "src/lib.rs",
@@ -14441,6 +14450,7 @@ fn generated_nested_macro_definitions_expand_items_and_modules_recursively() {
 #[test]
 fn expression_macros_in_generated_function_bodies_do_not_limit_item_expansion() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         &package_manifest("generated_function_expression_macro"),
@@ -14532,6 +14542,7 @@ fn generated_block_modules_resolve_in_their_lexical_namespace() {
 #[test]
 fn generated_generic_type_alias_facts_drive_trait_impl_locality() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         &package_manifest("generated_generic_alias_locality"),
@@ -14610,6 +14621,7 @@ fn generated_external_modules_are_committed_as_one_expansion() {
 #[test]
 fn nested_macro_diagnostics_map_to_the_nested_definition_source() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         &package_manifest("nested_macro_definition_source"),
@@ -14641,6 +14653,7 @@ fn nested_macro_diagnostics_map_to_the_nested_definition_source() {
 #[test]
 fn declaration_before_use_checks_generated_item_order() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         &package_manifest("generated_declaration_order"),
@@ -14727,6 +14740,7 @@ fn block_expansion_import_and_extern_aliases_resolve_later_items() {
 #[test]
 fn generated_pub_crate_items_used_only_inside_their_module_tree_are_reported() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write(
         "Cargo.toml",
         &package_manifest("generated_unnecessary_pub_crate"),
@@ -15028,6 +15042,7 @@ fn generated_cfg_items_commit_only_when_their_conditions_are_known() {
 #[test]
 fn block_item_macro_types_keep_their_lexical_scope_in_the_resolution_overlay() {
     let fixture = Fixture::new();
+    fixture.enable_declarative_macro_expansion_scan();
     fixture.write("Cargo.toml", &package_manifest("block_macro_scope"));
     fixture.write(
         "src/lib.rs",

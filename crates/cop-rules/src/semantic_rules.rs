@@ -12,7 +12,7 @@ use cop_analysis::{
 };
 use cop_config::ResolvedConfig;
 use cop_i18n::{t, RenderError};
-use cop_model::{AnalysisIssueKind, Diagnostic, RuleId, Severity};
+use cop_model::{AnalysisIssueKind, Diagnostic, DiagnosticKind, RuleId, Severity};
 use cop_syntax::{ItemSyntaxKind, SyntaxNodeKind, VisibilityKind};
 
 use self::{
@@ -56,6 +56,9 @@ impl SemanticRuleSet {
             Self::public_free_functions(snapshot, module, diagnostics, &adapter)?;
         }
         unnecessary_pub_crate::UnnecessaryPubCrateRule::run(snapshot, diagnostics, &adapter)?;
+        if !configuration.scan().scan_declarative_macro_expansions() {
+            Self::suppress_declarative_expansion_impl_rules(snapshot, diagnostics);
+        }
         Ok(())
     }
 
@@ -118,6 +121,34 @@ impl SemanticRuleSet {
             }
         }
         Ok(())
+    }
+
+    fn suppress_declarative_expansion_impl_rules(
+        snapshot: &AnalysisSnapshot,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        diagnostics.retain(|diagnostic| {
+            if !matches!(
+                diagnostic.kind(),
+                DiagnosticKind::Rule(RuleId::ImplLocality | RuleId::TraitImplLocality)
+            ) {
+                return true;
+            }
+            let Some(marker) = diagnostic
+                .detail()
+                .and_then(|detail| detail.strip_prefix("cop-expansion:"))
+            else {
+                return true;
+            };
+            let Some((expansion_id, _)) = marker.rsplit_once(':') else {
+                return true;
+            };
+            !snapshot
+                .expansions()
+                .iter()
+                .find(|expansion| expansion.id() == expansion_id)
+                .is_some_and(|expansion| expansion.macro_source().is_declarative())
+        });
     }
 
     fn check_trait_impl_locality(

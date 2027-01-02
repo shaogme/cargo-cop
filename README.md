@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.40
+      version: 0.3.41
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.40
+      version: 0.3.41
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -165,6 +165,8 @@ Third-party macro profiles use an additional full Cargo metadata resolution quer
 Target triple selection precedence is one or more CLI `--target` values (which replace the configured list), `scan.target_triples`, `CARGO_BUILD_TARGET`, Cargo's `build.target` setting, then the Rust host triple. Proc-macro and build-script targets use only the host triple and share one host analysis context. Cross-platform selection queries Cargo metadata and `rustc --print cfg`; it does not compile the project or require the target standard library to be installed. Build scripts are not executed, so their custom cfg values must be declared explicitly with `--cfg` or `[[cfg]]`.
 
 Feature selection follows Cargo feature definitions for selected packages, including default features, optional dependencies, and workspace package feature propagation. The `--features` option replaces the configured feature list when supplied.
+
+Rules for virtual output from local and workspace-provider `macro_rules!` calls are disabled by default. Set `[scan].scan_declarative_macro_expansions = true` in `cargo-cop.toml` to enable them. Macro output still contributes symbols and analysis facts while the option is off, and separate external module files are scanned normally.
 
 Cargo dependency conditions are evaluated on the requesting unit's platform. A normal or development dependency of a cross-compiled target uses the requested target, even if it provides a proc macro. The proc macro's own dependencies and build-script dependencies use the host. A dependency still has to pass its kind and optional-feature checks. The unfiltered Cargo graph is used for package identity, not to decide which declarations are active.
 

@@ -39,6 +39,11 @@ impl ExpansionRuleSet {
         let adapter = RuleDiagnosticAdapter::new(configuration);
         Self::remap_impl_diagnostics(snapshot, diagnostics);
         for expansion in snapshot.expansions() {
+            if !configuration.scan().scan_declarative_macro_expansions()
+                && expansion.macro_source().is_declarative()
+            {
+                continue;
+            }
             let Some(module) = Self::source_module(snapshot, expansion) else {
                 continue;
             };

@@ -18,6 +18,7 @@ targets = "default"
 target_triples = ["host"]
 features = ["serde", "logging"]
 default_features = true
+scan_declarative_macro_expansions = false
 
 [[cfg]]
 package = "my-crate"
@@ -65,6 +66,7 @@ severity = "error"
 | `[scan].target_triples` | 非空且不重复的字符串数组 | 未设置 | 一个或多个 target triple；`"host"` 表示 host triple。空数组和空字符串无效。重复的 CLI `--target` 会整体替代此列表。 |
 | `[scan].features` | 非空且不重复的字符串数组 | `[]` | 为所选根 package 请求启用的 features。若提供命令行 `--features`，命令行列表会替代此列表。 |
 | `[scan].default_features` | 布尔值 | `true` | 是否启用所选根 package 的 `default` feature。命令行 `--no-default-features` 可以将其关闭。 |
+| `[scan].scan_declarative_macro_expansions` | 布尔值 | `false` | 是否对本 crate 和工作区 provider 的 `macro_rules!` 展开虚拟内容运行规则。关闭时展开仍参与符号解析和分析事实构建，宏展开问题仍会报告；展开生成的独立外部模块文件照常扫描。 |
 | `[[cfg]]` | 表数组 | `[]` | 只为源码中的 `cfg!`、`#[cfg]` 和 `cfg_attr` 提供自定义 cfg 值。每项支持 `package`、`target`、`name` 和可选 `value`。 |
 | `[rules.<ID>].enabled` | 布尔值 | `true` | 是否运行该规则。命令行 `--disable-rule <ID>` 可将其关闭。 |
 | `[rules.<ID>].severity` | `"warning"` 或 `"error"` | `"error"` | 该规则诊断的级别。命令行 `--severity ID=LEVEL` 优先。 |
@@ -134,9 +136,10 @@ allow_warnings = false
 targets = "default"
 features = []
 default_features = true
+scan_declarative_macro_expansions = false
 ```
 
-默认不设置 `scan.target_triples`，由 Cargo 环境/配置或 host triple 决定 target。仓库自身的 `cargo-cop.toml` 设置了 `allow_warnings = true`；这是本仓库的选择，不是内置默认值。
+默认不设置 `scan.target_triples`，由 Cargo 环境/配置或 host triple 决定 target。声明宏展开规则扫描默认关闭；需要检查本地或 workspace provider 宏生成的虚拟内容时，将 `scan_declarative_macro_expansions` 设为 `true`。仓库自身的 `cargo-cop.toml` 设置了 `allow_warnings = true`；这是本仓库的选择，不是内置默认值。
 
 ## 无效配置
 

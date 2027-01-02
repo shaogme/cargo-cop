@@ -6,7 +6,10 @@ use std::{
 use cop_model::SourceSpan;
 use cop_syntax::{AstNodeId, ItemSyntaxKind, ParseOutput, SyntaxNode, SyntaxNodeKind};
 
-use super::{ExpansionLexicalScopeKind, ExpansionOrigin, GeneratedModule, LocalModuleNamespace};
+use super::{
+    metadata::ExpansionOriginData, ExpansionLexicalScopeKind, ExpansionOrigin, GeneratedModule,
+    LocalModuleNamespace,
+};
 use crate::{cfg_eval::CfgDecision, ConfiguredAst, ModuleNode};
 
 pub(super) struct ItemCollection<'a> {
@@ -148,7 +151,7 @@ impl ItemCollectionWalker {
                 continue;
             }
             collection.modules.push(GeneratedModule {
-                origin: ExpansionOrigin {
+                origin: ExpansionOrigin::new(ExpansionOriginData {
                     macro_identity: collection.macro_identity.to_owned(),
                     expansion_id: collection.expansion_id.to_owned(),
                     callsite: collection.callsite.clone(),
@@ -157,7 +160,7 @@ impl ItemCollectionWalker {
                         .module
                         .expansion_origin()
                         .map_or(1, |origin| origin.expansion_depth().saturating_add(1)),
-                },
+                }),
                 name: name.clone(),
                 namespace,
                 default_module_dir: collection.default_module_dir.clone(),

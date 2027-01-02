@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.40
+      version: 0.3.41
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.40
+      version: 0.3.41
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -164,6 +164,8 @@ cargo cop --list-rules --locale zh-CN --format json
 Target triple 选择优先级依次为：一项或多项 CLI `--target`（整体替代配置列表）、配置中的 `scan.target_triples`、`CARGO_BUILD_TARGET`、Cargo 的 `build.target` 设置、Rust host triple。proc-macro 和 build-script targets 只使用 host triple，并在 host 上下文中分析一次。跨平台选择只查询 Cargo metadata 和 `rustc --print cfg`，不编译项目，也不要求安装目标平台的标准库。工具不会执行 build script；脚本提供的自定义 cfg 需通过 `--cfg` 或 `[[cfg]]` 显式声明。
 
 Feature 选择根据所选 package 的 Cargo feature 定义计算，处理 default features、可选依赖和 workspace package 间的 feature 传递。如果命令行提供了 `--features`，它会替代配置中的 feature 列表。
+
+本 crate 和 workspace provider 的 `macro_rules!` 调用产生的虚拟内容默认不运行规则检查。将 `cargo-cop.toml` 中的 `[scan].scan_declarative_macro_expansions` 设为 `true` 可启用检查。关闭时，宏展开仍参与符号解析和分析事实构建，宏展开问题仍会报告，宏生成的独立外部模块文件也会照常扫描。
 
 Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和开发依赖使用请求的目标平台，即便该依赖提供过程宏；过程宏自身的依赖以及构建脚本的依赖使用 host。条件成立后仍要分别检查依赖种类和可选依赖是否已启用。未过滤的 Cargo 解析图只用于核对包身份，不代表每个单元实际启用的依赖。
 
