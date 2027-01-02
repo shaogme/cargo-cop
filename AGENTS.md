@@ -122,9 +122,9 @@ Never use explicit `pub(in path)` visibility on items, `use` imports, foreign it
 
 ## 5. Import & Use Directives
 
-### 5.1 Prohibit Inline Fully-Qualified Namespace Calls
+### 5.1 Prohibit Inline Fully-Qualified Namespace Paths
 
-The qualified-path check reports supported code references rooted at a crate available to the current Cargo target, or explicitly rooted at `crate::`, `self::`, or `super::`. It applies to paths in types and expressions as well as calls; `use` declarations themselves are excluded. Import the name before using it through such a qualified path. This is not a ban on every path containing `::`.
+The qualified-path check reports supported code references rooted at a crate available to the current Cargo target, or explicitly rooted at `crate::`, `self::`, or `super::`. It applies to paths in types and expressions as well as calls, and to explicit paths in `#[derive(...)]` on struct, enum, and union items, including local type items in blocks. Recursively inspect derives injected by `cfg_attr`, including nested `cfg_attr`, even when a predicate is false; items disabled by their own `cfg` remain excluded. Do not treat other attribute contents as paths for this rule: attribute macros such as `tokio::test` are outside its scope, and proc macros are not expanded. `use` declarations themselves are excluded. Import the name before using it through such a qualified path. This is not a ban on every path containing `::`.
 
 ### 5.2 Merge Imports with Shared Prefixes
 

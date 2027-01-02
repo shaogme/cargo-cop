@@ -7394,6 +7394,37 @@ fn reports_local_roots_in_nested_calls_closures_and_trait_impl_methods() {
 }
 
 #[test]
+fn reports_qualified_paths_in_derive_attributes_and_ignores_attribute_macros() {
+    let fixture = Fixture::new();
+    fixture.write("Cargo.toml", &package_manifest("sample"));
+    let source = "#[derive(crate::Direct)]\nstruct Direct;\n\n#[derive(Unqualified)]\nstruct Unqualified;\n\n#[cfg_attr(any(), derive(crate::Disabled))]\nstruct InactiveDerive;\n\n#[cfg_attr(any(), cfg_attr(any(), derive(crate::Nested)))]\nenum Nested {}\n\n#[derive(crate::First, crate::Second)]\nunion Several { first: u8, second: u8 }\n\nfn local_types() {\n    #[derive(crate::LocalStruct)]\n    struct LocalStruct;\n\n    #[derive(crate::LocalEnum)]\n    enum LocalEnum { Value }\n\n    #[derive(crate::LocalUnion)]\n    union LocalUnion { value: u8 }\n}\n\n#[tokio::test]\nfn attribute_macro() {}\n";
+    fixture.write("src/lib.rs", source);
+
+    let output = fixture.run(&["--format", "json"]);
+    let diagnostics = rule_diagnostics(&output, "no_inline_qualified_path");
+    let excerpts = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_excerpt(source, diagnostic))
+        .collect::<BTreeSet<_>>();
+
+    assert_eq!(output.status, 1, "{}", output.stdout);
+    assert_eq!(diagnostics.len(), 8, "{}", output.stdout);
+    assert_eq!(
+        excerpts,
+        BTreeSet::from([
+            "crate::Direct",
+            "crate::Disabled",
+            "crate::Nested",
+            "crate::First",
+            "crate::Second",
+            "crate::LocalStruct",
+            "crate::LocalEnum",
+            "crate::LocalUnion",
+        ])
+    );
+}
+
+#[test]
 fn reports_external_crate_root_aliases_without_misclassifying_local_names() {
     let fixture = Fixture::new();
     fixture.write(

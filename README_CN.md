@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.39
+      version: 0.3.40
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.39
+      version: 0.3.40
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -193,7 +193,7 @@ Cargo 依赖声明按发起单元的平台判断。交叉编译时，普通和�
 | `declaration_before_use` | 同一源文件、模块命名空间和分析上下文中的模块级 struct、enum、union、类型别名、trait、const 和 static 声明，必须先于解析到它们的受支持引用；仅当引用与声明的 `cfg` 条件可能同时成立时才比较。struct、enum、union 字段或 payload、类型别名右侧及 trait 声明依赖中的前向类型引用，只有当该条边属于返回所属声明的闭环路径时才豁免。trait 依赖包括超 trait、关联类型声明、方法签名，以及这些声明所属的泛型约束或默认类型和 where 谓词。路径可跨同一 Cargo target 和 analysis context 中已解析的 inline 或外部模块文件；声明顺序仍只在同一源文件内比较。闭环需要整体满足所有声明、模块和边的条件，并先固定当前 target 已知的 `cfg` 值。常量和普通表达式、函数和方法体、模块级函数签名、`use` 及结构体表达式不作为依赖边。此例外不验证递归布局或类型别名是否合法。 |
 | `parameter_limit` | 函数、方法和闭包的参数数量最多为 5 个；带 `extern` 修饰符的函数项除外。extern 函数体内的闭包仍受限制。 |
 | `tuple_arity` | tuple 类型和表达式最多包含 2 个元素。 |
-| `no_inline_qualified_path` | 报告代码中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或显式模块路径 `crate::`、`self::`、`super::` 为根的限定路径；使用前应导入所需名称。 |
+| `no_inline_qualified_path` | 报告代码路径和显式 derive 宏路径中以当前 target 可用的 crate 名（包括依赖及集成测试等 target 所链接的 package 自身库）或 `crate::`、`self::`、`super::` 为根的限定路径；也检查 `cfg_attr`（包括嵌套 `cfg_attr`）注入的 derive。属性宏（如 `tokio::test`）不在此规则范围内；使用前应导入所需名称。 |
 | `no_glob_imports` | 禁止所有可解析且受支持的 `use` tree glob 叶子，包括嵌套、block 级、不同可见性的导入及有源码声明宏生成的 item。在 `Option::{self, *}` 中，`*` 继承 `Option` 路径，诊断只标记星号；`Option::{}` 是空组，不导入名称。`*` 隐去导入名称，可能扩大宏候选集并增加宏身份解析和静态分析的不确定性；请显式导入名称。 |
 | `merge_common_prefix_imports` | 合并路径有共同前缀且可见性和有效 `cfg` 条件相同的导入；模块作用域中的导入不要求相邻。 |
 | `extern_crate_at_scope_start` | 每个模块作用域中的 `extern crate` 声明必须位于开头。 |

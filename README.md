@@ -69,7 +69,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.39
+      version: 0.3.40
   - run: cargo cop --workspace
 ```
 
@@ -80,7 +80,7 @@ steps:
   - uses: actions/checkout@main
   - uses: shaogme/cargo-cop@main
     with:
-      version: 0.3.39
+      version: 0.3.40
       from-source: true
   - run: cargo cop --workspace
 ```
@@ -194,7 +194,7 @@ All rules are enabled by default and use `error` severity unless configured othe
 | `declaration_before_use` | In one source file, module namespace, and analysis context, module-scope struct, enum, union, type alias, trait, const, and static declarations must precede supported references that resolve to them when their `cfg` conditions may coexist. A forward type reference in a struct, enum, or union field or payload, a type alias right-hand side, or a trait declaration dependency is exempt only when that specific edge belongs to a closed path back to its owning declaration. Trait dependencies include supertraits, associated type declarations, method signatures, and the declarations' generic bounds or defaults and where predicates. Paths may cross resolved modules in the same Cargo target and analysis context, including inline and external module files; declaration order is still compared only within one source file. The complete conjunction of declaration, module, and edge conditions is checked after fixing known target `cfg` values. Constant and ordinary expressions, function and method bodies, top-level function signatures, `use` items, and struct expressions are not dependency edges. This exception does not validate recursive layout or alias legality. |
 | `parameter_limit` | Functions, methods, and closures may have at most five parameters; function items with an `extern` modifier are exempt. Closures inside extern functions remain subject to the limit. |
 | `tuple_arity` | Tuple types and expressions may have at most two elements. |
-| `no_inline_qualified_path` | Report code paths rooted at a crate name available to the current target, including dependencies and the package library linked into targets such as integration tests; also report explicit `crate::`, `self::`, or `super::` roots. Import the required names before use. |
+| `no_inline_qualified_path` | Report code paths and explicit derive macro paths rooted at a crate name available to the current target, including dependencies and the package library linked into targets such as integration tests; also report explicit `crate::`, `self::`, or `super::` roots. Derives injected by `cfg_attr`, including nested `cfg_attr`, are checked. Attribute macros such as `tokio::test` are outside the rule. Import the required names before use. |
 | `no_glob_imports` | Reject every supported glob leaf in a parsed `use` tree, including nested, block-level, visibility-qualified imports, and source-backed macro item expansions. In `Option::{self, *}`, the glob inherits the `Option` path and only the star is highlighted; `Option::{}` imports nothing. `*` hides imported names and may broaden macro candidates, making macro identity resolution and static analysis uncertain; prefer explicit imports. |
 | `merge_common_prefix_imports` | Merge imports that share a path prefix and have matching visibility and effective `cfg` conditions; module-scope imports need not be adjacent. |
 | `extern_crate_at_scope_start` | Keep module-scope `extern crate` declarations at the start of each module scope. |

@@ -68,6 +68,17 @@ impl SyntaxFactCollector {
             typed_syntax_ownership(module, node),
             TypedSyntaxOwnership::CurrentFragment | TypedSyntaxOwnership::KnownMacroFragment
         ) {
+            if node.item_syntax().is_some_and(|item| {
+                matches!(
+                    item.kind(),
+                    ItemSyntaxKind::Struct(_) | ItemSyntaxKind::Enum(_) | ItemSyntaxKind::Union(_)
+                )
+            }) {
+                PathReferenceCollector::collect_derive_attribute_paths(
+                    node.attributes(),
+                    &mut self.references,
+                );
+            }
             if let Some(expression) = node.expression_syntax() {
                 PathReferenceCollector::collect_expression_paths(expression, &mut self.references);
             }

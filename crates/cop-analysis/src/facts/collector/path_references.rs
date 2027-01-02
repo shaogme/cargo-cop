@@ -1,7 +1,7 @@
 use cop_syntax::{
-    AssociatedRelationSyntax, ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax,
-    PathSyntax, PatternSyntax, PatternSyntaxKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax,
-    TypeSyntaxKind,
+    AssociatedRelationSyntax, Attribute, AttributeMeta, AttributeMetaArgument, AttributeMetaKind,
+    ExpressionSyntax, ExpressionSyntaxKind, GenericArgumentSyntax, PathSyntax, PatternSyntax,
+    PatternSyntaxKind, TraitBoundKind, TraitBoundSyntax, TypeSyntax, TypeSyntaxKind,
 };
 
 use crate::PathNamespace;
@@ -11,6 +11,57 @@ use super::{RawReference, ReferenceKind};
 pub(super) struct PathReferenceCollector;
 
 impl PathReferenceCollector {
+    pub(super) fn collect_derive_attribute_paths(
+        attributes: &[Attribute],
+        references: &mut Vec<RawReference>,
+    ) {
+        for attribute in attributes {
+            let meta = attribute.meta();
+            if meta.path() == ["derive"] {
+                Self::collect_derive_paths(meta, references);
+            } else if meta.path() == ["cfg_attr"] {
+                Self::collect_cfg_attr_derive_paths(meta, references);
+            }
+        }
+    }
+
+    fn collect_cfg_attr_derive_paths(meta: &AttributeMeta, references: &mut Vec<RawReference>) {
+        if meta.path() == ["derive"] {
+            Self::collect_derive_paths(meta, references);
+            return;
+        }
+        if meta.path() != ["cfg_attr"] {
+            return;
+        }
+        let AttributeMetaKind::List(arguments) = meta.kind() else {
+            return;
+        };
+        for argument in arguments.iter().skip(1) {
+            if let Some(nested) = argument.meta() {
+                Self::collect_cfg_attr_derive_paths(nested, references);
+            }
+        }
+    }
+
+    fn collect_derive_paths(meta: &AttributeMeta, references: &mut Vec<RawReference>) {
+        let AttributeMetaKind::List(arguments) = meta.kind() else {
+            return;
+        };
+        for path in arguments.iter().filter_map(AttributeMetaArgument::meta) {
+            references.push(RawReference {
+                kind: ReferenceKind::Macro,
+                namespace: PathNamespace::Macro,
+                segments: path.path().to_vec(),
+                bounds: path.bounds(),
+                condition: None,
+                supported: true,
+                declaration_dependency_owner: None,
+                alias: None,
+                glob: false,
+            });
+        }
+    }
+
     pub(super) fn collect_expression_paths(
         expression: &ExpressionSyntax,
         references: &mut Vec<RawReference>,
